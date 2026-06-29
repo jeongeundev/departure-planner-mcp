@@ -1,0 +1,71 @@
+# 프로젝트: 떠나(Tteona) — AI 이동 비서 MCP
+
+> ⚠️ **서비스명은 가칭 `Tteona`(떠나).** 확정 시 docs·서버명·도구 설명을 일괄 치환한다. **서버명·tool명에 "kakao" 포함 금지.**
+
+도착 시각을 기준으로 **언제 출발해야 하는지** 자연어 한 문장으로 알려주는 무상태 MCP 서버. 카카오 PlayMCP에 등록한다.
+차별점(지도앱·LLM 단독 불가): **도착 시각 역산**(한국 앱/API엔 없고 구글맵만 있음) + 자연어 + 경로 큐레이션(최소시간/환승/도보) + 날씨 안내.
+
+> **진행 상황·다음 작업은 `docs/PROGRESS.md` 참조** (새 세션은 거기부터 읽고 재개).
+> 설계 근거: `docs/ARCHITECTURE.md`(구조·확정 API/필드) · `docs/ADR.md`(결정) · `docs/PRD.md`(제품).
+
+## 배경 (왜 이 프로젝트인가)
+선행 프로젝트 "약손(복약 점검 MCP, `../kakao_mcp`)"은 완성·배포까지 했으나 ⓐ"정확한 약 이름" 진입 마찰로 실사용성이 낮고 ⓑ거의 동일한 경쟁자가 더 포괄적으로 존재해 차별화가 어려웠다. **약손은 PlayMCP 등록만 유지**(공모전 최대 2서버)하고, 메인을 이동 비서로 피벗했다. 약손의 검증된 MCP 패턴(server/service/client/matching/Dockerfile)을 재활용한다 — 경로는 `docs/ARCHITECTURE.md` "약손 재활용".
+
+## 기술 스택
+- Python 3.11+
+- MCP 서버: FastMCP (공식 `mcp` SDK) — **Streamable HTTP** 트랜스포트
+- HTTP 클라이언트: `httpx` (비동기)
+- 테스트: `pytest` (+ `pytest-asyncio`)
+- 외부 데이터: ODsay(대중교통 길찾기) · 카카오 로컬(지오코딩) · 기상청(단기예보)
+- **로컬 DB 없음** — 경로·날씨는 본질적으로 라이브라 복제 불가(약손과 결정적 차이, ADR 참조). 지오코딩만 인메모리 메모이즈.
+
+## 아키텍처 규칙
+- CRITICAL: **MCP는 무상태(stateless, no session).** 출발지·목적지·도착시각은 매 호출 시 인자로 받는다. 자연어("내일 2시") → 구조화 인자 추출은 **호스트 LLM의 몫**(PlayMCP 권장이자 핵심 설계).
+- CRITICAL: **근거 없으면 단정하지 않는다.** 장소를 좌표로 특정 못 하면 임의 선택 금지 → `unresolved`(확인 불가). 날씨가 예보 지평 밖이면 `None`(날조 금지). 도착 역산은 "추천"이지 보장이 아니다.
+- CRITICAL: **추천 출발시각은 "시간표 기반 참고치"** — ODsay는 시간 파라미터가 없어 실시간 교통·연착·미래 배차/막차/급행 미반영(평균값). 모든 응답에 디스클레이머. (v1.1: `subwayPathSchedule`로 지하철 시간 인지)
+- CRITICAL: **버퍼 = base(배차 miss + 발권·승강장 등 현실 오차) + 환승가산.** 도보는 ODsay totalTime에 이미 포함(실측), **날씨는 가산하지 않고 정보로 안내만** — 걷기는 날씨에 둔감·대중교통은 시간표 기반이라 분 환산은 근거 없는 추측(ADR-007). 버퍼의 모든 분(分)은 설명 가능해야 한다.
+- CRITICAL: **경로 큐레이션 + 시간대 후처리.** ODsay 다중 후보를 최소시간(=추천)·최소환승·최소도보 대표로 추리고 mode 라벨. route search가 시간을 모르므로, 우리가 아는 `arrive_by` 시간대로 심야버스(번호 N·`lane.type`)·저빈도(`intervalTime`/`checkIntervalTimeOverYn`) 노선을 후처리 제거·경고(ADR-008). 선호 선택은 LLM 몫.
+- 핫패스가 **라이브 외부 API**다(약손은 로컬 DB였음). 독립 호출은 `asyncio.gather`로 병렬화, 콜별 timeout, 지오코딩 메모이즈로 SLA(p99 3s) 방어. ⚠️ 공식 기준은 **평균 100ms·p99 3s(필수)** 인데 평균 100ms는 라이브 4콜 왕복상 비현실적 → 리스크로 인지(메모이즈 적중 시 0콜, 자주 쓰는 좌표 정적 테이블 선반영 검토, 초기 실측 스파이크로 확인).
+- 외부 API 호출은 `app/services/`로 격리. 비즈니스 로직(역산·여유·격자변환·예보슬롯)은 **순수 함수**(`app/engine/`)로 분리해 외부 의존 없이 테스트.
+- 비밀값(API 키 3종)은 `.env`에서 로드하고 절대 커밋하지 않는다. ⚠️ **`.env` 자동로드 없음** — API 치는 명령 앞에 `set -a; source .env; set +a` 필요.
+- ⚠️ **좌표 순서 통일**: `PlaceRef`는 `x`(경도)·`y`(위도)로 보관. ODsay(X=경도/Y=위도)·**카카오(x=경도/y=위도)는 그대로 매핑**, **기상청만 (lat=위도, lon=경도) 입력**이라 swap 필요. 모든 변환은 클라이언트 경계 한 곳에 집중(swap 버그 방지).
+- ⚠️ **시간은 KST(Asia/Seoul)**. naive datetime은 KST로 간주. 자정 넘김(내일 도착) 경계 처리. (한국은 DST 없음)
+
+## PlayMCP 준수 (CRITICAL)
+- Streamable HTTP / Remote 공개 URL / Stateless. **개인정보를 다루지 않으므로 인증 불필요.**
+- **MCP 프로토콜 버전**: 최소 `2025-03-26` ~ 최대 `2025-11-25` 지원. 사용 SDK(FastMCP/`mcp`)가 이 범위를 만족하는지 **버전 확인 필수**(안 맞으면 "정보 불러오기" 실패 → 등록 실패).
+- **서버명·tool명에 "kakao" 포함 금지** (위치·대소문자 무관). 내부에서 카카오 로컬 API를 쓰는 것은 무방 — 식별자·설명에만 노출 금지.
+- tool 이름: `[A-Za-z0-9_-]`, 고유, case-sensitive. tool **3~10개 권장**(현재 3개). **툴 이름엔 서비스명(떠나/Tteona) 포함 불필요** — 카카오가 PlayMCP 지정 prefix를 자동 부여(단 description엔 병기, 아래).
+- 각 tool에 `name`/`description`/`inputSchema`/`annotations` 필수. **annotations 5종 모두 지정** — 읽기전용이므로 `readOnlyHint=true`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=true`, `title`.
+- `description`은 영문 권장 + **서비스명 병기**(예: "...from 떠나(Tteona)"), **1,024자 이내**. **description에 "언제 호출 / 언제 비호출"을 명시**해 호스트 LLM의 툴 선택을 유도.
+- **tool 응답은 정제(구조화/마크다운)로 최소화** — ODsay/KMA/카카오 raw JSON을 그대로 반환 금지(불필요 데이터가 답변 품질 저하), result 크기 최소화.
+- **광고 노출 유도 금지.** (단, ODsay ToS상 "powered by ODsay" 표기 의무는 별도 — 응답/문서에 출처로 표기)
+
+## 도구 (3개, 전부 읽기전용)
+- `search_place(query)` — 장소/역명 → 좌표 후보 (모호성 해소, 단일특정은 정규화 exact 유일일 때만)
+- `plan_departure(origin, destination, arrive_by, buffer_minutes?)` — 도착 역산 → 추천 출발시각·경로·여유·날씨 (메인)
+- `get_weather(place, at_time)` — 특정 장소·시각 단기예보 (지평 밖이면 확인 불가)
+
+## 코드 맵 (app/)
+- `engine/geo.py`(위경도→격자 LCC DFS)·`forecast.py`(base_time 선택·예보슬롯)·`buffer.py`(버퍼=base+환승)·`schedule.py`(역산·경로 큐레이션·후보순위·실현가능성) — 순수 로직, 외부 의존 0, 집중 테스트 대상.
+- `services/kakao_client.py`(지오코딩)·`odsay_client.py`(경로+정류장검색)·`kma_client.py`(단기예보) — 외부 호출 격리(httpx).
+- `matching.py` — 장소명→좌표 후보 순위(정규화 exact 유일일 때만 단일특정, 임의선택 금지).
+- `service.py` `TripService` — 지오코딩→경로→날씨→역산 오케스트레이션(FastMCP 무의존). `server.py` — FastMCP 글루(도구 3개).
+- `models.py` — Pydantic(PlaceRef·RouteOption·WeatherInfo·DeparturePlan…), 전부 `disclaimer` 포함.
+
+## 개발 프로세스
+- CRITICAL: **TDD** — 테스트 먼저 작성, 통과하는 구현. 외부 API는 httpx.MockTransport로 목킹, 역산·격자변환 순수 로직을 집중 테스트.
+- 커밋 메시지는 conventional commits (feat:, fix:, docs:, refactor:)
+- **git**: 피처 브랜치 워크플로우. `feat/...` 브랜치에 커밋·푸시 → 사용자가 GitHub에서 PR 머지. **main 직접 push 금지**.
+- **스코프 통제**: 멈춰서 'go'를 받아야 할 때 = **설계 분기·되돌리기 어려운 작업·외부 키/배포가 걸린 단계.** 반대로 **성공 기준이 명확한 작업(TDD 엔진 등 — 테스트·린트 통과로 객관 검증)은 매 단계 멈추지 말고 의미 있는 체크포인트(예: 엔진 4종 완성)까지 자율로 이어간다.**
+- **기록**: `docs/DEVLOG.md`(문제 해결 서사) · `docs/LEARNING.md`(단계 완료마다 개념 정리) · `docs/PROGRESS.md`(체크박스·다음 작업 갱신).
+
+## 명령어
+python -m venv .venv && source .venv/bin/activate   # 가상환경
+pip install -e ".[dev]"                              # 의존성 설치
+ruff check .                                         # 린트
+pytest                                               # 테스트
+python -m app.server                                 # MCP 서버 실행 (개발: stdio)
+MCP_TRANSPORT=http python -m app.server              # MCP 서버 실행 (배포: HTTP)
+set -a; source .env; set +a; <API 치는 명령>          # .env 수동 소싱(자동로드 없음)
+HOST=0.0.0.0 PORT=8080 MCP_TRANSPORT=http python -m app.server  # 컨테이너 바인딩(PlayMCP in KC)

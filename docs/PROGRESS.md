@@ -1,0 +1,84 @@
+# 진행 상황 (PROGRESS) — 떠나(Tteona) AI 이동 비서 MCP
+
+> **새 세션은 이 파일부터 읽으세요.** 현재 상태·다음 작업이 여기 있습니다.
+> 설계 근거는 `docs/PRD.md`(제품) · `docs/ARCHITECTURE.md`(구조·확정 API/필드) · `docs/ADR.md`(결정).
+> 프로젝트 지침은 루트 `CLAUDE.md`.
+
+## 한 줄 요약
+**도착 시각을 기준으로 언제 출발해야 하는지** 자연어 한 문장으로 알려주는 **무상태 MCP 서버**(Python/FastMCP). 카카오 PlayMCP 등록 목표.
+차별점: **도착 시각 역산**(한국 앱/API엔 없고 구글맵만) + 자연어 + 여유시간·날씨 종합. 예) "내일 오후 2시 신도림역 도착하려면 신정역에서 몇 시에 나가?"
+
+## 제출 일정 (역산)
+⚠️ **최종 제출(심사 요청) 마감 = 7/7 [확정]** — 공개 등록엔 심사가 선행되고 심사는 **최대 약 7일**. 7/7까지 제출하면 기간 내 심사 완료 예정, 이후 제출은 기간 내 심사 미완료 위험 → **7/7을 최종 마감으로 간주**. 심사 최대 7일·반려 흔함 → **1차 심사 요청을 7/7보다 최대한 앞당겨**(반려 1회 재요청 여유). 7/7 직전 첫 요청은 재요청 시간이 없어 위험.
+
+## 재개 방법 (cold start)
+1. 이 파일 + `docs/ARCHITECTURE.md` + `docs/ADR.md` + 루트 `CLAUDE.md` 읽기.
+2. 환경: `.venv` 없으면 `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"`.
+3. **API 키 3종 발급·`.env` 작성**(아래 "잔여 사용자 액션"). `.env` 자동로드 없음 → API 명령 앞 `set -a; source .env; set +a`.
+4. 상태 확인: `.venv/bin/pytest -q && .venv/bin/ruff check .`
+5. 아래 "다음 작업"부터 **TDD(테스트 먼저)** 로.
+
+## 빌드 순서 & 현황
+약손(`../kakao_mcp`)의 검증된 4계층(엔진·클라이언트·서버·배포)을 미러링. **약손 재활용 경로는 `docs/ARCHITECTURE.md` 참조.**
+
+**A. 엔진 (순수 로직, 키 불필요) ← 여기부터 시작**
+- [x] `engine/geo.py` — 위경도→격자(nx,ny) LCC DFS 변환. ✅ 4 tests green (서울 60,127 / 부산 98,76 / 제주 53,38 KMA 대조 일치).
+- [x] `engine/forecast.py` — base_time 선택·예보 슬롯 추출(POP/PTY/SKY/TMP, 없으면 None). ✅ 8 tests green (발표 지연·자정 경계·정시 내림·슬롯 부재).
+- [x] `engine/buffer.py` — `compute_buffer(transfer_count)` = base(배차miss+현실오차) + 환승가산, 도보·날씨 제외(ADR-007). ✅ 6 tests green (breakdown 합산·음수 clamp·정책 주입).
+- [x] `engine/schedule.py` — `reverse_departure`·`curate_routes`(최소시간/환승/도보 + 심야 후처리, ADR-008)·`rank_routes`·`recommend`. ✅ 8 tests green (자정 경계·과거출발 flag·최늦추천·무경로·심야 제거).
+
+**B. 데이터 클라이언트 (httpx.MockTransport + 실응답 픽스처)**
+- [x] `models.py` — 응답 Pydantic(PlaceRef·PlaceResult·WeatherInfo·WeatherResult·RouteOption·DeparturePlan, 전부 disclaimer). ✅ 6 tests green.
+- [ ] `services/kakao_client.py` — 로컬 키워드 검색(KakaoAK 헤더, x/y 파싱).
+- [ ] `services/odsay_client.py` — 경로(searchPubTransPathT)+정류장 검색(apiKey 쿼리, totalTime/환승/요금/역명, 무경로 에러봉투).
+- [ ] `services/kma_client.py` — 단기예보(serviceKey, resultCode 검증, category 파싱, 지평 밖→None).
+- [ ] `matching.py` — 장소명 단일특정(약손 거의 그대로).
+
+**C. 서버**
+- [ ] `service.py` `TripService` — 지오코딩→경로→날씨→역산(가짜 client+실엔진 TDD, gather 병렬, 날씨실패→None 강등).
+- [ ] `server.py` — FastMCP 글루(도구 3개·annotations 5종·"kakao" 부재·streamable-http).
+
+**D. 마감·배포**
+- [ ] pyproject.toml·.env.example·.dockerignore·README.
+- [ ] Dockerfile(키 3종 ARG, **DB COPY 없음**) → amd64 빌드.
+- [ ] **MCP Inspector 사전 점검** — 표준 스펙 준수 검증(스모크 직전 게이트). 설치: modelcontextprotocol.io/docs/tools/inspector
+- [ ] HTTP 스모크 + 예시 발화 E2E(신정역→신도림역 14:00 도착).
+- [ ] ghcr private push → KC 이미지 등록 → 라이브 검증 → PlayMCP 등록.
+  - (폴백) Docker 빌드가 막히면 **KC에 Git 소스 직접 등록**으로 Endpoint 발급 가능.
+- [ ] PlayMCP 콘솔 "새 MCP 서버 등록" → Endpoint URL 입력 → **"정보 불러오기" 성공** 확인.
+- [ ] **"임시 등록"** (⚠️ 이 단계에서 "등록 및 심사요청" 누르지 말 것) → "도구함에 추가".
+- [ ] **PlayMCP AI 채팅으로 충분히 테스트** → 통과 후에만 **"심사 요청"**(통상 1~2일·최대 7일, 반려 1회 여유).
+- [ ] 승인 후 공개 상태 **"전체 공개"로 전환**(기본 "나에게만 공개"면 접수 제외) → 상세페이지 URL 복사 → 공모전 비즈폼 접수(최대 2서버·제출 1회).
+
+## 다음 작업 (즉시)
+**✅ 엔진 A(geo·forecast·buffer·schedule) 4종 완성 — 26 tests green, ruff clean. 키 불필요 순수 로직 끝.**
+
+**다음 = B. 데이터 클라이언트.** `models.py`(Pydantic, 전부 disclaimer) → `services/kakao_client`·`odsay_client`·`kma_client`(httpx.MockTransport + 실응답 픽스처) → `matching.py`.
+- ODsay 실응답은 이미 확보(probe). KMA·카카오 실응답은 픽스처 수집 필요.
+- ⚠️ **여기서부터 외부 키 사용**(픽스처 수집·실호출). 키는 `.env`에 있음 → `set -a; source .env; set +a` 또는 스크립트에서 직접 로드.
+
+## 핵심 컨텍스트 (잊으면 안 됨)
+- **API 키 3종**: `.env`의 `ODSAY_API_KEY`·`KMA_SERVICE_KEY`·`KAKAO_REST_KEY`(gitignore). 하드코딩 금지. KC 배포 시 이미지에 build-arg로 굽기(private 레지스트리).
+- **무상태**: 출발지·목적지·도착시각은 매 호출 인자. 자연어 추출은 호스트 LLM.
+- **store 없음**: 경로·날씨 라이브. 지오코딩만 인메모리 메모이즈(ADR-003).
+- **좌표/시간 규약**: x=경도·y=위도, KST. swap·시간대 버그 주의.
+- **ODsay 한계(실측 정정)**: totalTime은 도보(access·환승·egress) **포함**하나 시간 파라미터 없어 미래 배차/막차/급행 미반영(평균) → 심야/저빈도 후처리(ADR-008) + 디스클레이머. `subwayPathSchedule`로 v1.1 시간 인지.
+- **버퍼·날씨 정책**: 버퍼=배차miss+현실오차+환승(도보·날씨 제외). 날씨는 가산 아닌 **안내**만(ADR-007).
+- **경로 큐레이션**: 최소시간(=추천)·최소환승·최소도보 + mode 라벨, 선호 선택은 LLM(ADR-008).
+- **안전 원칙**: 좌표 특정 못 하면 unresolved, 예보 지평 밖이면 None, 항상 디스클레이머.
+
+## 잔여 사용자 액션
+- [ ] **ODsay** API 키 발급(lab.odsay.com, 무료 Basic — 개인/5인이하).
+- [ ] **카카오 로컬** REST 키 발급(developers.kakao.com).
+- [ ] **기상청 단기예보** 활용신청(공공데이터포털 15084084).
+- [ ] 3종을 `.env`에 작성(`.env.example` 참고).
+- [ ] (배포 단계) ghcr PAT, KC 콘솔 등록 — 약손 경험 그대로.
+
+## 명령어
+- 테스트: `.venv/bin/pytest -q`
+- 린트: `.venv/bin/ruff check .`
+- (개발) 서버: `python -m app.server`
+- 실 API 픽스처 수집: `set -a; source .env; set +a; <스크립트>`
+
+---
+*규칙: 큰 단계가 끝날 때마다 이 파일의 체크박스·"다음 작업"을 갱신한다.*
