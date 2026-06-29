@@ -44,11 +44,25 @@ class KmaClient:
         self._retry_backoff = retry_backoff
 
     async def get_forecast_items(
-        self, *, nx: int, ny: int, base_date: str, base_time: str, rows: int = 300
+        self,
+        *,
+        nx: int,
+        ny: int,
+        base_date: str,
+        base_time: str,
+        rows: int = 300,
+        max_retries: int | None = None,
+        timeout: object = httpx.USE_CLIENT_DEFAULT,
     ) -> list[dict]:
-        """격자(nx,ny)·발표(base_date/base_time)의 예보 item 리스트. NODATA면 []."""
+        """격자(nx,ny)·발표(base_date/base_time)의 예보 item 리스트. NODATA면 [].
+
+        max_retries·timeout은 호출 맥락별 주입(하드코딩 금지): 핫패스(plan_departure 내
+        날씨)는 best-effort라 재시도 0회+짧은 timeout, 단독 get_weather는 재시도 유지+넉넉히.
+        """
         body = await self._get(
             "getVilageFcst",
+            max_retries=max_retries,
+            timeout=timeout,
             base_date=base_date,
             base_time=base_time,
             nx=nx,
@@ -58,13 +72,21 @@ class KmaClient:
         )
         return (body.get("items") or {}).get("item") or []
 
-    async def _get(self, operation: str, **params: object) -> dict:
-        """엔드포인트 호출 → body. resultCode 검증, 일시 오류(연결·5xx)는 지수백오프 재시도."""
+    async def _get(
+        self,
+        operation: str,
+        *,
+        max_retries: int | None = None,
+        timeout: object = httpx.USE_CLIENT_DEFAULT,
+        **params: object,
+    ) -> dict:
+        """엔드포인트 호출 → body. resultCode 검증, 일시 오류(연결·5xx·429)는 지수백오프 재시도."""
+        retries = self._max_retries if max_retries is None else max_retries
         url = f"{self._base_url}/{operation}"
         query = {"serviceKey": self._service_key, "dataType": "JSON", **params}
-        for attempt in range(self._max_retries + 1):
+        for attempt in range(retries + 1):
             try:
-                resp = await self._client.get(url, params=query)
+                resp = await self._client.get(url, params=query, timeout=timeout)
                 resp.raise_for_status()
                 envelope = resp.json().get("response", {})
                 header = envelope.get("header", {})
@@ -78,7 +100,7 @@ class KmaClient:
                 # 4xx는 영구 오류라 즉시 전파하되, 429(과호출)·408(타임아웃)은 일시적 → 재시도.
                 status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
                 permanent = status is not None and status < 500 and status not in (408, 429)
-                if permanent or attempt == self._max_retries:
+                if permanent or attempt == retries:
                     raise
                 await asyncio.sleep(self._retry_backoff * (2**attempt))
         raise AssertionError("unreachable")

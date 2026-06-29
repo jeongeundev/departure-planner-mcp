@@ -51,11 +51,12 @@
 - [ ] 승인 후 공개 상태 **"전체 공개"로 전환**(기본 "나에게만 공개"면 접수 제외) → 상세페이지 URL 복사 → 공모전 비즈폼 접수(최대 2서버·제출 1회).
 
 ## 다음 작업 (즉시)
-**✅ A·B·C + 로컬 HTTP 스모크 완료 — 72 tests green, ruff clean. 실 API E2E 동작 확인.**
-- 스모크가 적발해 고친 2건:
+**✅ A·B·C + 로컬 HTTP 스모크 + 날씨 격리 완료 — 76 tests green, ruff clean. 실 API E2E 동작 확인.**
+- 스모크가 적발해 고친 3건:
   - **장소 해소 재설계(ADR-009)**: 카카오가 역을 호선별로 쪼개 줘 기존 "exact 유일"론 전부 unresolved. → 타입필터(SW8)→base名 exact→좌표 클러스터링(1km)→판정. `PlaceRef.category` 추가. 신도림역/강남역/서울역 해소·시청역(전국) 되묻기 검증.
   - **429/408 재시도(ADR-010)**: 4xx를 일괄 영구 처리해 KMA 429가 weather=null로 삼켜짐. → 429·408은 재시도. 세 클라이언트 일괄.
-- 실측: 핫패스(카카오x2 병렬 + ODsay·KMA 병렬) **~580ms**, p99 3s SLA 여유. 메모이즈 없이도 통과.
+  - **날씨 timeout 격리(ADR-011)**: best-effort 날씨가 핫패스를 SLA 코앞(실측 2750ms)까지 끌었음. → KMA 클라 `max_retries`·`timeout` 맥락별 주입. 핫패스=재시도0+httpx(c1.0/r1.8)+`wait_for(2.0s)`; 단독=재시도 유지+read4s; `gather(return_exceptions)`로 날씨 죽어도 경로 격리. **예산 2000ms는 실측 역산**(지오코딩 콜드 p95 85 + ODsay p95 527 + 오버헤드 83, 마진~830).
+- 실측: 핫패스 정상 **~480–580ms**(SLA p99 3s 여유, 메모이즈 없이도). 단독 get_weather는 느린 KMA에도 끝까지 시도(실측 1746ms·성공). KMA 느려도 핫패스는 ~2.2s로 묶임.
 
 **다음 = D. 마감·배포(외부 등록 전까지).** `.dockerignore`·`README` → **Dockerfile(키 3종 ARG, DB COPY 없음)** amd64 빌드 → MCP Inspector 점검.
 - ⚠️ 그 다음(ghcr push·KC 등록·PlayMCP 등록·심사요청)은 **키/되돌리기 어려운 외부 단계 → 사용자 확인 후 진행.**

@@ -4,6 +4,7 @@
 무경로→recommended None, buffer override. FastMCP 무의존.
 """
 
+import asyncio
 import json
 from datetime import datetime
 from pathlib import Path
@@ -50,22 +51,29 @@ class FakeRouter:
 
 
 class FakeWeather:
-    def __init__(self, items=None, exc=None):
+    def __init__(self, items=None, exc=None, delay=0.0):
         self.items = items or []
         self.exc = exc
+        self.delay = delay
 
-    async def get_forecast_items(self, *, nx, ny, base_date, base_time, rows=300):
+    async def get_forecast_items(
+        self, *, nx, ny, base_date, base_time, rows=300, max_retries=None, timeout=None
+    ):
+        if self.delay:
+            await asyncio.sleep(self.delay)
         if self.exc:
             raise self.exc
         return self.items
 
 
-def _service(*, geocoder=None, router=None, weather=None):
+def _service(*, geocoder=None, router=None, weather=None, weather_budget_s=None):
+    kwargs = {} if weather_budget_s is None else {"weather_budget_s": weather_budget_s}
     return TripService(
         geocoder=geocoder or FakeGeocoder({}),
         router=router or FakeRouter([]),
         weather=weather or FakeWeather(),
         clock=lambda: CLOCK,
+        **kwargs,
     )
 
 
@@ -128,6 +136,43 @@ async def test_plan_weather_failure_degrades_to_none():
     plan = await svc.plan_departure("신정역", "신도림역", ARRIVE)
     assert plan.weather is None  # 날씨 실패는 강등, 경로는 정상
     assert plan.recommended is not None
+
+
+async def test_plan_weather_budget_exceeded_degrades_but_route_survives():
+    # 핫패스 날씨 예산 초과 → weather=None 강등, 경로·추천출발·디스클레이머는 정상.
+    svc = _service(
+        geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
+        router=FakeRouter([SUBWAY]),
+        weather=FakeWeather(KMA_ITEMS, delay=0.2),
+        weather_budget_s=0.02,  # 0.2s 날씨가 0.02s 예산을 초과
+    )
+    plan = await svc.plan_departure("신정역", "신도림역", ARRIVE)
+    assert plan.weather is None
+    assert plan.recommended is not None
+    assert plan.recommended.recommended_departure == datetime(2026, 6, 29, 20, 33)
+    assert plan.disclaimer
+
+
+async def test_plan_weather_unexpected_exception_does_not_sweep_route():
+    # _safe_weather가 안 잡는 예외라도 gather(return_exceptions)로 경로는 살아남는다.
+    svc = _service(
+        geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
+        router=FakeRouter([SUBWAY]),
+        weather=FakeWeather(exc=ValueError("boom")),
+    )
+    plan = await svc.plan_departure("신정역", "신도림역", ARRIVE)
+    assert plan.weather is None and plan.recommended is not None
+
+
+async def test_get_weather_standalone_not_cut_by_hotpath_budget():
+    # 단독 get_weather는 핫패스 예산을 적용하지 않아 느려도 강등 없이 반환.
+    svc = _service(
+        geocoder=FakeGeocoder({"신도림역": [SINDORIM]}),
+        weather=FakeWeather(KMA_ITEMS, delay=0.2),
+        weather_budget_s=0.02,
+    )
+    res = await svc.get_weather("신도림역", ARRIVE)
+    assert res.weather is not None and res.weather.precip_prob == 30
 
 
 async def test_plan_buffer_override():

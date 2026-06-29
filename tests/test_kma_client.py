@@ -87,6 +87,26 @@ async def test_429_is_retried_then_succeeds():
     assert calls["n"] == 2 and items  # 429 후 재시도해 성공
 
 
+async def test_max_retries_zero_no_retry():
+    # 핫패스(plan_departure 내 날씨)는 재시도 0회로 주입 — 429라도 즉시 전파.
+    calls = {"n": 0}
+
+    async def handler(_):
+        calls["n"] += 1
+        return httpx.Response(429, text="Too Many Requests")
+
+    client = KmaClient(
+        "KEY",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        retry_backoff=0,
+    )
+    with pytest.raises(httpx.HTTPStatusError):
+        await client.get_forecast_items(
+            nx=60, ny=127, base_date="20260629", base_time="2000", max_retries=0
+        )
+    assert calls["n"] == 1  # 재시도 0회
+
+
 async def test_sends_servicekey_and_grid():
     seen = {}
 
