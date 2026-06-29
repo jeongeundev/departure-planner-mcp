@@ -1,0 +1,92 @@
+"""떠나(Tteona) 도메인/응답 모델 (Pydantic v2).
+
+도구 응답 타입. **모든 최종 응답에 `disclaimer`**(시간표 기반 참고치임을 항상 명시).
+경로 응답엔 ODsay 출처 표기(ToS 의무). 좌표 규약: `x`=경도, `y`=위도(ADR-006).
+날씨는 안내용 정보지 추천 출발시각 가산이 아니다(ADR-007).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from enum import Enum
+
+from pydantic import BaseModel, Field
+
+DISCLAIMER = "시간표 기반 참고치이며 실시간 교통·연착·막차에 따라 다를 수 있으니 여유를 두세요."
+ROUTE_DISCLAIMER = DISCLAIMER + " 경로 정보 powered by ODsay."
+
+
+class RouteMode(str, Enum):
+    """경로 수단 라벨 — LLM이 사용자 선호("버스만")와 매칭."""
+
+    SUBWAY = "subway"
+    BUS = "bus"
+    MIXED = "mixed"
+
+
+class PlaceRef(BaseModel):
+    """좌표로 특정된 장소. x=경도, y=위도."""
+
+    name: str
+    x: float  # 경도(longitude)
+    y: float  # 위도(latitude)
+    address: str | None = None
+
+
+class PlaceResult(BaseModel):
+    """search_place 응답. 정규화 exact 유일일 때만 resolved, 아니면 candidates로 되묻기."""
+
+    query: str
+    resolved: PlaceRef | None = None
+    candidates: list[PlaceRef] = Field(default_factory=list)
+    disclaimer: str = DISCLAIMER
+
+
+class WeatherInfo(BaseModel):
+    """단기예보 한 슬롯 (안내용, 가산 아님 — ADR-007)."""
+
+    fcst_time: str  # YYYYMMDD HHMM (예보 슬롯)
+    precip_prob: int | None = None  # POP %
+    precip_type: int | None = None  # PTY: 0없음·1비·2비눈·3눈·4소나기
+    sky: int | None = None  # SKY: 1맑음·3구름많음·4흐림
+    temp: float | None = None  # TMP °C
+    source: str = "기상청 단기예보"
+
+
+class WeatherResult(BaseModel):
+    """get_weather 응답. 예보 지평 밖이면 weather=None(확인 불가)."""
+
+    place: PlaceRef | None = None
+    candidates: list[PlaceRef] = Field(default_factory=list)
+    weather: WeatherInfo | None = None
+    disclaimer: str = DISCLAIMER
+
+
+class RouteOption(BaseModel):
+    """경로 후보 1개 + 역산 결과. buffer_breakdown으로 모든 여유 분(分)을 설명."""
+
+    mode: RouteMode
+    total_time_min: int
+    walk_min: int
+    transfer_count: int
+    recommended_departure: datetime | None = None
+    buffer_min: int = 0
+    buffer_breakdown: dict[str, int] = Field(default_factory=dict)
+    payment: int | None = None
+    first_station: str | None = None
+    last_station: str | None = None
+    feasible: bool = True
+    note: str | None = None  # 심야·저빈도 경고 등
+
+
+class DeparturePlan(BaseModel):
+    """plan_departure 응답. recommended(최소시간) + 큐레이션 대안 + 날씨 안내."""
+
+    arrive_by: datetime
+    origin: PlaceRef | None = None
+    destination: PlaceRef | None = None
+    recommended: RouteOption | None = None
+    alternatives: list[RouteOption] = Field(default_factory=list)
+    weather: WeatherInfo | None = None
+    unresolved: list[str] = Field(default_factory=list)  # 좌표 특정 못 한 장소 query
+    disclaimer: str = ROUTE_DISCLAIMER
