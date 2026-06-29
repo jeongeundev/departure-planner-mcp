@@ -29,10 +29,10 @@
 
 **B. 데이터 클라이언트 (httpx.MockTransport + 실응답 픽스처)**
 - [x] `models.py` — 응답 Pydantic(PlaceRef·PlaceResult·WeatherInfo·WeatherResult·RouteOption·DeparturePlan, 전부 disclaimer). ✅ 6 tests green.
-- [ ] `services/kakao_client.py` — 로컬 키워드 검색(KakaoAK 헤더, x/y 파싱).
-- [ ] `services/odsay_client.py` — 경로(searchPubTransPathT)+정류장 검색(apiKey 쿼리, totalTime/환승/요금/역명, 무경로 에러봉투).
+- [x] `services/kakao_client.py` — 로컬 키워드 검색(KakaoAK 헤더, x/y 무swap 파싱). ✅ 4 tests green (실응답 픽스처·헤더·4xx 무재시도).
+- [x] `services/odsay_client.py` — 경로(searchPubTransPathT)+정류장 검색(apiKey 쿼리, totalTime/도보합산/환승/요금/역명, 심야·저빈도 플래그, 무경로=음수code→[]·오류=양수code→raise). ✅ 8 tests green (실응답 픽스처 + 합성 심야/저빈도/에러봉투).
 - [x] `services/kma_client.py` — 단기예보(serviceKey, resultCode 검증, NODATA→[], 지수백오프 재시도). ✅ 5 tests green (MockTransport + 실응답 픽스처).
-- [ ] `matching.py` — 장소명 단일특정(약손 거의 그대로).
+- [x] `matching.py` — 장소명 단일특정(약손 거의 그대로, PlaceRef). ✅ 5 tests green (exact 유일만 confident).
 
 **C. 서버**
 - [ ] `service.py` `TripService` — 지오코딩→경로→날씨→역산(가짜 client+실엔진 TDD, gather 병렬, 날씨실패→None 강등).
@@ -51,11 +51,12 @@
 - [ ] 승인 후 공개 상태 **"전체 공개"로 전환**(기본 "나에게만 공개"면 접수 제외) → 상세페이지 URL 복사 → 공모전 비즈폼 접수(최대 2서버·제출 1회).
 
 ## 다음 작업 (즉시)
-**✅ 엔진 A(geo·forecast·buffer·schedule) 4종 완성 — 26 tests green, ruff clean. 키 불필요 순수 로직 끝.**
+**✅ B. 데이터 클라이언트 완성 — 53 tests green(엔진26+models6+kma5+kakao4+odsay8+matching5... 신규16), ruff clean.**
+- 실응답 픽스처 수집 완료: `tests/fixtures/`에 `kakao_keyword_sindorim.json`·`odsay_path_sinjeong_sindorim.json`(20→대표5 정제)·`odsay_station_sindorim.json`. ODsay 에러봉투 `{"error":{"code","msg"}}` 실측(`-98`=700m이내).
+- 발견: ODsay 버스 `lane`은 **대체노선 리스트** → 모든 대안이 N접두일 때만 leg가 심야 전용. 환승=탑승수(bus+subway)-1. `totalWalkTime`=-1이라 도보는 subPath(trafficType=3) sectionTime 합산.
 
-**다음 = B. 데이터 클라이언트.** `models.py`(Pydantic, 전부 disclaimer) → `services/kakao_client`·`odsay_client`·`kma_client`(httpx.MockTransport + 실응답 픽스처) → `matching.py`.
-- ODsay 실응답은 이미 확보(probe). KMA·카카오 실응답은 픽스처 수집 필요.
-- ⚠️ **여기서부터 외부 키 사용**(픽스처 수집·실호출). 키는 `.env`에 있음 → `set -a; source .env; set +a` 또는 스크립트에서 직접 로드.
+**다음 = C. 서버.** `service.py` `TripService`(지오코딩→경로→날씨→역산 오케스트레이션, 가짜 client+실엔진 TDD, `asyncio.gather` 병렬, 날씨실패→None 강등, 좌표 특정불가→unresolved) → `server.py`(FastMCP 글루, 도구 3개·annotations 5종·"kakao" 부재·streamable-http).
+- ⚠️ TripService는 client Protocol 주입으로 외부 의존 없이 TDD(약손 `service.py` 패턴). 기상청 입력만 (lat=위도,lon=경도) swap 필요(geo.dfs_xy_conv).
 
 ## 핵심 컨텍스트 (잊으면 안 됨)
 - **API 키 3종**: `.env`의 `ODSAY_API_KEY`·`KMA_SERVICE_KEY`·`KAKAO_REST_KEY`(gitignore). 하드코딩 금지. KC 배포 시 이미지에 build-arg로 굽기(private 레지스트리).
