@@ -1,0 +1,144 @@
+"""떠나(Tteona) MCP 서버 — FastMCP로 도구 3개를 노출하는 얇은 글루.
+
+오케스트레이션은 TripService에 있고, 여기서는 도구 등록(설명·annotations)과 트랜스포트만
+담당한다. PlayMCP 준수: Streamable HTTP·무상태·이름에 "kakao" 금지·annotations 5종·
+영문 설명+서비스명 병기+"언제 호출/비호출". MCP SDK 1.28(프로토콜 2025-03-26~2025-11-25).
+
+실행:
+    python -m app.server                       # 개발(stdio)
+    MCP_TRANSPORT=http python -m app.server     # 배포(streamable-http)
+"""
+
+from __future__ import annotations
+
+import os
+from datetime import datetime
+
+from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+
+from app.models import DeparturePlan, PlaceResult, WeatherResult
+from app.service import TripService
+from app.services.kakao_client import KakaoClient
+from app.services.kma_client import KmaClient
+from app.services.odsay_client import OdsayClient
+
+# 서버·도구 식별자 (PlayMCP: "kakao" 금지, 도구명 [A-Za-z0-9_-] 고유).
+SERVER_NAME = "Tteona"
+EXPECTED_TOOL_NAMES = {"search_place", "plan_departure", "get_weather"}
+
+# 설명은 영문 + 서비스명 병기(PlayMCP 권장), 1,024자 이내, "언제 호출/비호출" 명시.
+_SEARCH_DESC = (
+    "Resolve a Korean place or station name to coordinate candidates using "
+    "떠나(Tteona). Returns a single confident match only when the name maps to "
+    "exactly one place, otherwise a ranked candidate list to disambiguate with the "
+    "user. Call this when a place name is ambiguous before plan_departure, or when "
+    "the user just wants a place's location. Do NOT call for departure timing (use "
+    "plan_departure) or weather (use get_weather). Never guesses a location."
+)
+_PLAN_DESC = (
+    "Given a desired ARRIVAL time, compute when to leave — the reverse of normal map "
+    "apps — using 떠나(Tteona). Geocodes origin and destination, finds public-transit "
+    "routes (subway/bus/mixed), and returns a recommended departure time plus curated "
+    "alternatives (min-time, min-transfer, min-walk): each with travel time, transfers, "
+    "fare, an explainable safety buffer (base + per-transfer), feasibility, and "
+    "night/low-frequency warnings. Also returns destination weather at arrival as info "
+    "only. arrive_by is KST; optional buffer_minutes overrides the base margin. Call "
+    "this when the user asks what time to leave/depart to arrive by some time. Do NOT "
+    "call to only look up a place (search_place) or only weather (get_weather). "
+    "Departure times are timetable-based estimates, not guarantees — real-time traffic, "
+    "delays and last-train are not reflected. Routing powered by ODsay."
+)
+_WEATHER_DESC = (
+    "Get the short-term forecast for a place at a specific time using 떠나(Tteona): "
+    "precipitation probability/type, sky, and temperature. Resolves the place name "
+    "first; if ambiguous, returns candidates instead of guessing. Returns no weather "
+    "when the time is outside the ~3-day forecast horizon (no fabrication). at_time is "
+    "KST. Call this when the user asks about weather at a place/time on its own. Do NOT "
+    "call for departure planning (plan_departure already includes arrival weather) or "
+    "place lookup (search_place). Source: Korea Meteorological Administration."
+)
+
+
+def build_server(service: TripService) -> FastMCP:
+    """주입된 서비스로 FastMCP 서버를 조립한다(도구 3개 등록). 무상태 HTTP.
+
+    HOST/PORT는 env로 받는다 — 컨테이너(KC)는 0.0.0.0:8080 바인딩, 로컬 기본
+    127.0.0.1:8000. stdio 실행 시엔 무시된다.
+    """
+    server = FastMCP(
+        name=SERVER_NAME,
+        stateless_http=True,
+        host=os.environ.get("HOST", "127.0.0.1"),
+        port=int(os.environ.get("PORT", "8000")),
+    )
+
+    @server.tool(
+        name="search_place",
+        description=_SEARCH_DESC,
+        annotations=ToolAnnotations(title="Search place", **_read_only_kwargs()),
+    )
+    async def search_place(query: str) -> PlaceResult:
+        return await service.search_place(query)
+
+    @server.tool(
+        name="plan_departure",
+        description=_PLAN_DESC,
+        annotations=ToolAnnotations(title="Plan departure by arrival time", **_read_only_kwargs()),
+    )
+    async def plan_departure(
+        origin: str,
+        destination: str,
+        arrive_by: datetime,
+        buffer_minutes: int | None = None,
+    ) -> DeparturePlan:
+        return await service.plan_departure(origin, destination, arrive_by, buffer_minutes)
+
+    @server.tool(
+        name="get_weather",
+        description=_WEATHER_DESC,
+        annotations=ToolAnnotations(title="Get weather", **_read_only_kwargs()),
+    )
+    async def get_weather(place: str, at_time: datetime) -> WeatherResult:
+        return await service.get_weather(place, at_time)
+
+    return server
+
+
+def _read_only_kwargs() -> dict[str, bool]:
+    """읽기전용 도구 공통 hint 4종(title은 도구별로 따로)."""
+    return {
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": True,
+    }
+
+
+def create_service() -> TripService:
+    """환경설정(.env)에서 실제 client 3종으로 서비스를 만든다(키 하드코딩 금지).
+
+    - KAKAO_REST_KEY: 카카오 로컬(지오코딩)
+    - ODSAY_API_KEY: ODsay(경로)
+    - KMA_SERVICE_KEY: 기상청 단기예보(날씨)
+    로컬 DB 없음 — 경로·날씨는 라이브, 지오코딩만 인메모리 메모이즈(추후).
+    """
+    missing = [k for k in ("KAKAO_REST_KEY", "ODSAY_API_KEY", "KMA_SERVICE_KEY") if not os.environ.get(k)]
+    if missing:
+        raise RuntimeError(f"API 키가 설정되지 않았습니다(.env 확인): {', '.join(missing)}")
+    return TripService(
+        geocoder=KakaoClient(os.environ["KAKAO_REST_KEY"]),
+        router=OdsayClient(os.environ["ODSAY_API_KEY"]),
+        weather=KmaClient(os.environ["KMA_SERVICE_KEY"]),
+    )
+
+
+def main() -> None:
+    """서버 실행. MCP_TRANSPORT=http면 Streamable HTTP, 아니면 stdio(개발)."""
+    server = build_server(create_service())
+    transport = "streamable-http" if os.environ.get("MCP_TRANSPORT") == "http" else "stdio"
+    server.run(transport=transport)
+
+
+if __name__ == "__main__":
+    main()

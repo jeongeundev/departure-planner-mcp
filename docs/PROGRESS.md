@@ -35,8 +35,8 @@
 - [x] `matching.py` — 장소명 단일특정(약손 거의 그대로, PlaceRef). ✅ 5 tests green (exact 유일만 confident).
 
 **C. 서버**
-- [ ] `service.py` `TripService` — 지오코딩→경로→날씨→역산(가짜 client+실엔진 TDD, gather 병렬, 날씨실패→None 강등).
-- [ ] `server.py` — FastMCP 글루(도구 3개·annotations 5종·"kakao" 부재·streamable-http).
+- [x] `service.py` `TripService` — 지오코딩→경로→날씨→역산(가짜 client+실엔진 TDD, gather 병렬, 날씨실패→None 강등, 좌표 특정불가→unresolved, buffer override, KST 정규화). ✅ 10 tests green.
+- [x] `server.py` — FastMCP 글루(도구 3개·annotations 5종·"kakao" 부재·≤1024자+Tteona 병기·stateless). ✅ 5 tests green. MCP SDK 1.28.1 = 프로토콜 2025-03-26~2025-11-25(PlayMCP 범위 충족).
 
 **D. 마감·배포**
 - [ ] pyproject.toml·.env.example·.dockerignore·README.
@@ -51,12 +51,12 @@
 - [ ] 승인 후 공개 상태 **"전체 공개"로 전환**(기본 "나에게만 공개"면 접수 제외) → 상세페이지 URL 복사 → 공모전 비즈폼 접수(최대 2서버·제출 1회).
 
 ## 다음 작업 (즉시)
-**✅ B. 데이터 클라이언트 완성 — 53 tests green(엔진26+models6+kma5+kakao4+odsay8+matching5... 신규16), ruff clean.**
-- 실응답 픽스처 수집 완료: `tests/fixtures/`에 `kakao_keyword_sindorim.json`·`odsay_path_sinjeong_sindorim.json`(20→대표5 정제)·`odsay_station_sindorim.json`. ODsay 에러봉투 `{"error":{"code","msg"}}` 실측(`-98`=700m이내).
-- 발견: ODsay 버스 `lane`은 **대체노선 리스트** → 모든 대안이 N접두일 때만 leg가 심야 전용. 환승=탑승수(bus+subway)-1. `totalWalkTime`=-1이라 도보는 subPath(trafficType=3) sectionTime 합산.
+**✅ A·B·C 완성 — 68 tests green(엔진26 + models6 + kma5 + kakao4 + odsay7 + matching5 + service10 + server5), ruff clean. 코드 본체(엔진·클라이언트·서비스·서버) 끝.**
+- B: 실응답 픽스처(`tests/fixtures/` kakao·odsay path 20→5 정제·odsay station). ODsay 에러봉투 `{"error":{"code","msg"}}` 실측(`-98`=700m이내), 버스 `lane`=대체노선 리스트(모두 N접두일 때만 심야), 환승=탑승수-1, 도보=subPath(type3) 합산.
+- C: TripService는 Geocoder/Router/WeatherSource Protocol 주입(외부 의존 0 TDD). 기상청 격자만 `dfs_xy_conv(lat=y, lon=x)` swap. server는 SDK 버전 게이트 통과 확인.
 
-**다음 = C. 서버.** `service.py` `TripService`(지오코딩→경로→날씨→역산 오케스트레이션, 가짜 client+실엔진 TDD, `asyncio.gather` 병렬, 날씨실패→None 강등, 좌표 특정불가→unresolved) → `server.py`(FastMCP 글루, 도구 3개·annotations 5종·"kakao" 부재·streamable-http).
-- ⚠️ TripService는 client Protocol 주입으로 외부 의존 없이 TDD(약손 `service.py` 패턴). 기상청 입력만 (lat=위도,lon=경도) swap 필요(geo.dfs_xy_conv).
+**다음 = D. 마감·배포.** `pyproject`(완료)·`.env.example`(완료) 점검 → `.dockerignore`·`README` → **Dockerfile(키 3종 ARG, DB COPY 없음)** amd64 빌드 → MCP Inspector 점검 → HTTP 스모크(신정역→신도림역 도착 E2E) → ghcr/KC 등록 → PlayMCP 등록.
+- ⚠️ 배포·외부 등록은 키/되돌리기 어려운 단계 → 사용자 확인 후 진행. 먼저 로컬 HTTP 스모크로 실 API 4콜 왕복·SLA 스파이크 실측 권장.
 
 ## 핵심 컨텍스트 (잊으면 안 됨)
 - **API 키 3종**: `.env`의 `ODSAY_API_KEY`·`KMA_SERVICE_KEY`·`KAKAO_REST_KEY`(gitignore). 하드코딩 금지. KC 배포 시 이미지에 build-arg로 굽기(private 레지스트리).

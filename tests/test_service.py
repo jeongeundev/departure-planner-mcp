@@ -1,0 +1,168 @@
+"""TripService 오케스트레이션 테스트 (가짜 client 주입 + 실엔진).
+
+지오코딩→경로→날씨→역산 흐름, 단일특정 실패→unresolved, 날씨실패→None 강등,
+무경로→recommended None, buffer override. FastMCP 무의존.
+"""
+
+import json
+from datetime import datetime
+from pathlib import Path
+
+from app.engine.schedule import RouteInput
+from app.models import PlaceRef
+from app.service import TripService
+from app.services.kma_client import KmaApiError
+
+KMA_ITEMS = json.loads(
+    (Path(__file__).parent / "fixtures" / "kma_vilage_fcst.json").read_text(encoding="utf-8")
+)["response"]["body"]["items"]["item"]
+
+SINJEONG = PlaceRef(name="신정역", x=126.8556, y=37.5246)
+SINDORIM = PlaceRef(name="신도림역", x=126.8912, y=37.5088)
+
+SUBWAY = RouteInput(
+    mode="subway", total_time_min=19, walk_min=5, transfer_count=1,
+    payment=1550, first_station="신정", last_station="신도림",
+)
+BUS = RouteInput(
+    mode="bus", total_time_min=32, walk_min=12, transfer_count=0,
+    payment=1200, first_station="목동10단지", last_station="신도림역",
+)
+
+CLOCK = datetime(2026, 6, 29, 20, 0)  # 고정 시계(KST naive)
+ARRIVE = datetime(2026, 6, 29, 21, 0)
+
+
+class FakeGeocoder:
+    def __init__(self, mapping):
+        self.mapping = mapping
+
+    async def search_keyword(self, query, *, size=15):
+        return self.mapping.get(query, [])
+
+
+class FakeRouter:
+    def __init__(self, routes):
+        self.routes = routes
+
+    async def search_routes(self, sx, sy, ex, ey, *, search_path_type=0):
+        return self.routes
+
+
+class FakeWeather:
+    def __init__(self, items=None, exc=None):
+        self.items = items or []
+        self.exc = exc
+
+    async def get_forecast_items(self, *, nx, ny, base_date, base_time, rows=300):
+        if self.exc:
+            raise self.exc
+        return self.items
+
+
+def _service(*, geocoder=None, router=None, weather=None):
+    return TripService(
+        geocoder=geocoder or FakeGeocoder({}),
+        router=router or FakeRouter([]),
+        weather=weather or FakeWeather(),
+        clock=lambda: CLOCK,
+    )
+
+
+# --- search_place ---
+async def test_search_place_resolves_unique_exact():
+    svc = _service(geocoder=FakeGeocoder({"신정역": [SINJEONG, SINDORIM]}))
+    res = await svc.search_place("신정역")
+    assert res.resolved is not None and res.resolved.name == "신정역"
+
+
+async def test_search_place_ambiguous_returns_candidates():
+    svc = _service(geocoder=FakeGeocoder({"신": [SINJEONG, SINDORIM]}))
+    res = await svc.search_place("신")
+    assert res.resolved is None and len(res.candidates) == 2
+
+
+# --- plan_departure ---
+async def test_plan_recommends_min_time_with_weather():
+    svc = _service(
+        geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
+        router=FakeRouter([SUBWAY, BUS]),
+        weather=FakeWeather(KMA_ITEMS),
+    )
+    plan = await svc.plan_departure("신정역", "신도림역", ARRIVE)
+    assert plan.recommended is not None
+    assert plan.recommended.mode.value == "subway"  # 최소시간(19분) = 가장 늦게 출발
+    # 역산: 21:00 - 19분 - 버퍼(base5+환승3=8) = 20:33
+    assert plan.recommended.recommended_departure == datetime(2026, 6, 29, 20, 33)
+    assert plan.recommended.buffer_min == 8
+    assert plan.recommended.feasible is True
+    assert {a.mode.value for a in plan.alternatives} == {"bus"}
+    assert plan.weather is not None and plan.weather.precip_prob == 30
+
+
+async def test_plan_unresolved_origin():
+    svc = _service(
+        geocoder=FakeGeocoder({"신도림역": [SINDORIM]}),  # 신정역 미해결
+        router=FakeRouter([SUBWAY]),
+    )
+    plan = await svc.plan_departure("없는역", "신도림역", ARRIVE)
+    assert "없는역" in plan.unresolved
+    assert plan.recommended is None
+
+
+async def test_plan_no_route():
+    svc = _service(
+        geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
+        router=FakeRouter([]),  # 무경로
+    )
+    plan = await svc.plan_departure("신정역", "신도림역", ARRIVE)
+    assert plan.recommended is None and plan.alternatives == []
+
+
+async def test_plan_weather_failure_degrades_to_none():
+    svc = _service(
+        geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
+        router=FakeRouter([SUBWAY]),
+        weather=FakeWeather(exc=KmaApiError("99", "boom")),
+    )
+    plan = await svc.plan_departure("신정역", "신도림역", ARRIVE)
+    assert plan.weather is None  # 날씨 실패는 강등, 경로는 정상
+    assert plan.recommended is not None
+
+
+async def test_plan_buffer_override():
+    svc = _service(
+        geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
+        router=FakeRouter([SUBWAY]),
+    )
+    plan = await svc.plan_departure("신정역", "신도림역", ARRIVE, buffer_minutes=15)
+    # base 15 + 환승 3 = 18
+    assert plan.recommended.buffer_min == 18
+    assert plan.recommended.buffer_breakdown["base"] == 15
+
+
+# --- get_weather ---
+async def test_get_weather_resolved():
+    svc = _service(
+        geocoder=FakeGeocoder({"신도림역": [SINDORIM]}),
+        weather=FakeWeather(KMA_ITEMS),
+    )
+    res = await svc.get_weather("신도림역", ARRIVE)
+    assert res.place is not None and res.weather is not None
+    assert res.weather.precip_prob == 30
+
+
+async def test_get_weather_unresolved():
+    svc = _service(geocoder=FakeGeocoder({}))
+    res = await svc.get_weather("없는곳", ARRIVE)
+    assert res.place is None and res.weather is None
+
+
+async def test_get_weather_out_of_horizon_is_none():
+    svc = _service(
+        geocoder=FakeGeocoder({"신도림역": [SINDORIM]}),
+        weather=FakeWeather(KMA_ITEMS),
+    )
+    # 예보에 없는 시각(슬롯 부재) → None(날조 금지)
+    res = await svc.get_weather("신도림역", datetime(2027, 1, 1, 9, 0))
+    assert res.place is not None and res.weather is None
