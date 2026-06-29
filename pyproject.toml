@@ -1,0 +1,33 @@
+[project]
+name = "tteona-mcp"
+version = "0.1.0"
+description = "떠나(Tteona) — AI 이동 비서 MCP. 도착 시각을 기준으로 언제 출발해야 하는지 역산해 알려준다."
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=1.2",       # 공식 MCP SDK (FastMCP, streamable-http). 정확한 버전은 install 시 확정
+    "httpx>=0.27",
+    "pydantic>=2.0",  # 응답 모델(models.py)
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["scripts"]  # 기존 Harness 도구 — 우리 앱 코드가 아니므로 린트 제외
