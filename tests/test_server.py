@@ -4,7 +4,10 @@
 서비스명 병기 · 무상태(stateless). 도구 실행은 service 테스트가 담당(여기선 등록·메타만).
 """
 
-from app.server import EXPECTED_TOOL_NAMES, SERVER_NAME, build_server
+import pytest
+
+from app.models import DeparturePlan, PlaceRef, PlaceResult, WeatherResult
+from app.server import EXPECTED_TOOL_NAMES, SERVER_NAME, build_server, create_service
 from app.service import TripService
 
 
@@ -58,3 +61,40 @@ async def test_descriptions_bounded_and_branded():
 def test_server_is_stateless():
     # PlayMCP는 무상태 요구.
     assert _server().settings.stateless_http is True
+
+
+class _EchoService:
+    """도구 글루가 서비스로 인자를 제대로 넘기는지 검증용(쿼리 echo)."""
+
+    async def search_place(self, query):
+        return PlaceResult(query=query, resolved=PlaceRef(name=query, x=1.0, y=2.0))
+
+    async def plan_departure(self, origin, destination, arrive_by, buffer_minutes=None):
+        return DeparturePlan(arrive_by=arrive_by, unresolved=[origin, destination])
+
+    async def get_weather(self, place, at_time):
+        return WeatherResult(place=PlaceRef(name=place, x=1.0, y=2.0))
+
+
+async def test_tools_invoke_service_and_pass_args():
+    server = build_server(_EchoService())
+    assert "강남역" in str(await server.call_tool("search_place", {"query": "강남역"}))
+    plan = await server.call_tool(
+        "plan_departure",
+        {"origin": "신정역", "destination": "신도림역", "arrive_by": "2026-06-30T01:00:00"},
+    )
+    assert "신정역" in str(plan) and "신도림역" in str(plan)
+    assert "여의도역" in str(await server.call_tool("get_weather", {"place": "여의도역", "at_time": "2026-06-30T01:00:00"}))
+
+
+def test_create_service_missing_keys_raises(monkeypatch):
+    for k in ("KAKAO_REST_KEY", "ODSAY_API_KEY", "KMA_SERVICE_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    with pytest.raises(RuntimeError):
+        create_service()
+
+
+def test_create_service_with_keys(monkeypatch):
+    for k in ("KAKAO_REST_KEY", "ODSAY_API_KEY", "KMA_SERVICE_KEY"):
+        monkeypatch.setenv(k, "dummy")
+    assert isinstance(create_service(), TripService)

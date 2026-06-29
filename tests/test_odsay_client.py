@@ -139,6 +139,31 @@ async def test_mixed_day_bus_not_night_only():
     assert routes[0].low_frequency is True  # checkIntervalTimeOverYn == "Y"
 
 
+async def test_429_is_retried_then_succeeds():
+    calls = {"n": 0}
+
+    async def handler(_):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(429, text="Too Many Requests")  # 일시적 과호출
+        return httpx.Response(200, json=PATH_FIXTURE)
+
+    client = OdsayClient(
+        "KEY",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        retry_backoff=0,
+    )
+    routes = await client.search_routes(126.8556, 37.5246, 126.8912, 37.5088)
+    assert calls["n"] == 2 and routes  # 429 후 재시도해 성공
+
+
+async def test_no_route_in_station_search_returns_empty():
+    async def handler(_):
+        return httpx.Response(200, json={"error": {"msg": "결과 없음", "code": "-9"}})
+
+    assert await _client(handler).search_stations("없는정류장") == []
+
+
 async def test_search_stations_maps_to_placeref():
     async def handler(_):
         return httpx.Response(200, json=STATION_FIXTURE)

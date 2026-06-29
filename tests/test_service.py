@@ -6,13 +6,16 @@
 
 import asyncio
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
+
+import pytest
 
 from app.engine.schedule import RouteInput
 from app.models import PlaceRef
 from app.service import TripService
 from app.services.kma_client import KmaApiError
+from app.services.odsay_client import OdsayApiError
 
 KMA_ITEMS = json.loads(
     (Path(__file__).parent / "fixtures" / "kma_vilage_fcst.json").read_text(encoding="utf-8")
@@ -173,6 +176,47 @@ async def test_get_weather_standalone_not_cut_by_hotpath_budget():
     )
     res = await svc.get_weather("신도림역", ARRIVE)
     assert res.weather is not None and res.weather.precip_prob == 30
+
+
+async def test_plan_arrive_by_tzaware_normalized_to_kst():
+    # tz-aware 입력은 KST naive로 정규화(UTC 12:00 == KST 21:00).
+    svc = _service(
+        geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
+        router=FakeRouter([SUBWAY]),
+    )
+    arrive_utc = datetime(2026, 6, 29, 12, 0, tzinfo=timezone.utc)
+    plan = await svc.plan_departure("신정역", "신도림역", arrive_utc)
+    assert plan.arrive_by == datetime(2026, 6, 29, 21, 0)
+
+
+async def test_plan_route_note_for_night_and_lowfreq():
+    # 심야·저빈도 플래그 → note 문구 생성(밤 도착이라 curate가 심야를 제거하지 않음).
+    flagged = RouteInput(
+        mode="bus", total_time_min=30, walk_min=5, transfer_count=1,
+        first_station="A", last_station="B", night_only=True, low_frequency=True,
+    )
+    svc = _service(
+        geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
+        router=FakeRouter([flagged]),
+    )
+    plan = await svc.plan_departure("신정역", "신도림역", datetime(2026, 6, 30, 2, 0))
+    assert plan.recommended is not None and plan.recommended.note is not None
+    assert "심야" in plan.recommended.note and "배차" in plan.recommended.note
+
+
+async def test_plan_router_error_propagates():
+    # 경로는 핵심 — ODsay 오류는 날씨와 독립적으로 전파(삼키지 않음).
+    class BoomRouter:
+        async def search_routes(self, *a, **k):
+            raise OdsayApiError("500", "boom")
+
+    svc = _service(
+        geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
+        router=BoomRouter(),
+        weather=FakeWeather(KMA_ITEMS),
+    )
+    with pytest.raises(OdsayApiError):
+        await svc.plan_departure("신정역", "신도림역", ARRIVE)
 
 
 async def test_plan_buffer_override():
