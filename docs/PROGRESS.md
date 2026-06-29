@@ -31,7 +31,7 @@
 - [x] `models.py` — 응답 Pydantic(PlaceRef·PlaceResult·WeatherInfo·WeatherResult·RouteOption·DeparturePlan, 전부 disclaimer). ✅ 6 tests green.
 - [ ] `services/kakao_client.py` — 로컬 키워드 검색(KakaoAK 헤더, x/y 파싱).
 - [ ] `services/odsay_client.py` — 경로(searchPubTransPathT)+정류장 검색(apiKey 쿼리, totalTime/환승/요금/역명, 무경로 에러봉투).
-- [ ] `services/kma_client.py` — 단기예보(serviceKey, resultCode 검증, category 파싱, 지평 밖→None).
+- [x] `services/kma_client.py` — 단기예보(serviceKey, resultCode 검증, NODATA→[], 지수백오프 재시도). ✅ 5 tests green (MockTransport + 실응답 픽스처).
 - [ ] `matching.py` — 장소명 단일특정(약손 거의 그대로).
 
 **C. 서버**
