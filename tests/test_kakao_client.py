@@ -66,3 +66,21 @@ async def test_4xx_raises_not_retried():
     with pytest.raises(httpx.HTTPStatusError):
         await _client(handler).search_keyword("신도림역")
     assert calls["n"] == 1  # 4xx는 영구 오류 → 재시도 안 함
+
+
+async def test_429_is_retried_then_succeeds():
+    calls = {"n": 0}
+
+    async def handler(_):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(429, text="Too Many Requests")  # 일시적 과호출
+        return httpx.Response(200, json=FIXTURE)
+
+    client = KakaoClient(
+        "REST",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        retry_backoff=0,
+    )
+    places = await client.search_keyword("신도림역")
+    assert calls["n"] == 2 and places  # 429 후 재시도해 성공

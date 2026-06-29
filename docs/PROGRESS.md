@@ -42,7 +42,7 @@
 - [ ] pyproject.toml·.env.example·.dockerignore·README.
 - [ ] Dockerfile(키 3종 ARG, **DB COPY 없음**) → amd64 빌드.
 - [ ] **MCP Inspector 사전 점검** — 표준 스펙 준수 검증(스모크 직전 게이트). 설치: modelcontextprotocol.io/docs/tools/inspector
-- [ ] HTTP 스모크 + 예시 발화 E2E(신정역→신도림역 14:00 도착).
+- [x] **HTTP 스모크 + 예시 발화 E2E** — streamable-http 서버 기동 + MCP 클라이언트로 도구 3개 실 API 왕복. 신정역→신도림역 도착 역산 정상(추천 지하철 19분 + 대안), 날씨 채워짐(429 재시도 후). **핫패스 ~580ms·get_weather ~450ms(SLA p99 3s 이내).** 스모크가 matching·429 버그 2건 적발(아래).
 - [ ] ghcr private push → KC 이미지 등록 → 라이브 검증 → PlayMCP 등록.
   - (폴백) Docker 빌드가 막히면 **KC에 Git 소스 직접 등록**으로 Endpoint 발급 가능.
 - [ ] PlayMCP 콘솔 "새 MCP 서버 등록" → Endpoint URL 입력 → **"정보 불러오기" 성공** 확인.
@@ -51,12 +51,15 @@
 - [ ] 승인 후 공개 상태 **"전체 공개"로 전환**(기본 "나에게만 공개"면 접수 제외) → 상세페이지 URL 복사 → 공모전 비즈폼 접수(최대 2서버·제출 1회).
 
 ## 다음 작업 (즉시)
-**✅ A·B·C 완성 — 68 tests green(엔진26 + models6 + kma5 + kakao4 + odsay7 + matching5 + service10 + server5), ruff clean. 코드 본체(엔진·클라이언트·서비스·서버) 끝.**
-- B: 실응답 픽스처(`tests/fixtures/` kakao·odsay path 20→5 정제·odsay station). ODsay 에러봉투 `{"error":{"code","msg"}}` 실측(`-98`=700m이내), 버스 `lane`=대체노선 리스트(모두 N접두일 때만 심야), 환승=탑승수-1, 도보=subPath(type3) 합산.
-- C: TripService는 Geocoder/Router/WeatherSource Protocol 주입(외부 의존 0 TDD). 기상청 격자만 `dfs_xy_conv(lat=y, lon=x)` swap. server는 SDK 버전 게이트 통과 확인.
+**✅ A·B·C + 로컬 HTTP 스모크 완료 — 72 tests green, ruff clean. 실 API E2E 동작 확인.**
+- 스모크가 적발해 고친 2건:
+  - **장소 해소 재설계(ADR-009)**: 카카오가 역을 호선별로 쪼개 줘 기존 "exact 유일"론 전부 unresolved. → 타입필터(SW8)→base名 exact→좌표 클러스터링(1km)→판정. `PlaceRef.category` 추가. 신도림역/강남역/서울역 해소·시청역(전국) 되묻기 검증.
+  - **429/408 재시도(ADR-010)**: 4xx를 일괄 영구 처리해 KMA 429가 weather=null로 삼켜짐. → 429·408은 재시도. 세 클라이언트 일괄.
+- 실측: 핫패스(카카오x2 병렬 + ODsay·KMA 병렬) **~580ms**, p99 3s SLA 여유. 메모이즈 없이도 통과.
 
-**다음 = D. 마감·배포.** `pyproject`(완료)·`.env.example`(완료) 점검 → `.dockerignore`·`README` → **Dockerfile(키 3종 ARG, DB COPY 없음)** amd64 빌드 → MCP Inspector 점검 → HTTP 스모크(신정역→신도림역 도착 E2E) → ghcr/KC 등록 → PlayMCP 등록.
-- ⚠️ 배포·외부 등록은 키/되돌리기 어려운 단계 → 사용자 확인 후 진행. 먼저 로컬 HTTP 스모크로 실 API 4콜 왕복·SLA 스파이크 실측 권장.
+**다음 = D. 마감·배포(외부 등록 전까지).** `.dockerignore`·`README` → **Dockerfile(키 3종 ARG, DB COPY 없음)** amd64 빌드 → MCP Inspector 점검.
+- ⚠️ 그 다음(ghcr push·KC 등록·PlayMCP 등록·심사요청)은 **키/되돌리기 어려운 외부 단계 → 사용자 확인 후 진행.**
+- 참고: `.env` shell `source`는 키의 `/`·특수문자로 깨질 수 있음 → 스크립트는 Python 파서로 로드(서버 `load_env` 패턴).
 
 ## 핵심 컨텍스트 (잊으면 안 됨)
 - **API 키 3종**: `.env`의 `ODSAY_API_KEY`·`KMA_SERVICE_KEY`·`KAKAO_REST_KEY`(gitignore). 하드코딩 금지. KC 배포 시 이미지에 build-arg로 굽기(private 레지스트리).

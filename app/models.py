@@ -31,6 +31,7 @@ class PlaceRef(BaseModel):
     x: float  # 경도(longitude)
     y: float  # 위도(latitude)
     address: str | None = None
+    category: str | None = None  # 카카오 category_group_code (역=SW8). 장소 해소 타입필터용(ADR-009)
 
 
 class PlaceResult(BaseModel):

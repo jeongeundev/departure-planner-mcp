@@ -69,6 +69,24 @@ async def test_error_code_raises():
         )
 
 
+async def test_429_is_retried_then_succeeds():
+    calls = {"n": 0}
+
+    async def handler(_):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(429, text="Too Many Requests")  # 일시적 과호출
+        return httpx.Response(200, json=FIXTURE)
+
+    client = KmaClient(
+        "KEY",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        retry_backoff=0,
+    )
+    items = await client.get_forecast_items(nx=60, ny=127, base_date="20260629", base_time="2000")
+    assert calls["n"] == 2 and items  # 429 후 재시도해 성공
+
+
 async def test_sends_servicekey_and_grid():
     seen = {}
 

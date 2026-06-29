@@ -51,9 +51,9 @@ class KakaoClient:
                 resp.raise_for_status()
                 return resp.json()
             except (httpx.TransportError, httpx.HTTPStatusError) as exc:
-                permanent = (
-                    isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 500
-                )
+                # 4xx는 영구 오류라 즉시 전파하되, 429(과호출)·408(타임아웃)은 일시적 → 재시도.
+                status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+                permanent = status is not None and status < 500 and status not in (408, 429)
                 if permanent or attempt == self._max_retries:
                     raise
                 await asyncio.sleep(self._retry_backoff * (2**attempt))
@@ -67,4 +67,5 @@ def _to_place(doc: dict) -> PlaceRef:
         x=float(doc["x"]),
         y=float(doc["y"]),
         address=doc.get("road_address_name") or doc.get("address_name") or None,
+        category=doc.get("category_group_code") or None,  # 역=SW8 (장소 해소 타입필터)
     )

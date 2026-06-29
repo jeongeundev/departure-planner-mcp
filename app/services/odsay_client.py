@@ -90,9 +90,9 @@ class OdsayClient:
                     raise OdsayApiError(code, error.get("msg", ""))
                 return data
             except (httpx.TransportError, httpx.HTTPStatusError) as exc:
-                permanent = (
-                    isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 500
-                )
+                # 4xx는 영구 오류라 즉시 전파하되, 429(과호출)·408(타임아웃)은 일시적 → 재시도.
+                status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+                permanent = status is not None and status < 500 and status not in (408, 429)
                 if permanent or attempt == self._max_retries:
                     raise
                 await asyncio.sleep(self._retry_backoff * (2**attempt))
@@ -135,7 +135,7 @@ def _is_night_only(subpaths: list[dict]) -> bool:
 
 
 def _to_station(station: dict) -> PlaceRef:
-    """ODsay station → PlaceRef. x=경도·y=위도 그대로."""
+    """ODsay station → PlaceRef. x=경도·y=위도 그대로. stationClass 1=지하철→SW8."""
     parts = [station.get(k) for k in ("cityName", "gu", "dong")]
     address = " ".join(p for p in parts if p) or None
     return PlaceRef(
@@ -143,4 +143,5 @@ def _to_station(station: dict) -> PlaceRef:
         x=float(station["x"]),
         y=float(station["y"]),
         address=address,
+        category="SW8" if station.get("stationClass") == 1 else None,
     )
