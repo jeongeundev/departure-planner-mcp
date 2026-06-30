@@ -62,7 +62,7 @@ async def test_annotations_all_five_set():
 async def test_descriptions_bounded_and_branded():
     for t in await _server().list_tools():
         assert t.description and len(t.description) <= 1024
-        assert "Tteona" in t.description  # 서비스명 병기
+        assert "Eonjenaga" in t.description  # 서비스명 병기
 
 
 def test_server_is_stateless():

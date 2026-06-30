@@ -1,4 +1,4 @@
-"""떠나(Tteona) MCP 서버 — FastMCP로 도구 3개를 노출하는 얇은 글루.
+"""언제나가(Eonjenaga) MCP 서버 — FastMCP로 도구 5개를 노출하는 얇은 글루.
 
 오케스트레이션은 TripService에 있고, 여기서는 도구 등록(설명·annotations)과 트랜스포트만
 담당한다. PlayMCP 준수: Streamable HTTP·무상태·이름에 "kakao" 금지·annotations 5종·
@@ -31,7 +31,7 @@ from app.services.kma_client import KmaClient
 from app.services.odsay_client import OdsayClient
 
 # 서버·도구 식별자 (PlayMCP: "kakao" 금지, 도구명 [A-Za-z0-9_-] 고유).
-SERVER_NAME = "Tteona"
+SERVER_NAME = "Eonjenaga"
 EXPECTED_TOOL_NAMES = {
     "search_place",
     "plan_departure",
@@ -43,27 +43,26 @@ EXPECTED_TOOL_NAMES = {
 # 설명은 영문 + 서비스명 병기(PlayMCP 권장), 1,024자 이내, "언제 호출/비호출" 명시.
 _SEARCH_DESC = (
     "Resolve a Korean place or station name to coordinate candidates using "
-    "떠나(Tteona). Returns a single confident match only when the name maps to "
+    "언제나가(Eonjenaga). Returns a single confident match only when the name maps to "
     "exactly one place, otherwise a ranked candidate list to disambiguate with the "
     "user. Call this when a place name is ambiguous before plan_departure, or when "
     "the user just wants a place's location. Do NOT call for departure timing (use "
     "plan_departure) or weather (use get_weather). Never guesses a location."
 )
 _PLAN_DESC = (
-    "Given a desired ARRIVAL time, compute when to leave — the reverse of normal map "
-    "apps — using 떠나(Tteona). Geocodes origin and destination, finds public-transit "
-    "routes (subway/bus/mixed), and returns a recommended departure time plus curated "
-    "alternatives (min-time, min-transfer, min-walk): each with travel time, transfers, "
-    "fare, an explainable safety buffer (base + per-transfer), feasibility, and "
-    "night/low-frequency warnings. Also returns destination weather at arrival as info "
-    "only. arrive_by is KST; optional buffer_minutes overrides the base margin. Call "
-    "this when the user asks what time to leave/depart to arrive by some time. Do NOT "
-    "call to only look up a place (search_place) or only weather (get_weather). "
-    "Departure times are timetable-based estimates, not guarantees — real-time traffic, "
-    "delays and last-train are not reflected. Routing powered by ODsay."
+    "Answer the single most common intent — 'when do I need to leave so I am NOT late for ONE "
+    "appointment?' — using 언제나가(Eonjenaga). Given one origin, destination, and arrival time, "
+    "it reverse-calculates the recommended departure plus alternative routes (fastest, fewest "
+    "transfers, least walking): each with travel time, transfers, fare, an explainable safety "
+    "buffer (base + per-transfer), feasibility, and night/low-frequency warnings, and shows the "
+    "destination weather at arrival as info only. This is the core trip intent — a single fixed "
+    "arrival. Use it whenever the user asks what time to leave/depart to reach one place by a "
+    "time. Do NOT use it to organize a whole day of several events (use review_schedule), to "
+    "find free time (find_available_slot), or for weather alone (get_weather). arrive_by is KST; "
+    "buffer_minutes overrides the base margin. Timetable-based estimates. Routing powered by ODsay."
 )
 _WEATHER_DESC = (
-    "Get the short-term forecast for a place at a specific time using 떠나(Tteona): "
+    "Get the short-term forecast for a place at a specific time using 언제나가(Eonjenaga): "
     "precipitation probability/type, sky, and temperature. Resolves the place name "
     "first; if ambiguous, returns candidates instead of guessing. Returns no weather "
     "when the time is outside the ~3-day forecast horizon (no fabrication). at_time is "
@@ -72,19 +71,19 @@ _WEATHER_DESC = (
     "place lookup (search_place). Source: Korea Meteorological Administration."
 )
 _REVIEW_DESC = (
-    "Given a day's schedule, build a travel-aware timeline using 떠나(Tteona): for each event "
-    "it computes when to leave the previous location, the transit route, and flags conflicts "
-    "(must leave before the previous event ends) or already-past departures. Events come from "
-    "the host — the user's words or a connected calendar — passed as {title, place, start, end?}, "
-    "with optional start_from (e.g. home) for the first leg. If no events are given it returns "
-    "status=need_events so you can ask the user or fetch from their calendar. Call this when the "
-    "user wants their day organized, a schedule with travel times, or 'when to leave for each'. "
-    "Do NOT call for a single trip (use plan_departure) or weather (use get_weather). "
-    "Timetable-based estimates, not guarantees. Routing powered by ODsay."
+    "Turn a whole DAY of multiple events into an executable plan — the schedule-assistant intent "
+    "— using 언제나가(Eonjenaga). Given the day's events (each {title, place, start, end?}) and "
+    "optional start_from (e.g. home), it builds a timeline: for each event when to leave the "
+    "previous location, the transit route, and conflict flags (must leave before the previous "
+    "event ends) or already-past departures. Events come from the host — the user's words now, a "
+    "connected calendar later. If none are given it returns status=need_events so you can ask the "
+    "user or fetch from their calendar. Use this for 'organize/plan my day', several stops, or "
+    "travel across multiple appointments. Do NOT use it for a single trip (use plan_departure) or "
+    "to find a free slot (find_available_slot). Timetable-based estimates. Routing powered by ODsay."
 )
 _SLOT_DESC = (
     "Find open time windows to fit a new appointment at a place, accounting for travel between "
-    "existing events, using 떠나(Tteona). Given existing events ({title, place, start, end?}) plus "
+    "existing events, using 언제나가(Eonjenaga). Given existing events ({title, place, start, end?}) plus "
     "a new place and duration_minutes, it returns the time ranges where you could be at that place "
     "— arriving after the previous event (plus travel and buffer) and leaving in time for the next. "
     "If no events are given it returns status=need_events. Call this when the user asks when they "

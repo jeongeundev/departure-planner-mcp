@@ -1,4 +1,4 @@
-# ARCHITECTURE — 떠나(Tteona)
+# ARCHITECTURE — 언제나가(Eonjenaga)
 
 ## 구조 (4계층, 약손 미러링)
 ```

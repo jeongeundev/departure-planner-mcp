@@ -1,4 +1,4 @@
-# 진행 상황 (PROGRESS) — 떠나(Tteona) AI 이동 비서 MCP
+# 진행 상황 (PROGRESS) — 언제나가(Eonjenaga) AI 일정 비서 MCP
 
 > **새 세션은 이 파일부터 읽으세요.** 현재 상태·다음 작업이 여기 있습니다.
 > 설계 근거는 `docs/PRD.md`(제품) · `docs/ARCHITECTURE.md`(구조·확정 API/필드) · `docs/ADR.md`(결정).
@@ -36,7 +36,7 @@
 
 **C. 서버**
 - [x] `service.py` `TripService` — 지오코딩→경로→날씨→역산(가짜 client+실엔진 TDD, gather 병렬, 날씨실패→None 강등, 좌표 특정불가→unresolved, buffer override, KST 정규화). ✅ 10 tests green.
-- [x] `server.py` — FastMCP 글루(도구 3개·annotations 5종·"kakao" 부재·≤1024자+Tteona 병기·stateless). ✅ 5 tests green. MCP SDK 1.28.1 = 프로토콜 2025-03-26~2025-11-25(PlayMCP 범위 충족).
+- [x] `server.py` — FastMCP 글루(도구 3개·annotations 5종·"kakao" 부재·≤1024자+Eonjenaga 병기·stateless). ✅ 5 tests green. MCP SDK 1.28.1 = 프로토콜 2025-03-26~2025-11-25(PlayMCP 범위 충족).
 
 **D. 마감·배포**
 - [ ] pyproject.toml·.env.example·.dockerignore·README.

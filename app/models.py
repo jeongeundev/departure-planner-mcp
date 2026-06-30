@@ -1,4 +1,4 @@
-"""떠나(Tteona) 도메인/응답 모델 (Pydantic v2).
+"""언제나가(Eonjenaga) 도메인/응답 모델 (Pydantic v2).
 
 도구 응답 타입. **모든 최종 응답에 `disclaimer`**(시간표 기반 참고치임을 항상 명시).
 경로 응답엔 ODsay 출처 표기(ToS 의무). 좌표 규약: `x`=경도, `y`=위도(ADR-006).

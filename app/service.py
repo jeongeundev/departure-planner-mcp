@@ -112,7 +112,7 @@ def _as_naive_kst(dt: datetime) -> datetime:
 
 
 class TripService:
-    """떠나 도구 3개의 오케스트레이션. client 3종과 시계를 주입받는다."""
+    """언제나가 도구의 오케스트레이션. client 3종과 시계를 주입받는다."""
 
     def __init__(
         self,
