@@ -1,7 +1,7 @@
 [project]
-name = "tteona-mcp"
+name = "eonjenaga-mcp"
 version = "0.1.0"
-description = "떠나(Tteona) — AI 이동 비서 MCP. 도착 시각을 기준으로 언제 출발해야 하는지 역산해 알려준다."
+description = "언제나가(Eonjenaga) — AI 일정 비서 MCP. 일정을 받아 출발시각·구간 이동·빈 시간을 계산하는 시간 최적화 엔진."
 requires-python = ">=3.11"
 dependencies = [
     "mcp>=1.2",       # 공식 MCP SDK (FastMCP, streamable-http). 정확한 버전은 install 시 확정
