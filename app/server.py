@@ -17,7 +17,14 @@ from datetime import datetime
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
-from app.models import DeparturePlan, PlaceResult, WeatherResult
+from app.models import (
+    DeparturePlan,
+    Itinerary,
+    PlaceResult,
+    ScheduleEvent,
+    SlotResult,
+    WeatherResult,
+)
 from app.service import TripService
 from app.services.kakao_client import KakaoClient
 from app.services.kma_client import KmaClient
@@ -25,7 +32,13 @@ from app.services.odsay_client import OdsayClient
 
 # 서버·도구 식별자 (PlayMCP: "kakao" 금지, 도구명 [A-Za-z0-9_-] 고유).
 SERVER_NAME = "Tteona"
-EXPECTED_TOOL_NAMES = {"search_place", "plan_departure", "get_weather"}
+EXPECTED_TOOL_NAMES = {
+    "search_place",
+    "plan_departure",
+    "get_weather",
+    "review_schedule",
+    "find_available_slot",
+}
 
 # 설명은 영문 + 서비스명 병기(PlayMCP 권장), 1,024자 이내, "언제 호출/비호출" 명시.
 _SEARCH_DESC = (
@@ -57,6 +70,27 @@ _WEATHER_DESC = (
     "KST. Call this when the user asks about weather at a place/time on its own. Do NOT "
     "call for departure planning (plan_departure already includes arrival weather) or "
     "place lookup (search_place). Source: Korea Meteorological Administration."
+)
+_REVIEW_DESC = (
+    "Given a day's schedule, build a travel-aware timeline using 떠나(Tteona): for each event "
+    "it computes when to leave the previous location, the transit route, and flags conflicts "
+    "(must leave before the previous event ends) or already-past departures. Events come from "
+    "the host — the user's words or a connected calendar — passed as {title, place, start, end?}, "
+    "with optional start_from (e.g. home) for the first leg. If no events are given it returns "
+    "status=need_events so you can ask the user or fetch from their calendar. Call this when the "
+    "user wants their day organized, a schedule with travel times, or 'when to leave for each'. "
+    "Do NOT call for a single trip (use plan_departure) or weather (use get_weather). "
+    "Timetable-based estimates, not guarantees. Routing powered by ODsay."
+)
+_SLOT_DESC = (
+    "Find open time windows to fit a new appointment at a place, accounting for travel between "
+    "existing events, using 떠나(Tteona). Given existing events ({title, place, start, end?}) plus "
+    "a new place and duration_minutes, it returns the time ranges where you could be at that place "
+    "— arriving after the previous event (plus travel and buffer) and leaving in time for the next. "
+    "If no events are given it returns status=need_events. Call this when the user asks when they "
+    "can squeeze in a meeting, or where there is free time at a place between commitments. Do NOT "
+    "call to plan a fixed trip (plan_departure) or to organize a whole day (review_schedule). "
+    "Timetable-based estimates. Routing powered by ODsay."
 )
 
 
@@ -101,6 +135,31 @@ def build_server(service: TripService) -> FastMCP:
     )
     async def get_weather(place: str, at_time: datetime) -> WeatherResult:
         return await service.get_weather(place, at_time)
+
+    @server.tool(
+        name="review_schedule",
+        description=_REVIEW_DESC,
+        annotations=ToolAnnotations(title="Review schedule timeline", **_read_only_kwargs()),
+    )
+    async def review_schedule(
+        events: list[ScheduleEvent] | None = None,
+        start_from: str | None = None,
+        buffer_minutes: int | None = None,
+    ) -> Itinerary:
+        return await service.review_schedule(events, start_from, buffer_minutes)
+
+    @server.tool(
+        name="find_available_slot",
+        description=_SLOT_DESC,
+        annotations=ToolAnnotations(title="Find available time slot", **_read_only_kwargs()),
+    )
+    async def find_available_slot(
+        place: str,
+        duration_minutes: int,
+        events: list[ScheduleEvent] | None = None,
+        buffer_minutes: int | None = None,
+    ) -> SlotResult:
+        return await service.find_available_slot(place, duration_minutes, events, buffer_minutes)
 
     return server
 

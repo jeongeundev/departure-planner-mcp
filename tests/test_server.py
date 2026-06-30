@@ -6,7 +6,14 @@
 
 import pytest
 
-from app.models import DeparturePlan, PlaceRef, PlaceResult, WeatherResult
+from app.models import (
+    DeparturePlan,
+    Itinerary,
+    PlaceRef,
+    PlaceResult,
+    SlotResult,
+    WeatherResult,
+)
 from app.server import EXPECTED_TOOL_NAMES, SERVER_NAME, build_server, create_service
 from app.service import TripService
 
@@ -27,10 +34,10 @@ def _server():
     return build_server(TripService(geocoder=stub, router=stub, weather=stub))
 
 
-async def test_registers_three_expected_tools():
+async def test_registers_expected_tools():
     tools = await _server().list_tools()
     assert {t.name for t in tools} == EXPECTED_TOOL_NAMES
-    assert len(tools) == 3
+    assert len(tools) == 5
 
 
 async def test_no_kakao_in_identifiers_or_descriptions():
@@ -75,6 +82,12 @@ class _EchoService:
     async def get_weather(self, place, at_time):
         return WeatherResult(place=PlaceRef(name=place, x=1.0, y=2.0))
 
+    async def review_schedule(self, events=None, start_from=None, buffer_minutes=None):
+        return Itinerary(status="need_events", message=start_from or "no-start")
+
+    async def find_available_slot(self, place, duration_minutes, events=None, buffer_minutes=None):
+        return SlotResult(message=f"{place}:{duration_minutes}")
+
 
 async def test_tools_invoke_service_and_pass_args():
     server = build_server(_EchoService())
@@ -85,6 +98,9 @@ async def test_tools_invoke_service_and_pass_args():
     )
     assert "신정역" in str(plan) and "신도림역" in str(plan)
     assert "여의도역" in str(await server.call_tool("get_weather", {"place": "여의도역", "at_time": "2026-06-30T01:00:00"}))
+    assert "집" in str(await server.call_tool("review_schedule", {"start_from": "집"}))
+    slot = await server.call_tool("find_available_slot", {"place": "신림역", "duration_minutes": 90})
+    assert "신림역" in str(slot) and "90" in str(slot)
 
 
 def test_create_service_missing_keys_raises(monkeypatch):

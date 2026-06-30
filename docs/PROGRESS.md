@@ -51,7 +51,16 @@
 - [ ] 승인 후 공개 상태 **"전체 공개"로 전환**(기본 "나에게만 공개"면 접수 제외) → 상세페이지 URL 복사 → 공모전 비즈폼 접수(최대 2서버·제출 1회).
 
 ## 다음 작업 (즉시)
-**✅ A·B·C + 로컬 HTTP 스모크 + 날씨 격리 + 갭 테스트 완료 — 84 tests green, 커버리지 97%, ruff clean. 실 API E2E 동작 확인.**
+**✅ v1.1 일정 매니저(branch `feat/schedule-manager`) — 100 tests green, 커버리지 98%, ruff clean.**
+- 정체성 전환: "언제 출발" → **일정 위 시간 최적화**(AI 일정 매니저). 도구 3→5. ADR-012.
+- 신규: `engine/itinerary.py`(순수, build_itinerary·find_slots) + `review_schedule`(이동 끼운 타임라인)·`find_available_slot`(빈 시간) + 모델(ScheduleEvent·Itinerary·SlotResult). 지오코딩 메모이즈(ADR-003), 다구간 병렬 gather.
+- **이벤트 소스/엔진 분리**: 캘린더는 우리가 안 읽음 — 익명(LLM 입력)·호스트 캘린더MCP(`events` 인자)·본선 서버 OAuth 셋 다 동일 엔진. `events` 없으면 `need_events`. 본선=GoogleCalendarClient+OAuth만 얹음(무상태 해제).
+- 스모크가 적발해 고친 버그: **ODsay `error`가 list(`[{code,message}]`)로도 옴**(앞엔 dict·`msg`) → dict/list·msg/message 모두 처리 + 테스트.
+- ⚠️ **실 경로 스모크는 ODsay 일일 quota 소진으로 오늘 보류**(아침 plan_departure 스모크로 search_routes E2E는 이미 입증, 신규 도구는 동일 메서드 사용 + 다구간 로직은 단위테스트 100%). need_events·지오코딩은 라이브 확인. **quota 리셋(자정 KST) 후 `scratchpad/schedule_smoke.py`로 타임라인 실측 필요.**
+- 3-tool 배포본은 `feat/data-clients` 브랜치에 폴백 보존.
+
+---
+**(이전) ✅ A·B·C + 로컬 HTTP 스모크 + 날씨 격리 + 갭 테스트 — 84 tests, 97%. 실 API E2E 확인.**
 - 스모크가 적발해 고친 3건:
   - **장소 해소 재설계(ADR-009)**: 카카오가 역을 호선별로 쪼개 줘 기존 "exact 유일"론 전부 unresolved. → 타입필터(SW8)→base名 exact→좌표 클러스터링(1km)→판정. `PlaceRef.category` 추가. 신도림역/강남역/서울역 해소·시청역(전국) 되묻기 검증.
   - **429/408 재시도(ADR-010)**: 4xx를 일괄 영구 처리해 KMA 429가 weather=null로 삼켜짐. → 429·408은 재시도. 세 클라이언트 일괄.

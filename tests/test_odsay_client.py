@@ -69,6 +69,18 @@ async def test_request_error_positive_code_raises():
         await _client(handler).search_routes(1, 1, 1, 1)
 
 
+async def test_list_shaped_error_raises():
+    # ODsay는 error를 [{"code","message"}] 리스트로도 반환(실측 ApiKeyAuthFailed). 크래시 금지.
+    async def handler(_):
+        return httpx.Response(
+            200, json={"error": [{"code": "500", "message": "[ApiKeyAuthFailed]"}]}
+        )
+
+    with pytest.raises(OdsayApiError) as exc:
+        await _client(handler).search_routes(1, 1, 2, 2)
+    assert "ApiKeyAuthFailed" in exc.value.msg
+
+
 async def test_night_only_route_flagged():
     # 버스 leg의 대체노선(lane)이 전부 N접두(심야)면 그 경로는 night_only.
     night = {

@@ -64,3 +64,10 @@
 - **결정**: ⓐ KMA 클라이언트의 `max_retries`·`timeout`을 **호출 맥락별 주입**(하드코딩 금지). ⓑ **핫패스 날씨**: 재시도 0회 + httpx `connect 1.0s/read 1.8s` + `asyncio.wait_for(2.0s)` 전체 예산 — 초과 시 `weather=None` 강등. ⓒ **단독 get_weather**: 날씨가 주문 자체라 강등 금지 → 예산 컷 없음 + 재시도 유지 + httpx `read 4s`. ⓓ `gather(return_exceptions=True)` + 경로/날씨 독립 처리 — 날씨가 timeout/예외로 죽어도 경로는 살아 반환, 경로 실패만 전파.
 - **근거(예산 역산, 실측 n=20 콜드)**: 지오코딩 콜드 2콜 병렬 p95 **85ms** + ODsay 단발 p95 **527ms** + 직렬·파싱 오버헤드 **83ms** = 695ms. 3000 − 695 − 마진 ≈ **2000ms**. 날씨는 ODsay와 병렬이라 ODsay 차감은 보수적 중복 → 실제 총지연 ≈ 지오코딩85 + max(ODsay527, 날씨≤2000) + 오버헤드83 ≈ **2168ms**로 SLA에 ~830ms 여유(n=20 꼬리·KC 컨테이너 느림 흡수). 건강한 KMA 단발 ~900ms < 2000ms라 평소엔 날씨 성공.
 - **트레이드오프**: httpx timeout(단발)과 wait_for(전체 예산)은 역할이 달라 둘 다 둔다 — 1콜이라 거의 겹치나 재시도/다단계 호출 대비. 지속 throttle 시 핫패스 날씨는 None(디스클레이머만), 단독은 느려도(실측 1746ms) 반환. 예산·timeout은 모두 주입 파라미터라 KC 실측 후 조정 가능.
+
+## ADR-012: 일정 시간 최적화 매니저 — 이벤트 소스/엔진 분리 + 단계적 OAuth
+- **맥락**: 제품 목표가 단순 "언제 출발"에서 **AI 일정 매니저**(하루 일정→이동 포함 타임라인·빈 시간)로 확장. 핵심 가치는 길찾기가 아니라 **일정 위 시간 최적화**(지도앱·LLM 단독 불가). 구글 캘린더가 자연스러운 입력원이나, 캘린더=OAuth+개인정보+상태라 CRITICAL "무상태·무인증"과 충돌.
+- **결정**: **이벤트 "소스"와 최적화 "엔진"을 분리한다.** `일정 읽기(소스) → planning engine(순수) → 추천`. 엔진·도구는 이벤트 출처를 모른다 → 같은 엔진이 세 소스에 재사용: ⓐ익명(LLM이 사용자에 입력 요청) ⓑ호스트 캘린더MCP가 `events` 인자로 전달(지금) ⓒ본선=우리 서버 Google OAuth(PlayMCP가 OAuth 지원: 콜백 `/applied-mcps/{mcpId}/authorize/oauth:callback`, 제3자 제공 동의). **지금은 무상태·무OAuth로 출하**, 본선에 `GoogleCalendarClient`+OAuth만 얹음(엔진/모델/응답 불변).
+- **근거**: 듀얼모드 UX(익명/연결)는 OAuth를 우리가 안 해도 동일하게 성립(소스만 다름). 무상태·구글 민감범위 심사(수주)·7/7 마감 회피. 도구는 `events?` 옵션 — 없으면 `status=need_events`로 호스트가 채워 재호출. `ScheduleEvent` 필드는 구글 캘린더(summary/location/start/end) 매핑 명명 → 본선 fetch 직결.
+- **범위**: v1.1=`review_schedule`(이동 포함 타임라인)·`find_available_slot`(빈 시간). 둘 다 순수 엔진 `engine/itinerary.py`(reverse_departure·compute_buffer 재사용) + service 오케스트레이션(다구간 병렬·지오코딩 메모이즈 ADR-003). `suggest_meeting_place`(카테고리 검색)는 v1.2.
+- **트레이드오프**: 다구간=다중 콜 → 전부 `asyncio.gather` 병렬 + 메모이즈로 SLA 방어. 경로 하드오류(quota/auth)는 plan_departure처럼 전파(무경로=음수code는 graceful None) — 일부 leg 실패 시 부분 타임라인 degrade는 v1.2 검토. 서버 OAuth는 무상태 해제·토큰저장이라 본선 전까지 보류.

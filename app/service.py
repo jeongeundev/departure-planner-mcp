@@ -26,6 +26,13 @@ import httpx
 from app.engine.buffer import BufferPolicy, compute_buffer
 from app.engine.forecast import Forecast, base_date_time, pick_forecast
 from app.engine.geo import dfs_xy_conv
+from app.engine.itinerary import (
+    GapInput,
+    LegInput,
+    LegResult,
+    build_itinerary,
+    find_slots,
+)
 from app.engine.schedule import (
     RankedRoute,
     RouteInput,
@@ -33,13 +40,18 @@ from app.engine.schedule import (
     rank_routes,
     recommend,
 )
-from app.matching import match_place
+from app.matching import MatchResult, match_place
 from app.models import (
+    AvailableSlot,
     DeparturePlan,
+    Itinerary,
+    ItineraryItem,
     PlaceRef,
     PlaceResult,
     RouteMode,
     RouteOption,
+    ScheduleEvent,
+    SlotResult,
     WeatherInfo,
     WeatherResult,
 )
@@ -116,6 +128,9 @@ class TripService:
         self._weather = weather
         self._clock = clock
         self._weather_budget_s = weather_budget_s
+        # 지오코딩 메모이즈(ADR-003): query→MatchResult 프로세스 캐시. 다이벤트 중복 좌표 0콜.
+        # 세션·사용자 상태 아님(좌표는 안정) → 무상태 위배 아님.
+        self._geocode_cache: dict[str, MatchResult] = {}
 
     async def search_place(self, query: str) -> PlaceResult:
         """장소명으로 좌표 후보를 조회·순위화하고 단일특정 여부를 돌려준다."""
@@ -192,10 +207,151 @@ class TripService:
         )
         return WeatherResult(place=match.confident, weather=weather)
 
-    async def _match_place(self, query: str):
-        """geocoder 검색 + 매칭 — 단일특정/후보 판정을 한 곳에서."""
+    async def review_schedule(
+        self,
+        events: list[ScheduleEvent] | None = None,
+        start_from: str | None = None,
+        buffer_minutes: int | None = None,
+    ) -> Itinerary:
+        """하루 일정 → 이동 구간 끼운 타임라인(구간별 추천 출발시각·실현가능성).
+
+        events는 옵션(듀얼모드): 없으면 need_events로 호스트가 채워 재호출하도록 안내.
+        ⓐ익명: 사용자가 말한 일정 ⓑ호스트 캘린더MCP ⓒ(본선)서버 OAuth — 소스 무관, 동일 처리.
+        (확장점: 인증 세션이면 CalendarSource가 events를 채워 동일 엔진에 주입 — ADR-012.)
+        """
+        if not events:
+            return Itinerary(
+                status="need_events",
+                message="정리할 일정(장소·시각)을 알려주시면 이동까지 포함한 타임라인을 짜드릴게요.",
+            )
+        ordered = sorted(events, key=lambda e: _as_naive_kst(e.start))
+        queries = [e.place for e in ordered if e.place] + ([start_from] if start_from else [])
+        resolved = await self._resolve_places(queries)
+        refs = [resolved.get(e.place) if e.place else None for e in ordered]
+        froms = [resolved.get(start_from) if start_from else None, *refs[:-1]]
+        policy = BufferPolicy(base_min=buffer_minutes) if buffer_minutes is not None else None
+
+        chosen = await asyncio.gather(
+            *(
+                self._leg_route(froms[i], refs[i], _as_naive_kst(ordered[i].start))
+                for i in range(len(ordered))
+            )
+        )
+        legs = [
+            LegInput(
+                arrive_by=_as_naive_kst(e.start),
+                end=_as_naive_kst(e.end) if e.end else None,
+                travel_min=ch.total_time_min if ch else None,
+                transfer_count=ch.transfer_count if ch else 0,
+            )
+            for e, ch in zip(ordered, chosen)
+        ]
+        timings = build_itinerary(legs, self._clock(), policy)
+
+        items = [
+            ItineraryItem(
+                title=e.title,
+                place=ref,
+                arrive_by=_as_naive_kst(e.start),
+                depart_from_prev_at=t.depart_at,
+                leg=_leg_option(ch, t, policy) if ch else None,
+                feasible=t.feasible,
+                note=t.note,
+            )
+            for e, ref, ch, t in zip(ordered, refs, chosen, timings)
+        ]
+        unresolved = [e.place for e, ref in zip(ordered, refs) if e.place and ref is None]
+        if start_from and resolved.get(start_from) is None:
+            unresolved.append(start_from)
+        return Itinerary(items=items, unresolved=unresolved)
+
+    async def find_available_slot(
+        self,
+        place: str,
+        duration_minutes: int,
+        events: list[ScheduleEvent] | None = None,
+        buffer_minutes: int | None = None,
+    ) -> SlotResult:
+        """기존 일정 사이에서 새 약속(place·duration)을 끼울 수 있는 빈 시간대를 찾는다.
+
+        각 인접 일정 빈틈마다 직전 장소→place·place→다음 장소 이동을 역산해 가능한 창을 구한다.
+        events 없으면 need_events. place 특정 실패면 unresolved.
+        """
+        if not events:
+            return SlotResult(
+                status="need_events",
+                message="기존 일정을 알려주시면 이동시간을 고려해 빈 시간을 찾아드릴게요.",
+            )
+        ordered = sorted(events, key=lambda e: _as_naive_kst(e.start))
+        resolved = await self._resolve_places([e.place for e in ordered if e.place] + [place])
+        new_ref = resolved.get(place)
+        if new_ref is None:
+            return SlotResult(unresolved=[place])
+        policy = BufferPolicy(base_min=buffer_minutes) if buffer_minutes is not None else None
+
+        # 직전 종료·양끝 장소가 확정된 인접 쌍만 빈틈 후보로.
+        pairs = [
+            (a, b, resolved.get(a.place), resolved.get(b.place))
+            for a, b in zip(ordered, ordered[1:])
+            if a.end and a.place and b.place
+        ]
+        pairs = [(a, b, ar, br) for a, b, ar, br in pairs if ar is not None and br is not None]
+        travels = await asyncio.gather(
+            *(self._gap_travels(ar, new_ref, br, _as_naive_kst(b.start)) for _, b, ar, br in pairs)
+        )
+        gaps = [
+            GapInput(
+                prev_end=_as_naive_kst(a.end),
+                next_start=_as_naive_kst(b.start),
+                travel_in_min=rin.total_time_min if rin else None,
+                transfers_in=rin.transfer_count if rin else 0,
+                travel_out_min=rout.total_time_min if rout else None,
+                transfers_out=rout.transfer_count if rout else 0,
+            )
+            for (a, b, _, _), (rin, rout) in zip(pairs, travels)
+        ]
+        slots = [
+            AvailableSlot(start=s.start, end=s.end)
+            for s in find_slots(gaps, duration_minutes, policy)
+        ]
+        return SlotResult(place=new_ref, slots=slots)
+
+    async def _leg_route(
+        self, frm: PlaceRef | None, to: PlaceRef | None, arrive_by: datetime
+    ) -> RouteInput | None:
+        """frm→to 대중교통 후보를 받아 시간대 큐레이션 후 최소시간 대표 1개. 없으면 None."""
+        if frm is None or to is None:
+            return None
+        routes = await self._router.search_routes(frm.x, frm.y, to.x, to.y)
+        curated = curate_routes(arrive_by, routes)
+        return curated[0] if curated else None
+
+    async def _gap_travels(
+        self, a_ref: PlaceRef, new_ref: PlaceRef, b_ref: PlaceRef, next_start: datetime
+    ) -> tuple[RouteInput | None, RouteInput | None]:
+        """빈틈의 (직전→새장소, 새장소→다음) 이동 대표를 병렬로 구한다."""
+        return tuple(  # type: ignore[return-value]
+            await asyncio.gather(
+                self._leg_route(a_ref, new_ref, next_start),
+                self._leg_route(new_ref, b_ref, next_start),
+            )
+        )
+
+    async def _match_place(self, query: str) -> MatchResult:
+        """geocoder 검색 + 매칭 — 단일특정/후보 판정을 한 곳에서. query 단위 메모이즈."""
+        cached = self._geocode_cache.get(query)
+        if cached is not None:
+            return cached
         candidates = await self._geocoder.search_keyword(query)
-        return match_place(query, candidates)
+        result = match_place(query, candidates)
+        self._geocode_cache[query] = result
+        return result
+
+    async def _resolve_places(self, queries: list[str]) -> dict[str, PlaceRef | None]:
+        """장소 문자열들을 중복 제거 후 병렬 지오코딩 → {query: 단일특정 PlaceRef|None}."""
+        uniq = list(dict.fromkeys(q for q in queries if q))  # 순서보존 dedupe
+        results = await asyncio.gather(*(self._match_place(q) for q in uniq))
+        return {q: r.confident for q, r in zip(uniq, results)}
 
     async def _safe_weather(
         self,
@@ -250,6 +406,24 @@ def _to_option(ranked: RankedRoute, policy: BufferPolicy | None) -> RouteOption:
         first_station=route.first_station,
         last_station=route.last_station,
         feasible=ranked.feasible,
+        note=_route_note(route),
+    )
+
+
+def _leg_option(route: RouteInput, timing: LegResult, policy: BufferPolicy | None) -> RouteOption:
+    """itinerary 구간 RouteInput + 엔진 타이밍 → RouteOption(출발·실현가능은 체이닝 결과)."""
+    return RouteOption(
+        mode=RouteMode(route.mode),
+        total_time_min=route.total_time_min,
+        walk_min=route.walk_min,
+        transfer_count=route.transfer_count,
+        recommended_departure=timing.depart_at,
+        buffer_min=timing.buffer_min,
+        buffer_breakdown=compute_buffer(route.transfer_count, policy).breakdown,
+        payment=route.payment,
+        first_station=route.first_station,
+        last_station=route.last_station,
+        feasible=timing.feasible,
         note=_route_note(route),
     )
 

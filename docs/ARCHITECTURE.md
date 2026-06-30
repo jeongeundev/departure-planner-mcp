@@ -56,6 +56,9 @@ server.py (FastMCP 글루)        도구 3개 등록·annotations·transport 분
   - `RouteOption{mode(subway|bus|mixed), total_time_min, walk_min, recommended_departure?, buffer_min, buffer_breakdown, transfer_count, payment?, first_station?, last_station?, feasible, note?(심야·저빈도 경고)}`
   - `WeatherInfo{fcst_time, precip_prob?, precip_type?, sky?, temp?, source}`
 - `get_weather(place, at_time) -> WeatherResult{place?, candidates[], weather?, disclaimer}`
+- `review_schedule(events?, start_from?, buffer_minutes?) -> Itinerary{items[], unresolved[], status(ok|need_events), message?, disclaimer}` — 일정 매니저(이동 끼운 타임라인). `ItineraryItem{title?, place?, arrive_by, depart_from_prev_at?, leg(RouteOption)?, feasible, note?}`
+- `find_available_slot(place, duration_minutes, events?, buffer_minutes?) -> SlotResult{place?, slots[AvailableSlot{start,end}], unresolved[], status, message?, disclaimer}`
+- **이벤트 소스/엔진 분리(ADR-012)**: `ScheduleEvent{title?, place?, start, end?}`는 호스트가 채움(익명/캘린더MCP/본선 OAuth). 순수 계산은 `engine/itinerary.py`(build_itinerary 체이닝·find_slots 빈틈, reverse_departure·compute_buffer 재사용). 다구간 지오코딩·경로는 service가 병렬 + 지오코딩 메모이즈.
 
 ## 약손 재활용 (템플릿 원본, 절대경로)
 - `/Users/kje/00_Workspace/01_Coding/kakao_mcp/app/services/mfds_client.py` → 신규 클라이언트 `_get`(쿼리·결과코드·지수백오프 재시도)·응답 매핑 패턴

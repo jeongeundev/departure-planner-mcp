@@ -41,17 +41,23 @@
 - **tool 응답은 정제(구조화/마크다운)로 최소화** — ODsay/KMA/카카오 raw JSON을 그대로 반환 금지(불필요 데이터가 답변 품질 저하), result 크기 최소화.
 - **광고 노출 유도 금지.** (단, ODsay ToS상 "powered by ODsay" 표기 의무는 별도 — 응답/문서에 출처로 표기)
 
-## 도구 (3개, 전부 읽기전용)
-- `search_place(query)` — 장소/역명 → 좌표 후보 (모호성 해소, 단일특정은 정규화 exact 유일일 때만)
-- `plan_departure(origin, destination, arrive_by, buffer_minutes?)` — 도착 역산 → 추천 출발시각·경로·여유·날씨 (메인)
+## 정체성 — 길찾기가 아니라 "일정 위 시간 최적화"
+도착 역산은 한 조각이고, 핵심은 **하루 일정을 받아 이동·여유까지 끼워 시간을 짜주는 것**(AI 일정 매니저). 캘린더는 우리가 직접 안 읽는다 — **이벤트 소스(익명 입력·호스트 캘린더MCP·본선 서버 OAuth)와 최적화 엔진을 분리**(ADR-012). 무상태·읽기전용 유지.
+
+## 도구 (5개, 전부 읽기전용)
+- `search_place(query)` — 장소/역명 → 좌표 후보 (모호성 해소, 단일특정은 ADR-009 4단계)
+- `plan_departure(origin, destination, arrive_by, buffer_minutes?)` — 단일 구간 도착 역산 → 추천 출발시각·경로·여유·날씨
 - `get_weather(place, at_time)` — 특정 장소·시각 단기예보 (지평 밖이면 확인 불가)
+- `review_schedule(events?, start_from?, buffer_minutes?)` — 하루 일정 → 이동 끼운 타임라인·구간별 출발추천 (메인, 일정 매니저)
+- `find_available_slot(place, duration_minutes, events?, buffer_minutes?)` — 기존 일정 사이 약속 가능 빈 시간대
+- `events` 옵션: 없으면 `status=need_events`로 호스트가 채워 재호출(듀얼모드). v1.2: `suggest_meeting_place`.
 
 ## 코드 맵 (app/)
-- `engine/geo.py`(위경도→격자 LCC DFS)·`forecast.py`(base_time 선택·예보슬롯)·`buffer.py`(버퍼=base+환승)·`schedule.py`(역산·경로 큐레이션·후보순위·실현가능성) — 순수 로직, 외부 의존 0, 집중 테스트 대상.
-- `services/kakao_client.py`(지오코딩)·`odsay_client.py`(경로+정류장검색)·`kma_client.py`(단기예보) — 외부 호출 격리(httpx).
-- `matching.py` — 장소명→좌표 후보 순위(정규화 exact 유일일 때만 단일특정, 임의선택 금지).
-- `service.py` `TripService` — 지오코딩→경로→날씨→역산 오케스트레이션(FastMCP 무의존). `server.py` — FastMCP 글루(도구 3개).
-- `models.py` — Pydantic(PlaceRef·RouteOption·WeatherInfo·DeparturePlan…), 전부 `disclaimer` 포함.
+- `engine/geo.py`(위경도→격자 LCC DFS)·`forecast.py`(base_time 선택·예보슬롯)·`buffer.py`(버퍼=base+환승)·`schedule.py`(역산·경로 큐레이션·후보순위)·`itinerary.py`(일정 체이닝·빈틈 — build_itinerary·find_slots) — 순수 로직, 외부 의존 0, 집중 테스트 대상.
+- `services/kakao_client.py`(지오코딩)·`odsay_client.py`(경로+정류장검색)·`kma_client.py`(단기예보) — 외부 호출 격리(httpx). (본선: `google_calendar_client.py` 추가 예정)
+- `matching.py` — 장소명→좌표 단일특정(ADR-009: 타입필터→base名 exact→좌표 클러스터링→판정).
+- `service.py` `TripService` — 지오코딩→경로→날씨→역산/타임라인/빈틈 오케스트레이션(FastMCP 무의존, 지오코딩 메모이즈, 다구간 병렬). `server.py` — FastMCP 글루(도구 5개).
+- `models.py` — Pydantic(PlaceRef·RouteOption·DeparturePlan·ScheduleEvent·Itinerary·SlotResult…), 전부 `disclaimer` 포함.
 
 ## 개발 프로세스
 - CRITICAL: **TDD** — 테스트 먼저 작성, 통과하는 구현. 외부 API는 httpx.MockTransport로 목킹, 역산·격자변환 순수 로직을 집중 테스트.

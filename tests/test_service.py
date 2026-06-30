@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from app.engine.schedule import RouteInput
-from app.models import PlaceRef
+from app.models import PlaceRef, ScheduleEvent
 from app.service import TripService
 from app.services.kma_client import KmaApiError
 from app.services.odsay_client import OdsayApiError
@@ -23,6 +23,10 @@ KMA_ITEMS = json.loads(
 
 SINJEONG = PlaceRef(name="신정역", x=126.8556, y=37.5246)
 SINDORIM = PlaceRef(name="신도림역", x=126.8912, y=37.5088)
+HOME = PlaceRef(name="집", x=126.900, y=37.500)
+SILLIM = PlaceRef(name="신림역", x=126.929, y=37.484)
+PANGYO = PlaceRef(name="판교역", x=127.111, y=37.394)
+GANGNAM = PlaceRef(name="강남역", x=127.028, y=37.498)
 
 SUBWAY = RouteInput(
     mode="subway", total_time_min=19, walk_min=5, transfer_count=1,
@@ -40,8 +44,10 @@ ARRIVE = datetime(2026, 6, 29, 21, 0)
 class FakeGeocoder:
     def __init__(self, mapping):
         self.mapping = mapping
+        self.calls = {}  # query → 호출 횟수(메모이즈 검증)
 
     async def search_keyword(self, query, *, size=15):
+        self.calls[query] = self.calls.get(query, 0) + 1
         return self.mapping.get(query, [])
 
 
@@ -255,3 +261,80 @@ async def test_get_weather_out_of_horizon_is_none():
     # 예보에 없는 시각(슬롯 부재) → None(날조 금지)
     res = await svc.get_weather("신도림역", datetime(2027, 1, 1, 9, 0))
     assert res.place is not None and res.weather is None
+
+
+# --- review_schedule (일정 타임라인) ---
+def _schedule_geocoder():
+    return FakeGeocoder(
+        {"집": [HOME], "신림역": [SILLIM], "판교역": [PANGYO], "강남역": [GANGNAM]}
+    )
+
+
+async def test_review_schedule_builds_timeline():
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))  # 각 구간 19분, 환승1
+    plan = await svc.review_schedule(events, start_from="집")
+    assert plan.status == "ok" and len(plan.items) == 2
+    # 집→신림 13:00 − 19 − (5+3)=8 = 12:33 ; 신림→판교 17:00 − 27 = 16:33
+    assert plan.items[0].depart_from_prev_at == datetime(2026, 6, 30, 12, 33)
+    assert plan.items[1].depart_from_prev_at == datetime(2026, 6, 30, 16, 33)
+    assert plan.items[0].leg is not None and plan.items[0].feasible is True
+    assert plan.items[1].leg.recommended_departure == plan.items[1].depart_from_prev_at
+
+
+async def test_review_schedule_no_events_need_events():
+    plan = await _service().review_schedule(None)
+    assert plan.status == "need_events" and plan.items == []
+
+
+async def test_review_schedule_unresolved_place():
+    events = [ScheduleEvent(title="x", place="없는역", start=datetime(2026, 6, 30, 13, 0))]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
+    plan = await svc.review_schedule(events, start_from="없는집")
+    assert "없는역" in plan.unresolved and "없는집" in plan.unresolved
+    assert plan.items[0].leg is None  # 해소 못 한 장소는 구간 없음
+
+
+async def test_review_schedule_geocode_memoized():
+    # 같은 장소(start_from=신림역 + 이벤트 신림역) dedupe → 1콜, 재호출은 캐시 히트 → 여전히 1콜
+    geo = _schedule_geocoder()
+    events = [ScheduleEvent(title="x", place="신림역", start=datetime(2026, 6, 30, 13, 0))]
+    svc = _service(geocoder=geo, router=FakeRouter([SUBWAY]))
+    await svc.review_schedule(events, start_from="신림역")
+    await svc.review_schedule(events, start_from="신림역")  # 두 번째는 프로세스 캐시 히트
+    assert geo.calls["신림역"] == 1
+
+
+# --- find_available_slot (빈 시간) ---
+async def test_find_slot_between_events():
+    events = [
+        ScheduleEvent(title="강남", place="강남역",
+                      start=datetime(2026, 6, 30, 11, 0), end=datetime(2026, 6, 30, 11, 30)),
+        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))  # in/out 각 19분, 환승1
+    res = await svc.find_available_slot("신림역", 60, events=events)
+    assert res.place is not None and len(res.slots) == 1
+    # start = 11:30 + 19 + 8 = 11:57 ; end = 17:00 − 19 − 8 = 16:33
+    assert res.slots[0].start == datetime(2026, 6, 30, 11, 57)
+    assert res.slots[0].end == datetime(2026, 6, 30, 16, 33)
+
+
+async def test_find_slot_no_events_need_events():
+    res = await _service().find_available_slot("신림역", 60, events=None)
+    assert res.status == "need_events" and res.slots == []
+
+
+async def test_find_slot_unresolved_place():
+    events = [
+        ScheduleEvent(title="강남", place="강남역",
+                      start=datetime(2026, 6, 30, 11, 0), end=datetime(2026, 6, 30, 11, 30)),
+        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
+    res = await svc.find_available_slot("없는장소", 60, events=events)
+    assert "없는장소" in res.unresolved and res.slots == []

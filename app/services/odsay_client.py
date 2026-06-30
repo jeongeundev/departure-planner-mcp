@@ -84,10 +84,12 @@ class OdsayClient:
                 data = resp.json()
                 error = data.get("error")
                 if error:
-                    code = str(error.get("code", ""))
+                    # ODsay는 error를 dict 또는 [dict]로, 키는 msg/message로 비일관 반환.
+                    err = error[0] if isinstance(error, list) else error
+                    code = str(err.get("code", ""))
                     if code.strip().startswith("-"):  # 검색결과 없음·거리류 → 무경로
                         return None
-                    raise OdsayApiError(code, error.get("msg", ""))
+                    raise OdsayApiError(code, err.get("message") or err.get("msg") or "")
                 return data
             except (httpx.TransportError, httpx.HTTPStatusError) as exc:
                 # 4xx는 영구 오류라 즉시 전파하되, 429(과호출)·408(타임아웃)은 일시적 → 재시도.
