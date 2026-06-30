@@ -1,0 +1,147 @@
+{
+  "result": {
+    "totalCityList": {
+      "includeCity": [
+        {
+          "cityName": "서울",
+          "CID": 1000
+        }
+      ]
+    },
+    "totalCount": 9,
+    "station": [
+      {
+        "stationClass": 1,
+        "stationName": "신도림역",
+        "stationID": 80103,
+        "x": 126.887795,
+        "y": 37.508413,
+        "CID": 1000,
+        "cityName": "서울",
+        "arsID": "17775",
+        "do": "서울특별시",
+        "gu": "구로구",
+        "dong": "신도림동",
+        "businfo": [
+          {
+            "busClass": "5",
+            "busLocalBlID": "100100538",
+            "busNo": "6018"
+          }
+        ],
+        "localStationID": "116000576",
+        "ebid": "17775",
+        "stationDirectionName": "신도림4차e편한세상",
+        "busOnlyCentralLane": 0
+      },
+      {
+        "stationClass": 1,
+        "stationName": "신도림역",
+        "stationID": 102100,
+        "x": 126.891614,
+        "y": 37.507115,
+        "CID": 1000,
+        "cityName": "서울",
+        "arsID": "17102",
+        "do": "서울특별시",
+        "gu": "구로구",
+        "dong": "구로동",
+        "businfo": [
+          {
+            "busClass": "12",
+            "busLocalBlID": "100100276",
+            "busNo": "5619"
+          },
+          {
+            "busClass": "12",
+            "busLocalBlID": "100100290",
+            "busNo": "6411"
+          },
+          {
+            "busClass": "12",
+            "busLocalBlID": "100100290",
+            "busNo": "6411"
+          },
+          {
+            "busClass": "12",
+            "busLocalBlID": "100100291",
+            "busNo": "6511"
+          },
+          {
+            "busClass": "12",
+            "busLocalBlID": "100100295",
+            "busNo": "5611"
+          },
+          {
+            "busClass": "3",
+            "busLocalBlID": "114900006",
+            "busNo": "영등포12"
+          },
+          {
+            "busClass": "3",
+            "busLocalBlID": "114900006",
+            "busNo": "영등포12"
+          },
+          {
+            "busClass": "3",
+            "busLocalBlID": "114900005",
+            "busNo": "영등포13"
+          },
+          {
+            "busClass": "3",
+            "busLocalBlID": "116900017",
+            "busNo": "영등포09"
+          },
+          {
+            "busClass": "4",
+            "busLocalBlID": "224000052",
+            "busNo": "5200"
+          },
+          {
+            "busClass": "12",
+            "busLocalBlID": "114000002",
+            "busNo": "8641-001"
+          },
+          {
+            "busClass": "12",
+            "busLocalBlID": "114000002",
+            "busNo": "8641-001"
+          }
+        ],
+        "localStationID": "116000016",
+        "ebid": "17102",
+        "stationDirectionName": "서울미래초등학교",
+        "busOnlyCentralLane": 0
+      },
+      {
+        "stationClass": 1,
+        "stationName": "신도림역",
+        "stationID": 102105,
+        "x": 126.892155,
+        "y": 37.506499,
+        "CID": 1000,
+        "cityName": "서울",
+        "arsID": "17101",
+        "do": "서울특별시",
+        "gu": "구로구",
+        "dong": "구로5동",
+        "businfo": [
+          {
+            "busClass": "12",
+            "busLocalBlID": "100100291",
+            "busNo": "6511"
+          },
+          {
+            "busClass": "12",
+            "busLocalBlID": "100100295",
+            "busNo": "5611"
+          }
+        ],
+        "localStationID": "116000015",
+        "ebid": "17101",
+        "stationDirectionName": "삼각공원",
+        "busOnlyCentralLane": 0
+      }
+    ]
+  }
+}

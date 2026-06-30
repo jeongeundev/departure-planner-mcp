@@ -1,0 +1,455 @@
+{
+  "result": {
+    "searchType": 0,
+    "outTrafficCheck": 0,
+    "busCount": 10,
+    "subwayCount": 2,
+    "subwayBusCount": 8,
+    "pointDistance": 3603,
+    "startRadius": 700,
+    "endRadius": 700,
+    "path": [
+      {
+        "pathType": 1,
+        "info": {
+          "trafficDistance": 5700.0,
+          "totalWalk": 84,
+          "totalTime": 19,
+          "payment": 1550,
+          "busTransitCount": 0,
+          "subwayTransitCount": 2,
+          "mapObj": "16:2:519:523@2:2:236:234",
+          "firstStartStation": "신정",
+          "lastEndStation": "신도림",
+          "totalStationCount": 6,
+          "busStationCount": 0,
+          "subwayStationCount": 6,
+          "totalDistance": 5784.0,
+          "totalWalkTime": -1,
+          "checkIntervalTime": 100,
+          "checkIntervalTimeOverYn": "N",
+          "totalIntervalTime": 15
+        },
+        "subPath": [
+          {
+            "trafficType": 3,
+            "distance": 67,
+            "sectionTime": 1
+          },
+          {
+            "trafficType": 1,
+            "distance": 3600,
+            "sectionTime": 7,
+            "stationCount": 4,
+            "lane": [
+              {
+                "name": "수도권 5호선",
+                "subwayCode": 5,
+                "subwayCityCode": 1000
+              }
+            ],
+            "intervalTime": 10,
+            "startName": "신정",
+            "startX": 126.856177,
+            "startY": 37.524988,
+            "endName": "영등포구청",
+            "endX": 126.895344,
+            "endY": 37.524216,
+            "way": "영등포구청",
+            "wayCode": 2,
+            "door": "2-3",
+            "startID": 519,
+            "endID": 523,
+            "startExitNo": "4",
+            "startExitX": 126.85511722933845,
+            "startExitY": 37.524765844025254
+          },
+          {
+            "trafficType": 3,
+            "distance": 0,
+            "sectionTime": 3
+          },
+          {
+            "trafficType": 1,
+            "distance": 2100,
+            "sectionTime": 4,
+            "stationCount": 2,
+            "lane": [
+              {
+                "name": "수도권 2호선",
+                "subwayCode": 2,
+                "subwayCityCode": 1000
+              }
+            ],
+            "intervalTime": 5,
+            "startName": "영등포구청",
+            "startX": 126.89657,
+            "startY": 37.525471,
+            "endName": "신도림",
+            "endX": 126.891116,
+            "endY": 37.50866,
+            "way": "신도림",
+            "wayCode": 1,
+            "door": "null",
+            "startID": 236,
+            "endID": 234,
+            "endExitNo": "4",
+            "endExitX": 126.89127729929025,
+            "endExitY": 37.50852198873924
+          },
+          {
+            "trafficType": 3,
+            "distance": 17,
+            "sectionTime": 1
+          }
+        ]
+      },
+      {
+        "pathType": 1,
+        "info": {
+          "trafficDistance": 4600.0,
+          "totalWalk": 558,
+          "totalTime": 18,
+          "payment": 1550,
+          "busTransitCount": 0,
+          "subwayTransitCount": 1,
+          "mapObj": "14:2:263:234",
+          "firstStartStation": "신정네거리",
+          "lastEndStation": "신도림",
+          "totalStationCount": 3,
+          "busStationCount": 0,
+          "subwayStationCount": 3,
+          "totalDistance": 5158.0,
+          "totalWalkTime": -1,
+          "checkIntervalTime": 100,
+          "checkIntervalTimeOverYn": "N",
+          "totalIntervalTime": 10
+        },
+        "subPath": [
+          {
+            "trafficType": 3,
+            "distance": 541,
+            "sectionTime": 8
+          },
+          {
+            "trafficType": 1,
+            "distance": 4600,
+            "sectionTime": 9,
+            "stationCount": 3,
+            "lane": [
+              {
+                "name": "수도권 2호선",
+                "subwayCode": 2,
+                "subwayCityCode": 1000
+              }
+            ],
+            "intervalTime": 10,
+            "startName": "신정네거리",
+            "startX": 126.852867,
+            "startY": 37.520234,
+            "endName": "신도림",
+            "endX": 126.891116,
+            "endY": 37.50866,
+            "way": "신도림",
+            "wayCode": 1,
+            "door": "null",
+            "startID": 263,
+            "endID": 234,
+            "startExitNo": "3",
+            "startExitX": 126.85273400732484,
+            "startExitY": 37.52089134622318,
+            "endExitNo": "4",
+            "endExitX": 126.89127729929025,
+            "endExitY": 37.50852198873924
+          },
+          {
+            "trafficType": 3,
+            "distance": 17,
+            "sectionTime": 1
+          }
+        ]
+      },
+      {
+        "pathType": 2,
+        "info": {
+          "trafficDistance": 4957.0,
+          "totalWalk": 831,
+          "totalTime": 32,
+          "payment": 1200,
+          "busTransitCount": 1,
+          "subwayTransitCount": 0,
+          "mapObj": "1482:1:20:31",
+          "firstStartStation": "목동10단지",
+          "lastEndStation": "신도림역",
+          "totalStationCount": 11,
+          "busStationCount": 11,
+          "subwayStationCount": 0,
+          "totalDistance": 5788.0,
+          "totalWalkTime": -1,
+          "checkIntervalTime": 100,
+          "checkIntervalTimeOverYn": "N",
+          "totalIntervalTime": 10
+        },
+        "subPath": [
+          {
+            "trafficType": 3,
+            "distance": 616,
+            "sectionTime": 9
+          },
+          {
+            "trafficType": 2,
+            "distance": 4957,
+            "sectionTime": 20,
+            "stationCount": 11,
+            "lane": [
+              {
+                "busNo": "양천04",
+                "type": 3,
+                "busID": 1482,
+                "busLocalBlID": "116900018",
+                "busCityCode": 1000,
+                "busProviderCode": 10
+              }
+            ],
+            "intervalTime": 10,
+            "startName": "목동10단지",
+            "startX": 126.856505,
+            "startY": 37.519098,
+            "endName": "신도림역",
+            "endX": 126.890285,
+            "endY": 37.510599,
+            "startID": 193471,
+            "startStationCityCode": 1000,
+            "startStationProviderCode": 10,
+            "startLocalStationID": "114000146",
+            "startArsID": "15249",
+            "endID": 196201,
+            "endStationCityCode": 1000,
+            "endStationProviderCode": 10,
+            "endLocalStationID": "116900130",
+            "endArsID": "17947"
+          },
+          {
+            "trafficType": 3,
+            "distance": 215,
+            "sectionTime": 3
+          }
+        ]
+      },
+      {
+        "pathType": 3,
+        "info": {
+          "trafficDistance": 6750.0,
+          "totalWalk": 431,
+          "totalTime": 26,
+          "payment": 1550,
+          "busTransitCount": 1,
+          "subwayTransitCount": 1,
+          "mapObj": "16:2:519:524@1154:1:65:69",
+          "firstStartStation": "신정",
+          "lastEndStation": "신도림역",
+          "totalStationCount": 9,
+          "busStationCount": 4,
+          "subwayStationCount": 5,
+          "totalDistance": 7181.0,
+          "totalWalkTime": -1,
+          "checkIntervalTime": 100,
+          "checkIntervalTimeOverYn": "N",
+          "totalIntervalTime": 18
+        },
+        "subPath": [
+          {
+            "trafficType": 3,
+            "distance": 67,
+            "sectionTime": 1
+          },
+          {
+            "trafficType": 1,
+            "distance": 4500,
+            "sectionTime": 9,
+            "stationCount": 5,
+            "lane": [
+              {
+                "name": "수도권 5호선",
+                "subwayCode": 5,
+                "subwayCityCode": 1000
+              }
+            ],
+            "intervalTime": 10,
+            "startName": "신정",
+            "startX": 126.856177,
+            "startY": 37.524988,
+            "endName": "영등포시장",
+            "endX": 126.905061,
+            "endY": 37.522738,
+            "way": "영등포시장",
+            "wayCode": 2,
+            "door": "null",
+            "startID": 519,
+            "endID": 524,
+            "startExitNo": "4",
+            "startExitX": 126.85511722933845,
+            "startExitY": 37.524765844025254,
+            "endExitNo": "3",
+            "endExitX": 126.90525478232934,
+            "endExitY": 37.522516949657465
+          },
+          {
+            "trafficType": 3,
+            "distance": 157,
+            "sectionTime": 2
+          },
+          {
+            "trafficType": 2,
+            "distance": 2250,
+            "sectionTime": 11,
+            "stationCount": 4,
+            "lane": [
+              {
+                "busNo": "5714",
+                "type": 12,
+                "busID": 1154,
+                "busLocalBlID": "100100288",
+                "busCityCode": 1000,
+                "busProviderCode": 4
+              },
+              {
+                "busNo": "N51",
+                "type": 11,
+                "busID": 2811226,
+                "busLocalBlID": "117000002",
+                "busCityCode": 1000,
+                "busProviderCode": 4
+              }
+            ],
+            "intervalTime": 8,
+            "startName": "영등포시장역4번출구",
+            "startX": 126.904798,
+            "startY": 37.521339,
+            "endName": "신도림역",
+            "endX": 126.889089,
+            "endY": 37.509605,
+            "startID": 102478,
+            "startStationCityCode": 1000,
+            "startStationProviderCode": 4,
+            "startLocalStationID": "118000035",
+            "startArsID": "19120",
+            "endID": 117244,
+            "endStationCityCode": 1000,
+            "endStationProviderCode": 4,
+            "endLocalStationID": "116000001",
+            "endArsID": "17001"
+          },
+          {
+            "trafficType": 3,
+            "distance": 207,
+            "sectionTime": 3
+          }
+        ]
+      },
+      {
+        "pathType": 3,
+        "info": {
+          "trafficDistance": 4308.0,
+          "totalWalk": 390,
+          "totalTime": 20,
+          "payment": 1550,
+          "busTransitCount": 1,
+          "subwayTransitCount": 1,
+          "mapObj": "16:2:519:521@2825241:1:21:24",
+          "firstStartStation": "신정",
+          "lastEndStation": "신도림역",
+          "totalStationCount": 5,
+          "busStationCount": 3,
+          "subwayStationCount": 2,
+          "totalDistance": 4698.0,
+          "totalWalkTime": -1,
+          "checkIntervalTime": 100,
+          "checkIntervalTimeOverYn": "N",
+          "totalIntervalTime": 36
+        },
+        "subPath": [
+          {
+            "trafficType": 3,
+            "distance": 67,
+            "sectionTime": 1
+          },
+          {
+            "trafficType": 1,
+            "distance": 1700,
+            "sectionTime": 3,
+            "stationCount": 2,
+            "lane": [
+              {
+                "name": "수도권 5호선",
+                "subwayCode": 5,
+                "subwayCityCode": 1000
+              }
+            ],
+            "intervalTime": 10,
+            "startName": "신정",
+            "startX": 126.856177,
+            "startY": 37.524988,
+            "endName": "오목교",
+            "endX": 126.875134,
+            "endY": 37.524548,
+            "way": "오목교",
+            "wayCode": 2,
+            "door": "null",
+            "startID": 519,
+            "endID": 521,
+            "startExitNo": "4",
+            "startExitX": 126.85511722933845,
+            "startExitY": 37.524765844025254,
+            "endExitNo": "7",
+            "endExitX": 126.87567008233773,
+            "endExitY": 37.52406176393795
+          },
+          {
+            "trafficType": 3,
+            "distance": 108,
+            "sectionTime": 2
+          },
+          {
+            "trafficType": 2,
+            "distance": 2608,
+            "sectionTime": 11,
+            "stationCount": 3,
+            "lane": [
+              {
+                "busNo": "6633",
+                "type": 12,
+                "busID": 2825241,
+                "busLocalBlID": "115000012",
+                "busCityCode": 1000,
+                "busProviderCode": 4
+              }
+            ],
+            "intervalTime": 26,
+            "startName": "오목교역.청학스포츠타운",
+            "startX": 126.875216,
+            "startY": 37.523576,
+            "endName": "신도림역",
+            "endX": 126.890285,
+            "endY": 37.510599,
+            "startID": 101703,
+            "startStationCityCode": 1000,
+            "startStationProviderCode": 4,
+            "startLocalStationID": "114000158",
+            "startArsID": "15261",
+            "endID": 196201,
+            "endStationCityCode": 1000,
+            "endStationProviderCode": 4,
+            "endLocalStationID": "116900130",
+            "endArsID": "17947"
+          },
+          {
+            "trafficType": 3,
+            "distance": 215,
+            "sectionTime": 3
+          }
+        ]
+      }
+    ]
+  }
+}

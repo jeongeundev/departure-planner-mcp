@@ -1,4 +1,4 @@
-"""떠나(Tteona) 도메인/응답 모델 (Pydantic v2).
+"""언제나가(Eonjenaga) 도메인/응답 모델 (Pydantic v2).
 
 도구 응답 타입. **모든 최종 응답에 `disclaimer`**(시간표 기반 참고치임을 항상 명시).
 경로 응답엔 ODsay 출처 표기(ToS 의무). 좌표 규약: `x`=경도, `y`=위도(ADR-006).
@@ -31,6 +31,7 @@ class PlaceRef(BaseModel):
     x: float  # 경도(longitude)
     y: float  # 위도(latitude)
     address: str | None = None
+    category: str | None = None  # 카카오 category_group_code (역=SW8). 장소 해소 타입필터용(ADR-009)
 
 
 class PlaceResult(BaseModel):
@@ -89,4 +90,58 @@ class DeparturePlan(BaseModel):
     alternatives: list[RouteOption] = Field(default_factory=list)
     weather: WeatherInfo | None = None
     unresolved: list[str] = Field(default_factory=list)  # 좌표 특정 못 한 장소 query
+    disclaimer: str = ROUTE_DISCLAIMER
+
+
+class ScheduleEvent(BaseModel):
+    """호스트가 캘린더/대화에서 추출한 일정 1건(입력). 구글 캘린더 이벤트에 매핑.
+
+    title=summary, place=location(역명/주소 문자열, 없으면 장소 없는 시간 블록),
+    start/end=start.dateTime/end.dateTime(KST). 이벤트 소스(익명·호스트 캘린더·본선 OAuth)는
+    이 형태로 통일 — 엔진은 소스를 모른다(ADR-012).
+    """
+
+    title: str | None = None
+    place: str | None = None
+    start: datetime
+    end: datetime | None = None
+
+
+class ItineraryItem(BaseModel):
+    """타임라인 1칸 — 일정 + 직전 위치에서의 이동·추천 출발."""
+
+    title: str | None = None
+    place: PlaceRef | None = None  # 해소된 좌표(None=장소 없음/특정 실패)
+    arrive_by: datetime
+    depart_from_prev_at: datetime | None = None  # 직전 위치 추천 출발시각(구간 없으면 None)
+    leg: RouteOption | None = None  # 직전 위치→이 일정 이동 경로
+    feasible: bool = True
+    note: str | None = None  # 과거·일정 겹침 경고
+
+
+class Itinerary(BaseModel):
+    """review_schedule 응답. status=need_events면 호스트가 일정을 채워 재호출."""
+
+    items: list[ItineraryItem] = Field(default_factory=list)
+    unresolved: list[str] = Field(default_factory=list)
+    status: str = "ok"  # ok | need_events
+    message: str | None = None
+    disclaimer: str = ROUTE_DISCLAIMER
+
+
+class AvailableSlot(BaseModel):
+    """약속을 끼울 수 있는 시간대(새 장소에 머물 수 있는 창)."""
+
+    start: datetime
+    end: datetime
+
+
+class SlotResult(BaseModel):
+    """find_available_slot 응답. status=need_events면 호스트가 일정을 채워 재호출."""
+
+    place: PlaceRef | None = None
+    slots: list[AvailableSlot] = Field(default_factory=list)
+    unresolved: list[str] = Field(default_factory=list)
+    status: str = "ok"  # ok | need_events
+    message: str | None = None
     disclaimer: str = ROUTE_DISCLAIMER

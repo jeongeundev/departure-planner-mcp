@@ -1,0 +1,20 @@
+# 이미지 빌드에 필요한 건 app/ + pyproject.toml 뿐. 나머지 전부 제외(컨텍스트·이미지 최소화).
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.git/
+.github/
+.claude/
+tests/
+docs/
+scripts/
+.env
+.env.example
+.gitignore
+.dockerignore
+Dockerfile
+*.md

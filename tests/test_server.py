@@ -1,0 +1,116 @@
+"""FastMCP 서버 글루 테스트 — PlayMCP 준수 검증.
+
+도구 3개 등록·고유명 · 이름/설명에 "kakao" 부재 · annotations 5종 · 설명 1024자 이내 +
+서비스명 병기 · 무상태(stateless). 도구 실행은 service 테스트가 담당(여기선 등록·메타만).
+"""
+
+import pytest
+
+from app.models import (
+    DeparturePlan,
+    Itinerary,
+    PlaceRef,
+    PlaceResult,
+    SlotResult,
+    WeatherResult,
+)
+from app.server import EXPECTED_TOOL_NAMES, SERVER_NAME, build_server, create_service
+from app.service import TripService
+
+
+class _Stub:
+    async def search_keyword(self, *a, **k):
+        return []
+
+    async def search_routes(self, *a, **k):
+        return []
+
+    async def get_forecast_items(self, *a, **k):
+        return []
+
+
+def _server():
+    stub = _Stub()
+    return build_server(TripService(geocoder=stub, router=stub, weather=stub))
+
+
+async def test_registers_expected_tools():
+    tools = await _server().list_tools()
+    assert {t.name for t in tools} == EXPECTED_TOOL_NAMES
+    assert len(tools) == 5
+
+
+async def test_no_kakao_in_identifiers_or_descriptions():
+    server = _server()
+    assert "kakao" not in SERVER_NAME.lower()
+    for t in await server.list_tools():
+        assert "kakao" not in t.name.lower()
+        assert "kakao" not in (t.description or "").lower()
+
+
+async def test_annotations_all_five_set():
+    for t in await _server().list_tools():
+        a = t.annotations
+        assert a is not None
+        assert a.title  # 1) title
+        assert a.readOnlyHint is True  # 2)
+        assert a.destructiveHint is False  # 3)
+        assert a.idempotentHint is True  # 4)
+        assert a.openWorldHint is True  # 5)
+
+
+async def test_descriptions_bounded_and_branded():
+    for t in await _server().list_tools():
+        assert t.description and len(t.description) <= 1024
+        assert "Eonjenaga" in t.description  # 서비스명 병기
+
+
+def test_server_is_stateless():
+    # PlayMCP는 무상태 요구.
+    assert _server().settings.stateless_http is True
+
+
+class _EchoService:
+    """도구 글루가 서비스로 인자를 제대로 넘기는지 검증용(쿼리 echo)."""
+
+    async def search_place(self, query):
+        return PlaceResult(query=query, resolved=PlaceRef(name=query, x=1.0, y=2.0))
+
+    async def plan_departure(self, origin, destination, arrive_by, buffer_minutes=None):
+        return DeparturePlan(arrive_by=arrive_by, unresolved=[origin, destination])
+
+    async def get_weather(self, place, at_time):
+        return WeatherResult(place=PlaceRef(name=place, x=1.0, y=2.0))
+
+    async def review_schedule(self, events=None, start_from=None, buffer_minutes=None):
+        return Itinerary(status="need_events", message=start_from or "no-start")
+
+    async def find_available_slot(self, place, duration_minutes, events=None, buffer_minutes=None):
+        return SlotResult(message=f"{place}:{duration_minutes}")
+
+
+async def test_tools_invoke_service_and_pass_args():
+    server = build_server(_EchoService())
+    assert "강남역" in str(await server.call_tool("search_place", {"query": "강남역"}))
+    plan = await server.call_tool(
+        "plan_departure",
+        {"origin": "신정역", "destination": "신도림역", "arrive_by": "2026-06-30T01:00:00"},
+    )
+    assert "신정역" in str(plan) and "신도림역" in str(plan)
+    assert "여의도역" in str(await server.call_tool("get_weather", {"place": "여의도역", "at_time": "2026-06-30T01:00:00"}))
+    assert "집" in str(await server.call_tool("review_schedule", {"start_from": "집"}))
+    slot = await server.call_tool("find_available_slot", {"place": "신림역", "duration_minutes": 90})
+    assert "신림역" in str(slot) and "90" in str(slot)
+
+
+def test_create_service_missing_keys_raises(monkeypatch):
+    for k in ("KAKAO_REST_KEY", "ODSAY_API_KEY", "KMA_SERVICE_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    with pytest.raises(RuntimeError):
+        create_service()
+
+
+def test_create_service_with_keys(monkeypatch):
+    for k in ("KAKAO_REST_KEY", "ODSAY_API_KEY", "KMA_SERVICE_KEY"):
+        monkeypatch.setenv(k, "dummy")
+    assert isinstance(create_service(), TripService)

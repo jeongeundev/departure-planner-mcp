@@ -1,0 +1,56 @@
+{
+  "documents": [
+    {
+      "address_name": "서울 구로구 신도림동 460-26",
+      "category_group_code": "SW8",
+      "category_group_name": "지하철역",
+      "category_name": "교통,수송 > 지하철,전철 > 수도권1호선",
+      "distance": "",
+      "id": "21160787",
+      "phone": "1544-7788",
+      "place_name": "신도림역 1호선",
+      "place_url": "http://place.map.kakao.com/21160787",
+      "road_address_name": "서울 구로구 경인로 688",
+      "x": "126.891312500851",
+      "y": "37.508908482648"
+    },
+    {
+      "address_name": "서울 구로구 신도림동 460-26",
+      "category_group_code": "SW8",
+      "category_group_name": "지하철역",
+      "category_name": "교통,수송 > 지하철,전철 > 수도권2호선",
+      "distance": "",
+      "id": "21160618",
+      "phone": "02-6110-2341",
+      "place_name": "신도림역 2호선",
+      "place_url": "http://place.map.kakao.com/21160618",
+      "road_address_name": "서울 구로구 새말로 지하 117-21",
+      "x": "126.89161095407636",
+      "y": "37.508222191535346"
+    },
+    {
+      "address_name": "서울 구로구 신도림동 433-24",
+      "category_group_code": "",
+      "category_group_name": "",
+      "category_name": "부동산 > 주거시설 > 오피스텔",
+      "distance": "",
+      "id": "1425261847",
+      "phone": "",
+      "place_name": "힐스테이트신도림역센트럴오피스텔",
+      "place_url": "http://place.map.kakao.com/1425261847",
+      "road_address_name": "서울 구로구 경인로 625",
+      "x": "126.88460366641146",
+      "y": "37.50715597261993"
+    }
+  ],
+  "meta": {
+    "is_end": false,
+    "pageable_count": 39,
+    "same_name": {
+      "keyword": "신도림역",
+      "region": [],
+      "selected_region": ""
+    },
+    "total_count": 138
+  }
+}

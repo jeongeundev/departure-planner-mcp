@@ -1,0 +1,187 @@
+"""ODsay 길찾기·정류장 클라이언트 테스트 (httpx.MockTransport + 실응답 픽스처).
+
+경로 후보→RouteInput 매핑(mode·소요·도보합산·환승·요금·역명) · 심야/저빈도 후처리 ·
+무경로(음수 code)→[] · 요청/서버 오류(양수 code)→에러 · 정류장→PlaceRef · 좌표 무swap.
+"""
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+
+from app.engine.schedule import RouteInput
+from app.models import PlaceRef
+from app.services.odsay_client import OdsayApiError, OdsayClient
+
+FIX = Path(__file__).parent / "fixtures"
+PATH_FIXTURE = json.loads((FIX / "odsay_path_sinjeong_sindorim.json").read_text(encoding="utf-8"))
+STATION_FIXTURE = json.loads((FIX / "odsay_station_sindorim.json").read_text(encoding="utf-8"))
+
+
+def _client(handler):
+    return OdsayClient("KEY", client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+
+async def test_maps_paths_to_routeinput():
+    async def handler(_):
+        return httpx.Response(200, json=PATH_FIXTURE)
+
+    routes = await _client(handler).search_routes(126.8556, 37.5246, 126.8912, 37.5088)
+    assert all(isinstance(r, RouteInput) for r in routes)
+    assert {"subway", "bus", "mixed"} <= {r.mode for r in routes}
+    # 첫 후보(지하철 전용): totalTime 19, 환승 1(탑승2-1), 도보 subPath 합산, 요금 1550.
+    sub = routes[0]
+    assert sub.mode == "subway"
+    assert sub.total_time_min == 19
+    assert sub.transfer_count == 1
+    assert sub.walk_min == 5
+    assert sub.payment == 1550
+    assert sub.first_station == "신정" and sub.last_station == "신도림"
+
+
+async def test_sends_coords_unswapped_and_apikey():
+    seen = {}
+
+    async def handler(request):
+        seen.update(dict(request.url.params))
+        return httpx.Response(200, json=PATH_FIXTURE)
+
+    await _client(handler).search_routes(126.8556, 37.5246, 126.8912, 37.5088)
+    assert seen["apiKey"] == "KEY"
+    # SX/EX=경도, SY/EY=위도 — swap 없어야.
+    assert seen["SX"] == "126.8556" and seen["SY"] == "37.5246"
+    assert seen["EX"] == "126.8912" and seen["EY"] == "37.5088"
+
+
+async def test_no_route_negative_code_returns_empty():
+    async def handler(_):
+        return httpx.Response(200, json={"error": {"msg": "출,도착지가 700m이내입니다.", "code": "-98"}})
+
+    assert await _client(handler).search_routes(1, 1, 1, 1) == []
+
+
+async def test_request_error_positive_code_raises():
+    async def handler(_):
+        return httpx.Response(200, json={"error": {"msg": "서버 오류", "code": "500"}})
+
+    with pytest.raises(OdsayApiError):
+        await _client(handler).search_routes(1, 1, 1, 1)
+
+
+async def test_list_shaped_error_raises():
+    # ODsay는 error를 [{"code","message"}] 리스트로도 반환(실측 ApiKeyAuthFailed). 크래시 금지.
+    async def handler(_):
+        return httpx.Response(
+            200, json={"error": [{"code": "500", "message": "[ApiKeyAuthFailed]"}]}
+        )
+
+    with pytest.raises(OdsayApiError) as exc:
+        await _client(handler).search_routes(1, 1, 2, 2)
+    assert "ApiKeyAuthFailed" in exc.value.msg
+
+
+async def test_night_only_route_flagged():
+    # 버스 leg의 대체노선(lane)이 전부 N접두(심야)면 그 경로는 night_only.
+    night = {
+        "result": {
+            "path": [
+                {
+                    "pathType": 2,
+                    "info": {
+                        "totalTime": 40,
+                        "payment": 1500,
+                        "busTransitCount": 1,
+                        "subwayTransitCount": 0,
+                        "firstStartStation": "A",
+                        "lastEndStation": "B",
+                        "checkIntervalTimeOverYn": "N",
+                    },
+                    "subPath": [
+                        {"trafficType": 3, "sectionTime": 4},
+                        {
+                            "trafficType": 2,
+                            "sectionTime": 36,
+                            "lane": [{"busNo": "N51", "type": 11}, {"busNo": "N16", "type": 11}],
+                        },
+                    ],
+                }
+            ]
+        }
+    }
+
+    async def handler(_):
+        return httpx.Response(200, json=night)
+
+    routes = await _client(handler).search_routes(1, 1, 2, 2)
+    assert routes[0].night_only is True
+
+
+async def test_mixed_day_bus_not_night_only():
+    # 일반 버스가 한 개라도 섞이면 night_only 아님(주간 운행 가능).
+    mixed = {
+        "result": {
+            "path": [
+                {
+                    "pathType": 2,
+                    "info": {
+                        "totalTime": 40,
+                        "payment": 1500,
+                        "busTransitCount": 1,
+                        "subwayTransitCount": 0,
+                        "checkIntervalTimeOverYn": "Y",
+                    },
+                    "subPath": [
+                        {
+                            "trafficType": 2,
+                            "sectionTime": 40,
+                            "lane": [{"busNo": "5714"}, {"busNo": "N51"}],
+                        }
+                    ],
+                }
+            ]
+        }
+    }
+
+    async def handler(_):
+        return httpx.Response(200, json=mixed)
+
+    routes = await _client(handler).search_routes(1, 1, 2, 2)
+    assert routes[0].night_only is False
+    assert routes[0].low_frequency is True  # checkIntervalTimeOverYn == "Y"
+
+
+async def test_429_is_retried_then_succeeds():
+    calls = {"n": 0}
+
+    async def handler(_):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(429, text="Too Many Requests")  # 일시적 과호출
+        return httpx.Response(200, json=PATH_FIXTURE)
+
+    client = OdsayClient(
+        "KEY",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        retry_backoff=0,
+    )
+    routes = await client.search_routes(126.8556, 37.5246, 126.8912, 37.5088)
+    assert calls["n"] == 2 and routes  # 429 후 재시도해 성공
+
+
+async def test_no_route_in_station_search_returns_empty():
+    async def handler(_):
+        return httpx.Response(200, json={"error": {"msg": "결과 없음", "code": "-9"}})
+
+    assert await _client(handler).search_stations("없는정류장") == []
+
+
+async def test_search_stations_maps_to_placeref():
+    async def handler(_):
+        return httpx.Response(200, json=STATION_FIXTURE)
+
+    stations = await _client(handler).search_stations("신도림역")
+    assert all(isinstance(s, PlaceRef) for s in stations)
+    s = stations[0]
+    assert s.name == "신도림역"
+    assert 126.0 < s.x < 127.5 and 37.0 < s.y < 38.0  # 경도/위도 무swap

@@ -1,4 +1,4 @@
-# 진행 상황 (PROGRESS) — 떠나(Tteona) AI 이동 비서 MCP
+# 진행 상황 (PROGRESS) — 언제나가(Eonjenaga) AI 일정 비서 MCP
 
 > **새 세션은 이 파일부터 읽으세요.** 현재 상태·다음 작업이 여기 있습니다.
 > 설계 근거는 `docs/PRD.md`(제품) · `docs/ARCHITECTURE.md`(구조·확정 API/필드) · `docs/ADR.md`(결정).
@@ -29,20 +29,21 @@
 
 **B. 데이터 클라이언트 (httpx.MockTransport + 실응답 픽스처)**
 - [x] `models.py` — 응답 Pydantic(PlaceRef·PlaceResult·WeatherInfo·WeatherResult·RouteOption·DeparturePlan, 전부 disclaimer). ✅ 6 tests green.
-- [ ] `services/kakao_client.py` — 로컬 키워드 검색(KakaoAK 헤더, x/y 파싱).
-- [ ] `services/odsay_client.py` — 경로(searchPubTransPathT)+정류장 검색(apiKey 쿼리, totalTime/환승/요금/역명, 무경로 에러봉투).
-- [ ] `services/kma_client.py` — 단기예보(serviceKey, resultCode 검증, category 파싱, 지평 밖→None).
-- [ ] `matching.py` — 장소명 단일특정(약손 거의 그대로).
+- [x] `services/kakao_client.py` — 로컬 키워드 검색(KakaoAK 헤더, x/y 무swap 파싱). ✅ 4 tests green (실응답 픽스처·헤더·4xx 무재시도).
+- [x] `services/odsay_client.py` — 경로(searchPubTransPathT)+정류장 검색(apiKey 쿼리, totalTime/도보합산/환승/요금/역명, 심야·저빈도 플래그, 무경로=음수code→[]·오류=양수code→raise). ✅ 8 tests green (실응답 픽스처 + 합성 심야/저빈도/에러봉투).
+- [x] `services/kma_client.py` — 단기예보(serviceKey, resultCode 검증, NODATA→[], 지수백오프 재시도). ✅ 5 tests green (MockTransport + 실응답 픽스처).
+- [x] `matching.py` — 장소명 단일특정(약손 거의 그대로, PlaceRef). ✅ 5 tests green (exact 유일만 confident).
 
 **C. 서버**
-- [ ] `service.py` `TripService` — 지오코딩→경로→날씨→역산(가짜 client+실엔진 TDD, gather 병렬, 날씨실패→None 강등).
-- [ ] `server.py` — FastMCP 글루(도구 3개·annotations 5종·"kakao" 부재·streamable-http).
+- [x] `service.py` `TripService` — 지오코딩→경로→날씨→역산(가짜 client+실엔진 TDD, gather 병렬, 날씨실패→None 강등, 좌표 특정불가→unresolved, buffer override, KST 정규화). ✅ 10 tests green.
+- [x] `server.py` — FastMCP 글루(도구 3개·annotations 5종·"kakao" 부재·≤1024자+Eonjenaga 병기·stateless). ✅ 5 tests green. MCP SDK 1.28.1 = 프로토콜 2025-03-26~2025-11-25(PlayMCP 범위 충족).
 
 **D. 마감·배포**
-- [ ] pyproject.toml·.env.example·.dockerignore·README.
-- [ ] Dockerfile(키 3종 ARG, **DB COPY 없음**) → amd64 빌드.
-- [ ] **MCP Inspector 사전 점검** — 표준 스펙 준수 검증(스모크 직전 게이트). 설치: modelcontextprotocol.io/docs/tools/inspector
-- [ ] HTTP 스모크 + 예시 발화 E2E(신정역→신도림역 14:00 도착).
+- [x] pyproject.toml(eonjenaga-mcp)·.env.example(IP주의)·.dockerignore·README 작성.
+- [x] Dockerfile(키 3종 build-arg→ENV, **DB COPY 없음**, 8080/0.0.0.0) → **amd64 이미지 빌드 완료**(`eonjenaga`) + **컨테이너 E2E 스모크 통과**(baked 키로 review_schedule 신정역→신림(12:24)→판교(16:15) 실 타임라인 반환, ODsay 실데이터). ⚠️ amd64는 arm64 Mac에서 qemu로 *실행은* 되나 기동이 느림(레이스 주의) — 실배포는 KC 네이티브. ⚠️ **로컬 `eonjenaga` 이미지엔 키가 구워져 있음 → public 레지스트리 push 금지.**
+- [x] **MCP Inspector 점검** — `--cli`로 도구 5개·annotations 5종·설명(≤1024·Eonjenaga·kakao부재)·input/output 스키마·tools/call(search_place) 정상 확인. **전체 PASS.**
+- 📋 **배포 명령어·체크리스트는 `docs/DEPLOY.md`** (ghcr→KC→ODsay IP→PlayMCP).
+- [x] **HTTP 스모크 + 예시 발화 E2E** — streamable-http 서버 기동 + MCP 클라이언트로 도구 3개 실 API 왕복. 신정역→신도림역 도착 역산 정상(추천 지하철 19분 + 대안), 날씨 채워짐(429 재시도 후). **핫패스 ~580ms·get_weather ~450ms(SLA p99 3s 이내).** 스모크가 matching·429 버그 2건 적발(아래).
 - [ ] ghcr private push → KC 이미지 등록 → 라이브 검증 → PlayMCP 등록.
   - (폴백) Docker 빌드가 막히면 **KC에 Git 소스 직접 등록**으로 Endpoint 발급 가능.
 - [ ] PlayMCP 콘솔 "새 MCP 서버 등록" → Endpoint URL 입력 → **"정보 불러오기" 성공** 확인.
@@ -51,11 +52,26 @@
 - [ ] 승인 후 공개 상태 **"전체 공개"로 전환**(기본 "나에게만 공개"면 접수 제외) → 상세페이지 URL 복사 → 공모전 비즈폼 접수(최대 2서버·제출 1회).
 
 ## 다음 작업 (즉시)
-**✅ 엔진 A(geo·forecast·buffer·schedule) 4종 완성 — 26 tests green, ruff clean. 키 불필요 순수 로직 끝.**
+**✅ v1.1 일정 매니저(branch `feat/schedule-manager`) — 100 tests green, 커버리지 98%, ruff clean.**
+- 정체성 전환: "언제 출발" → **일정 위 시간 최적화**(AI 일정 매니저). 도구 3→5. ADR-012.
+- 신규: `engine/itinerary.py`(순수, build_itinerary·find_slots) + `review_schedule`(이동 끼운 타임라인)·`find_available_slot`(빈 시간) + 모델(ScheduleEvent·Itinerary·SlotResult). 지오코딩 메모이즈(ADR-003), 다구간 병렬 gather.
+- **이벤트 소스/엔진 분리**: 캘린더는 우리가 안 읽음 — 익명(LLM 입력)·호스트 캘린더MCP(`events` 인자)·본선 서버 OAuth 셋 다 동일 엔진. `events` 없으면 `need_events`. 본선=GoogleCalendarClient+OAuth만 얹음(무상태 해제).
+- 스모크가 적발해 고친 버그: **ODsay `error`가 list(`[{code,message}]`)로도 옴**(앞엔 dict·`msg`) → dict/list·msg/message 모두 처리 + 테스트.
+- ✅ **실 API HTTP 스모크 통과**(`scratchpad/schedule_smoke.py`): review_schedule 신정역→신림(출발12:24,28분)→판교(출발16:15,37분) 653ms, find_available_slot 신림역 90분 빈틈 11:54~16:15 527ms. SLA p99 3s 여유.
+- ⚠️ **ODsay는 IP 허용목록(키별 등록 IP) 제한이 있음** — 등록 IP와 호출 IP 불일치 시 `ApiKeyAuthFailed`(quota 아님). 로컬은 현재 공인 IP 등록으로 해결. **배포 시 KC 서버 공인 IP를 ODsay 허용목록에 반드시 등록**(아래 잔여 액션).
+- 3-tool 배포본은 `feat/data-clients` 브랜치에 폴백 보존.
 
-**다음 = B. 데이터 클라이언트.** `models.py`(Pydantic, 전부 disclaimer) → `services/kakao_client`·`odsay_client`·`kma_client`(httpx.MockTransport + 실응답 픽스처) → `matching.py`.
-- ODsay 실응답은 이미 확보(probe). KMA·카카오 실응답은 픽스처 수집 필요.
-- ⚠️ **여기서부터 외부 키 사용**(픽스처 수집·실호출). 키는 `.env`에 있음 → `set -a; source .env; set +a` 또는 스크립트에서 직접 로드.
+---
+**(이전) ✅ A·B·C + 로컬 HTTP 스모크 + 날씨 격리 + 갭 테스트 — 84 tests, 97%. 실 API E2E 확인.**
+- 스모크가 적발해 고친 3건:
+  - **장소 해소 재설계(ADR-009)**: 카카오가 역을 호선별로 쪼개 줘 기존 "exact 유일"론 전부 unresolved. → 타입필터(SW8)→base名 exact→좌표 클러스터링(1km)→판정. `PlaceRef.category` 추가. 신도림역/강남역/서울역 해소·시청역(전국) 되묻기 검증.
+  - **429/408 재시도(ADR-010)**: 4xx를 일괄 영구 처리해 KMA 429가 weather=null로 삼켜짐. → 429·408은 재시도. 세 클라이언트 일괄.
+  - **날씨 timeout 격리(ADR-011)**: best-effort 날씨가 핫패스를 SLA 코앞(실측 2750ms)까지 끌었음. → KMA 클라 `max_retries`·`timeout` 맥락별 주입. 핫패스=재시도0+httpx(c1.0/r1.8)+`wait_for(2.0s)`; 단독=재시도 유지+read4s; `gather(return_exceptions)`로 날씨 죽어도 경로 격리. **예산 2000ms는 실측 역산**(지오코딩 콜드 p95 85 + ODsay p95 527 + 오버헤드 83, 마진~830).
+- 실측: 핫패스 정상 **~480–580ms**(SLA p99 3s 여유, 메모이즈 없이도). 단독 get_weather는 느린 KMA에도 끝까지 시도(실측 1746ms·성공). KMA 느려도 핫패스는 ~2.2s로 묶임.
+
+**다음 = D. 마감·배포(외부 등록 전까지).** `.dockerignore`·`README` → **Dockerfile(키 3종 ARG, DB COPY 없음)** amd64 빌드 → MCP Inspector 점검.
+- ⚠️ 그 다음(ghcr push·KC 등록·PlayMCP 등록·심사요청)은 **키/되돌리기 어려운 외부 단계 → 사용자 확인 후 진행.**
+- 참고: `.env` shell `source`는 키의 `/`·특수문자로 깨질 수 있음 → 스크립트는 Python 파서로 로드(서버 `load_env` 패턴).
 
 ## 핵심 컨텍스트 (잊으면 안 됨)
 - **API 키 3종**: `.env`의 `ODSAY_API_KEY`·`KMA_SERVICE_KEY`·`KAKAO_REST_KEY`(gitignore). 하드코딩 금지. KC 배포 시 이미지에 build-arg로 굽기(private 레지스트리).
@@ -72,6 +88,7 @@
 - [ ] **카카오 로컬** REST 키 발급(developers.kakao.com).
 - [ ] **기상청 단기예보** 활용신청(공공데이터포털 15084084).
 - [ ] 3종을 `.env`에 작성(`.env.example` 참고).
+- [ ] **ODsay 허용 IP 관리** — 키에 IP 제한 있음. 로컬 개발은 현재 공인 IP 등록(장소 이동 시 갱신). **배포 시 KC 서버 공인 IP를 ODsay 허용목록에 등록**(안 하면 라이브에서 `ApiKeyAuthFailed`).
 - [ ] (배포 단계) ghcr PAT, KC 콘솔 등록 — 약손 경험 그대로.
 
 ## 명령어
