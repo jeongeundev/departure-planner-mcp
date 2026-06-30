@@ -41,7 +41,8 @@
 **D. 마감·배포**
 - [x] pyproject.toml(eonjenaga-mcp)·.env.example(IP주의)·.dockerignore·README 작성.
 - [x] Dockerfile(키 3종 build-arg→ENV, **DB COPY 없음**, 8080/0.0.0.0) → **amd64 이미지 빌드 완료**(`eonjenaga`) + **컨테이너 E2E 스모크 통과**(baked 키로 review_schedule 신정역→신림(12:24)→판교(16:15) 실 타임라인 반환, ODsay 실데이터). ⚠️ amd64는 arm64 Mac에서 qemu로 *실행은* 되나 기동이 느림(레이스 주의) — 실배포는 KC 네이티브. ⚠️ **로컬 `eonjenaga` 이미지엔 키가 구워져 있음 → public 레지스트리 push 금지.**
-- [ ] **MCP Inspector 사전 점검** — 표준 스펙 준수 검증(스모크 직전 게이트). 설치: modelcontextprotocol.io/docs/tools/inspector
+- [x] **MCP Inspector 점검** — `--cli`로 도구 5개·annotations 5종·설명(≤1024·Eonjenaga·kakao부재)·input/output 스키마·tools/call(search_place) 정상 확인. **전체 PASS.**
+- 📋 **배포 명령어·체크리스트는 `docs/DEPLOY.md`** (ghcr→KC→ODsay IP→PlayMCP).
 - [x] **HTTP 스모크 + 예시 발화 E2E** — streamable-http 서버 기동 + MCP 클라이언트로 도구 3개 실 API 왕복. 신정역→신도림역 도착 역산 정상(추천 지하철 19분 + 대안), 날씨 채워짐(429 재시도 후). **핫패스 ~580ms·get_weather ~450ms(SLA p99 3s 이내).** 스모크가 matching·429 버그 2건 적발(아래).
 - [ ] ghcr private push → KC 이미지 등록 → 라이브 검증 → PlayMCP 등록.
   - (폴백) Docker 빌드가 막히면 **KC에 Git 소스 직접 등록**으로 Endpoint 발급 가능.
