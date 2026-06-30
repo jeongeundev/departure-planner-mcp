@@ -56,7 +56,8 @@
 - 신규: `engine/itinerary.py`(순수, build_itinerary·find_slots) + `review_schedule`(이동 끼운 타임라인)·`find_available_slot`(빈 시간) + 모델(ScheduleEvent·Itinerary·SlotResult). 지오코딩 메모이즈(ADR-003), 다구간 병렬 gather.
 - **이벤트 소스/엔진 분리**: 캘린더는 우리가 안 읽음 — 익명(LLM 입력)·호스트 캘린더MCP(`events` 인자)·본선 서버 OAuth 셋 다 동일 엔진. `events` 없으면 `need_events`. 본선=GoogleCalendarClient+OAuth만 얹음(무상태 해제).
 - 스모크가 적발해 고친 버그: **ODsay `error`가 list(`[{code,message}]`)로도 옴**(앞엔 dict·`msg`) → dict/list·msg/message 모두 처리 + 테스트.
-- ⚠️ **실 경로 스모크는 ODsay 일일 quota 소진으로 오늘 보류**(아침 plan_departure 스모크로 search_routes E2E는 이미 입증, 신규 도구는 동일 메서드 사용 + 다구간 로직은 단위테스트 100%). need_events·지오코딩은 라이브 확인. **quota 리셋(자정 KST) 후 `scratchpad/schedule_smoke.py`로 타임라인 실측 필요.**
+- ✅ **실 API HTTP 스모크 통과**(`scratchpad/schedule_smoke.py`): review_schedule 신정역→신림(출발12:24,28분)→판교(출발16:15,37분) 653ms, find_available_slot 신림역 90분 빈틈 11:54~16:15 527ms. SLA p99 3s 여유.
+- ⚠️ **ODsay는 IP 허용목록(키별 등록 IP) 제한이 있음** — 등록 IP와 호출 IP 불일치 시 `ApiKeyAuthFailed`(quota 아님). 로컬은 현재 공인 IP 등록으로 해결. **배포 시 KC 서버 공인 IP를 ODsay 허용목록에 반드시 등록**(아래 잔여 액션).
 - 3-tool 배포본은 `feat/data-clients` 브랜치에 폴백 보존.
 
 ---
@@ -86,6 +87,7 @@
 - [ ] **카카오 로컬** REST 키 발급(developers.kakao.com).
 - [ ] **기상청 단기예보** 활용신청(공공데이터포털 15084084).
 - [ ] 3종을 `.env`에 작성(`.env.example` 참고).
+- [ ] **ODsay 허용 IP 관리** — 키에 IP 제한 있음. 로컬 개발은 현재 공인 IP 등록(장소 이동 시 갱신). **배포 시 KC 서버 공인 IP를 ODsay 허용목록에 등록**(안 하면 라이브에서 `ApiKeyAuthFailed`).
 - [ ] (배포 단계) ghcr PAT, KC 콘솔 등록 — 약손 경험 그대로.
 
 ## 명령어
