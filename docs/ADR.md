@@ -71,3 +71,9 @@
 - **근거**: 듀얼모드 UX(익명/연결)는 OAuth를 우리가 안 해도 동일하게 성립(소스만 다름). 무상태·구글 민감범위 심사(수주)·7/7 마감 회피. 도구는 `events?` 옵션 — 없으면 `status=need_events`로 호스트가 채워 재호출. `ScheduleEvent` 필드는 구글 캘린더(summary/location/start/end) 매핑 명명 → 본선 fetch 직결.
 - **범위**: v1.1=`review_schedule`(이동 포함 타임라인)·`find_available_slot`(빈 시간). 둘 다 순수 엔진 `engine/itinerary.py`(reverse_departure·compute_buffer 재사용) + service 오케스트레이션(다구간 병렬·지오코딩 메모이즈 ADR-003). `suggest_meeting_place`(카테고리 검색)는 v1.2.
 - **트레이드오프**: 다구간=다중 콜 → 전부 `asyncio.gather` 병렬 + 메모이즈로 SLA 방어. 경로 하드오류(quota/auth)는 plan_departure처럼 전파(무경로=음수code는 graceful None) — 일부 leg 실패 시 부분 타임라인 degrade는 v1.2 검토. 서버 OAuth는 무상태 해제·토큰저장이라 본선 전까지 보류.
+
+## ADR-013: 날씨 조회 사유 구분(weather_status) + 핫패스 예산 재조정
+- **맥락**: 라이브 테스트(2026-07-01, Claude Code 연결)에서 `plan_departure`를 동시에 여러 개 호출하면 예보 지평 내인데도 일부 응답 `weather`가 `null`이 됐다(6개중 2개·8개중 1개, 단독/4개는 정상). ADR-011의 핫패스 강등(재시도 0 + 짧은 예산) 발현이나, `_safe_weather`가 **일시 실패(timeout·API 오류·예산 초과)와 지평 밖(슬롯 없음)을 둘 다 `None`으로 반환**해 호스트 LLM·사용자가 "왜 없는지"를 알 수 없었다 — ADR-010/011이 "v1.1에서 사유 구분 검토"로 남긴 과제를 이번 테스트로 재현·정량화.
+- **결정**: ⓐ `WeatherStatus`(`available`/`out_of_horizon`/`unavailable`) 도입, `DeparturePlan`·`WeatherResult`에 `weather_status` 노출. `_safe_weather`는 튜플 `(WeatherInfo|None, WeatherStatus)` 반환 — 정상+슬롯 없음=`out_of_horizon`(확실히 없음, 날조 금지), 예외/예산 초과=`unavailable`(재시도 가능), 조회 자체를 안 함(장소 미특정)=`None`. ⓑ 핫패스 예산 재조정: httpx `connect 1.0→1.5s`(동시 cold connection 대비), `wait_for 2.0→2.5s`(SLA 잔여 ~830ms 내). 재시도는 **0 유지**.
+- **근거**: "근거 없으면 단정 안 한다" 원칙의 완성 — 확실히 없음(지평 밖)과 모름(일시 실패)을 응답상 구분해야 호스트가 재시도/안내를 판단한다. 필드 **추가**라 하위호환(기존 `weather` 계약 불변), enum 문자열 1개라 응답 크기 영향 미미. 예산 상향은 실측이 아직 없어 보수적으로만(값은 모두 주입 파라미터라 KC 실측 후 재튜닝).
+- **트레이드오프**: `budget 2.5s`는 SLA(p99 3s) 여유를 다소 잠식(지오코딩85+오버헤드83+날씨2500 ≈ 2668ms, 여유 ~330ms) → **KC 실측으로 검증 필요**. 예산 내 재시도는 지연 스파이크 시 첫 시도가 예산을 소진할 위험이라 실측 전까지 보류. 사유 구분은 됐으나 실패율 자체를 낮추는 건 여전히 튜닝·실측 과제.

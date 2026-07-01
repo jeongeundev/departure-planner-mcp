@@ -31,8 +31,11 @@
 호스트 LLM·사용자는 "왜 날씨가 없지?"의 답을 알 수 없다. → **ADR-010/011이 이미
 "v1.1에서 사유 구분 검토"로 남겨둔 known limitation.** 이번 테스트로 재현·정량화됨.
 
-**상태.** 수정 방향(예산·timeout 튜닝 vs 응답에 사유 구분 노출)은 SLA·응답 스키마에
-영향 → 별도 결정 후 착수.
+**해결(ADR-013).** 둘 다 착수: ⓐ `weather_status`(`available`/`out_of_horizon`/`unavailable`)를
+`DeparturePlan`·`WeatherResult`에 노출해 "일시 실패"와 "지평 밖"을 응답상 구분(`_safe_weather`가
+튜플 반환). ⓑ 핫패스 예산 재조정: `connect 1.0→1.5s`, `budget 2.0→2.5s`(재시도는 0 유지).
+필드 추가라 하위호환. 예산 상향은 실측 없어 보수적 — KC 실측 후 재튜닝(파라미터화됨).
+TDD 신규/보강 테스트 통과(108 passed). **주의: PlayMCP outputSchema가 바뀌므로 재등록/재검증 필요.**
 
 ### 발견 2 — [중간] 주소 문자열 지오코딩 실패
 

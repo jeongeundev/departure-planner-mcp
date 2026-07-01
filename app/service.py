@@ -54,6 +54,7 @@ from app.models import (
     SlotResult,
     WeatherInfo,
     WeatherResult,
+    WeatherStatus,
 )
 from app.services.kma_client import KmaApiError
 
@@ -62,9 +63,11 @@ KST = ZoneInfo("Asia/Seoul")
 # 날씨 호출 정책(ADR-011) — best-effort 핫패스 vs 주문 자체인 단독, 맥락별 주입.
 # 핫패스 예산은 p99 3s SLA에서 역산: 3000 − (지오코딩 콜드 p95 85 + ODsay p95 527 +
 # 오버헤드 83) − 마진 ≈ 2000ms. 날씨는 ODsay와 병렬이라 실제 총지연은 더 여유(ADR-011).
-_HOTPATH_WEATHER_BUDGET_S = 2.0  # asyncio.wait_for 전체 예산(초과 시 weather=None 강등)
+# 라이브 테스트(2026-07-01)에서 동시 부하 시 산발적 강등 관찰 → connect 여유를 늘리고
+# budget을 SLA 잔여(~830ms) 내에서 상향(ADR-011 재조정). 값은 KC 실측 후 재튜닝 대상.
+_HOTPATH_WEATHER_BUDGET_S = 2.5  # asyncio.wait_for 전체 예산(초과 시 weather=None 강등)
 _HOTPATH_WEATHER_RETRIES = 0  # 핫패스는 재시도 안 함(예산 보호)
-_HOTPATH_WEATHER_TIMEOUT = httpx.Timeout(1.8, connect=1.0)  # 콜별 read 1.8 / connect 1.0
+_HOTPATH_WEATHER_TIMEOUT = httpx.Timeout(1.8, connect=1.5)  # 콜별 read 1.8 / connect 1.5
 # 단독 get_weather는 날씨가 주문 자체라 강등 금지 → 넉넉한 timeout + 재시도 유지(클라 기본).
 _STANDALONE_WEATHER_TIMEOUT = httpx.Timeout(4.0, connect=1.0)
 
@@ -181,7 +184,11 @@ class TripService:
         if isinstance(route_result, Exception):
             raise route_result
         routes = route_result
-        weather = None if isinstance(weather_result, Exception) else weather_result
+        # _safe_weather가 안 잡는 예외(gather가 Exception으로 캡처)도 일시 실패로 취급.
+        if isinstance(weather_result, Exception):
+            weather, weather_status = None, WeatherStatus.UNAVAILABLE
+        else:
+            weather, weather_status = weather_result
 
         policy = BufferPolicy(base_min=buffer_minutes) if buffer_minutes is not None else None
         curated = curate_routes(arrive, routes)
@@ -194,6 +201,7 @@ class TripService:
             recommended=_to_option(best, policy) if best else None,
             alternatives=[_to_option(r, policy) for r in ranked if r is not best],
             weather=weather,
+            weather_status=weather_status,
         )
 
     async def get_weather(self, place: str, at_time: datetime) -> WeatherResult:
@@ -202,10 +210,12 @@ class TripService:
         if match.confident is None:
             return WeatherResult(candidates=match.candidates)
         # 단독 호출은 날씨가 주문 자체 → 예산 컷 없이(budget=None) 재시도 유지·넉넉한 timeout.
-        weather = await self._safe_weather(
+        weather, weather_status = await self._safe_weather(
             match.confident, _as_naive_kst(at_time), timeout=_STANDALONE_WEATHER_TIMEOUT
         )
-        return WeatherResult(place=match.confident, weather=weather)
+        return WeatherResult(
+            place=match.confident, weather=weather, weather_status=weather_status
+        )
 
     async def review_schedule(
         self,
@@ -361,14 +371,16 @@ class TripService:
         budget: float | None = None,
         max_retries: int | None = None,
         timeout: object = httpx.USE_CLIENT_DEFAULT,
-    ) -> WeatherInfo | None:
-        """ref 좌표·target 시각의 예보 슬롯. 실패·지평 밖·슬롯 부재·예산 초과는 None(확인 불가).
+    ) -> tuple[WeatherInfo | None, WeatherStatus]:
+        """ref 좌표·target 시각의 예보 슬롯 + 사유. weather=None이면 status로 왜인지 구분한다.
 
+        정상 반환+슬롯 없음(지평 밖·미래)은 OUT_OF_HORIZON(확실히 없음), 실패·예산 초과는
+        UNAVAILABLE(재시도 가능) — 호스트가 둘을 구분해 재안내할 수 있게 한다(ADR-010/011).
         budget이 주어지면 asyncio.wait_for로 전체 호출을 그 안에 가둔다(핫패스 보호). httpx
         콜별 timeout(단발 호출)과 budget(전체 예산)은 역할이 달라 둘 다 둔다(ADR-011).
         """
 
-        async def _fetch() -> WeatherInfo | None:
+        async def _fetch() -> tuple[WeatherInfo | None, WeatherStatus]:
             nx, ny = dfs_xy_conv(ref.y, ref.x)  # 기상청 격자는 (lat=y, lon=x)
             base_date, base_time = base_date_time(self._clock())
             items = await self._weather.get_forecast_items(
@@ -380,14 +392,16 @@ class TripService:
                 timeout=timeout,
             )
             fc = pick_forecast(items, target)
-            return _to_weather_info(fc) if fc else None
+            if fc:
+                return _to_weather_info(fc), WeatherStatus.AVAILABLE
+            return None, WeatherStatus.OUT_OF_HORIZON  # 정상 응답이나 슬롯 없음 = 지평 밖
 
         try:
             if budget is not None:
                 return await asyncio.wait_for(_fetch(), timeout=budget)
             return await _fetch()
         except (KmaApiError, httpx.HTTPError, TimeoutError):
-            return None
+            return None, WeatherStatus.UNAVAILABLE  # 일시 실패 — 지평 밖과 구분
 
 
 def _to_option(ranked: RankedRoute, policy: BufferPolicy | None) -> RouteOption:
