@@ -3,16 +3,27 @@
 모든 응답에 disclaimer. plan_departure엔 ODsay 출처 표기(ToS). 좌표 x=경도/y=위도(ADR-006).
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from app.models import (
+    AvailableSlot,
     DeparturePlan,
+    Itinerary,
+    ItineraryItem,
     PlaceRef,
     PlaceResult,
     RouteMode,
     RouteOption,
+    SlotResult,
     WeatherResult,
 )
+
+
+def _assert_kst_aware(value: str) -> None:
+    """JSON 직렬화된 datetime 문자열이 KST(+09:00) 오프셋을 가진 RFC 3339인지."""
+    parsed = datetime.fromisoformat(value)
+    assert parsed.tzinfo is not None, f"오프셋 없음(RFC 3339 date-time 위반): {value!r}"
+    assert parsed.utcoffset() == timedelta(hours=9), f"KST(+09:00) 아님: {value!r}"
 
 
 def test_route_mode_values():
@@ -53,3 +64,61 @@ def test_route_option_serializes():
     dumped = r.model_dump()
     assert dumped["mode"] == "subway"
     assert dumped["total_time_min"] == 18
+
+
+# 내부는 naive KST(엔진 규약)지만, JSON 응답의 datetime은 오프셋 필수(RFC 3339 date-time).
+# 오프셋이 없으면 MCP outputSchema(format=date-time) 검증에서 -32602로 거부된다(라이브에서 적발).
+def test_departure_plan_datetimes_serialized_with_kst_offset():
+    plan = DeparturePlan(
+        arrive_by=datetime(2026, 7, 2, 14, 0),
+        recommended=RouteOption(
+            mode=RouteMode.SUBWAY, total_time_min=19, walk_min=3, transfer_count=0,
+            recommended_departure=datetime(2026, 7, 2, 13, 38),
+        ),
+        alternatives=[
+            RouteOption(
+                mode=RouteMode.BUS, total_time_min=25, walk_min=5, transfer_count=1,
+                recommended_departure=datetime(2026, 7, 2, 13, 30),
+            )
+        ],
+    )
+    d = plan.model_dump(mode="json")
+    _assert_kst_aware(d["arrive_by"])
+    _assert_kst_aware(d["recommended"]["recommended_departure"])
+    _assert_kst_aware(d["alternatives"][0]["recommended_departure"])
+
+
+def test_itinerary_datetimes_serialized_with_kst_offset():
+    it = Itinerary(
+        items=[
+            ItineraryItem(
+                title="회의",
+                arrive_by=datetime(2026, 7, 2, 14, 0),
+                depart_from_prev_at=datetime(2026, 7, 2, 13, 20),
+            )
+        ]
+    )
+    d = it.model_dump(mode="json")
+    _assert_kst_aware(d["items"][0]["arrive_by"])
+    _assert_kst_aware(d["items"][0]["depart_from_prev_at"])
+
+
+def test_slot_result_datetimes_serialized_with_kst_offset():
+    sr = SlotResult(
+        slots=[AvailableSlot(start=datetime(2026, 7, 2, 11, 0), end=datetime(2026, 7, 2, 12, 30))]
+    )
+    d = sr.model_dump(mode="json")
+    _assert_kst_aware(d["slots"][0]["start"])
+    _assert_kst_aware(d["slots"][0]["end"])
+
+
+def test_output_schema_keeps_date_time_format():
+    # 스키마는 여전히 date-time을 요구해야 한다(값이 오프셋을 가지므로 이제 정합).
+    schema = DeparturePlan.model_json_schema()
+    assert schema["properties"]["arrive_by"]["format"] == "date-time"
+
+
+def test_naive_datetime_input_still_accepted():
+    # 입력(호스트 LLM이 보내는 naive KST)은 그대로 받아들여야 한다(직렬화만 바뀜).
+    plan = DeparturePlan(arrive_by="2026-07-02T14:00:00")
+    assert plan.arrive_by == datetime(2026, 7, 2, 14, 0)
