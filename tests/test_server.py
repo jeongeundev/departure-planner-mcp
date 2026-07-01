@@ -4,6 +4,8 @@
 서비스명 병기 · 무상태(stateless). 도구 실행은 service 테스트가 담당(여기선 등록·메타만).
 """
 
+from datetime import datetime, timedelta
+
 import pytest
 
 from app.models import (
@@ -11,6 +13,8 @@ from app.models import (
     Itinerary,
     PlaceRef,
     PlaceResult,
+    RouteMode,
+    RouteOption,
     SlotResult,
     WeatherResult,
 )
@@ -101,6 +105,31 @@ async def test_tools_invoke_service_and_pass_args():
     assert "집" in str(await server.call_tool("review_schedule", {"start_from": "집"}))
     slot = await server.call_tool("find_available_slot", {"place": "신림역", "duration_minutes": 90})
     assert "신림역" in str(slot) and "90" in str(slot)
+
+
+class _RouteService(_EchoService):
+    """recommended 경로까지 채워 nested datetime 직렬화를 검증."""
+
+    async def plan_departure(self, origin, destination, arrive_by, buffer_minutes=None):
+        return DeparturePlan(
+            arrive_by=arrive_by,
+            recommended=RouteOption(
+                mode=RouteMode.SUBWAY, total_time_min=19, walk_min=3, transfer_count=0,
+                recommended_departure=datetime(2026, 7, 2, 13, 38),
+            ),
+        )
+
+
+async def test_call_tool_datetimes_have_kst_offset():
+    # FastMCP structured content의 datetime은 KST 오프셋을 가져야 outputSchema(format=date-time)
+    # 검증을 통과한다 — naive면 라이브에서 -32602로 거부됨(회귀 방지).
+    server = build_server(_RouteService())
+    _content, structured = await server.call_tool(
+        "plan_departure",
+        {"origin": "신정역", "destination": "신도림역", "arrive_by": "2026-07-02T14:00:00"},
+    )
+    for val in (structured["arrive_by"], structured["recommended"]["recommended_departure"]):
+        assert datetime.fromisoformat(val).utcoffset() == timedelta(hours=9)
 
 
 def test_create_service_missing_keys_raises(monkeypatch):

@@ -7,13 +7,33 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from enum import Enum
+from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PlainSerializer, WithJsonSchema
 
 DISCLAIMER = "시간표 기반 참고치이며 실시간 교통·연착·막차에 따라 다를 수 있으니 여유를 두세요."
 ROUTE_DISCLAIMER = DISCLAIMER + " 경로 정보 powered by ODsay."
+
+_KST_TZ = timezone(timedelta(hours=9))
+
+
+def _serialize_kst(dt: datetime) -> str:
+    """응답 datetime → KST(+09:00) 오프셋을 붙인 RFC 3339 문자열. 내부는 naive KST(엔진 규약)."""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=_KST_TZ)
+    return dt.isoformat()
+
+
+# 내부 계산은 naive KST지만 JSON 응답의 datetime엔 오프셋이 필수다(RFC 3339 date-time — MCP
+# outputSchema의 format 검증). 오프셋이 없으면 엄격한 클라이언트가 -32602로 응답을 거부한다.
+# 직렬화 경계에서만 KST 오프셋을 부여하고, 입력 파싱(naive 허용)은 건드리지 않는다.
+KstDateTime = Annotated[
+    datetime,
+    PlainSerializer(_serialize_kst, return_type=str, when_used="json"),
+    WithJsonSchema({"type": "string", "format": "date-time"}),
+]
 
 
 class RouteMode(str, Enum):
@@ -70,7 +90,7 @@ class RouteOption(BaseModel):
     total_time_min: int
     walk_min: int
     transfer_count: int
-    recommended_departure: datetime | None = None
+    recommended_departure: KstDateTime | None = None
     buffer_min: int = 0
     buffer_breakdown: dict[str, int] = Field(default_factory=dict)
     payment: int | None = None
@@ -83,7 +103,7 @@ class RouteOption(BaseModel):
 class DeparturePlan(BaseModel):
     """plan_departure 응답. recommended(최소시간) + 큐레이션 대안 + 날씨 안내."""
 
-    arrive_by: datetime
+    arrive_by: KstDateTime
     origin: PlaceRef | None = None
     destination: PlaceRef | None = None
     recommended: RouteOption | None = None
@@ -112,8 +132,8 @@ class ItineraryItem(BaseModel):
 
     title: str | None = None
     place: PlaceRef | None = None  # 해소된 좌표(None=장소 없음/특정 실패)
-    arrive_by: datetime
-    depart_from_prev_at: datetime | None = None  # 직전 위치 추천 출발시각(구간 없으면 None)
+    arrive_by: KstDateTime
+    depart_from_prev_at: KstDateTime | None = None  # 직전 위치 추천 출발시각(구간 없으면 None)
     leg: RouteOption | None = None  # 직전 위치→이 일정 이동 경로
     feasible: bool = True
     note: str | None = None  # 과거·일정 겹침 경고
@@ -132,8 +152,8 @@ class Itinerary(BaseModel):
 class AvailableSlot(BaseModel):
     """약속을 끼울 수 있는 시간대(새 장소에 머물 수 있는 창)."""
 
-    start: datetime
-    end: datetime
+    start: KstDateTime
+    end: KstDateTime
 
 
 class SlotResult(BaseModel):
