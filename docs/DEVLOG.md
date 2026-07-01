@@ -37,13 +37,22 @@
 필드 추가라 하위호환. 예산 상향은 실측 없어 보수적 — KC 실측 후 재튜닝(파라미터화됨).
 TDD 신규/보강 테스트 통과(108 passed). **주의: PlayMCP outputSchema가 바뀌므로 재등록/재검증 필요.**
 
-### 발견 2 — [중간] 주소 문자열 지오코딩 실패
+### 발견 2 — [중간] 주소 문자열 지오코딩 실패 → 주소 검색 폴백으로 해결
 
 `search_place("서울특별시 중구 세종대로 110")` → `resolved=null, candidates=[]`(빈 결과).
-정작 `search_place("시청")` 결과에는 같은 주소를 가진 "서울특별시청"이 후보로 나온다.
-즉 **키워드 검색만 하고 주소 검색(카카오 로컬 주소 API)은 안 한다**(`kakao_client.search_keyword`).
 캘린더 `location`은 주소인 경우가 흔해, `plan_departure`/`review_schedule`의 place에
-주소가 들어오면 `unresolved`가 된다. → 주소 검색 API 폴백 검토.
+주소가 들어오면 `unresolved`가 된다.
+
+**원인(정정).** 처음엔 "키워드 검색이 주소를 못 찾음"으로 봤으나, 실호출로 확인하니
+카카오 키워드 검색은 **44개를 반환**하고 첫 결과가 정확히 "서울특별시청"이었다. 진짜 원인은
+**`matching`이 주소 문자열 query와 결과 이름의 유사도를 0으로 계산해 44개를 전부 탈락**시킨 것
+(`_ranked_candidates`는 score>0만 반환 — 주소엔 장소명 유사도가 안 잡힘).
+
+**해결.** 카카오 **주소 검색 API**(`/v2/local/search/address.json`)로 폴백. 키워드로 특정도
+후보도 못 얻었을 때만(`service._match_place`) 주소 검색을 호출해 좌표를 특정한다 —
+matching 스코어링을 우회(주소는 좌표 특정이 목적). 1건이면 confident, 여러 건이면 candidates,
+없으면 unresolved 유지("근거 없으면 단정 안 함"). 실 API end-to-end 확인:
+주소→서울특별시청·"테헤란로 231"→센터필드로 해소, 역명은 키워드로 특정(폴백 미호출). 115 passed.
 
 ### 발견 3 — [낮음] 후보 목록 과다 (응답 크기)
 

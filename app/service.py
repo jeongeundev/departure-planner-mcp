@@ -73,9 +73,11 @@ _STANDALONE_WEATHER_TIMEOUT = httpx.Timeout(4.0, connect=1.0)
 
 
 class Geocoder(Protocol):
-    """장소명 → 좌표 후보(카카오 로컬)."""
+    """장소명 → 좌표 후보(카카오 로컬). 키워드 검색 주력 + 주소 검색 폴백."""
 
     async def search_keyword(self, query: str, *, size: int = 15) -> list[PlaceRef]: ...
+
+    async def search_address(self, query: str, *, size: int = 10) -> list[PlaceRef]: ...
 
 
 class Router(Protocol):
@@ -348,12 +350,22 @@ class TripService:
         )
 
     async def _match_place(self, query: str) -> MatchResult:
-        """geocoder 검색 + 매칭 — 단일특정/후보 판정을 한 곳에서. query 단위 메모이즈."""
+        """geocoder 검색 + 매칭 — 단일특정/후보 판정을 한 곳에서. query 단위 메모이즈.
+
+        키워드로 특정도 후보도 못 얻으면(정식 주소 문자열은 장소명이 아니라 이름 유사도가
+        0 → matching이 전부 탈락) 주소 검색으로 폴백해 좌표를 특정한다(라이브 발견 2).
+        """
         cached = self._geocode_cache.get(query)
         if cached is not None:
             return cached
         candidates = await self._geocoder.search_keyword(query)
         result = match_place(query, candidates)
+        if result.confident is None and not result.candidates:
+            addr = await self._geocoder.search_address(query)
+            if len(addr) == 1:
+                result = MatchResult(query=query, confident=addr[0])  # 주소 단일 특정
+            elif addr:
+                result = MatchResult(query=query, candidates=addr)  # 여러 곳 → 되묻기
         self._geocode_cache[query] = result
         return result
 

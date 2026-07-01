@@ -42,13 +42,19 @@ ARRIVE = datetime(2026, 6, 29, 21, 0)
 
 
 class FakeGeocoder:
-    def __init__(self, mapping):
+    def __init__(self, mapping, address_mapping=None):
         self.mapping = mapping
+        self.address_mapping = address_mapping or {}
         self.calls = {}  # query → 호출 횟수(메모이즈 검증)
+        self.address_calls = {}  # 주소 폴백 호출 횟수
 
     async def search_keyword(self, query, *, size=15):
         self.calls[query] = self.calls.get(query, 0) + 1
         return self.mapping.get(query, [])
+
+    async def search_address(self, query, *, size=10):
+        self.address_calls[query] = self.address_calls.get(query, 0) + 1
+        return self.address_mapping.get(query, [])
 
 
 class FakeRouter:
@@ -97,6 +103,45 @@ async def test_search_place_ambiguous_returns_candidates():
     svc = _service(geocoder=FakeGeocoder({"신": [SINJEONG, SINDORIM]}))
     res = await svc.search_place("신")
     assert res.resolved is None and len(res.candidates) == 2
+
+
+CITYHALL = PlaceRef(name="서울특별시청", x=126.9779, y=37.5664, address="서울 중구 세종대로 110")
+
+
+async def test_address_fallback_when_keyword_fails():
+    # 주소 문자열은 키워드가 44개를 줘도 이름 유사도가 0이라 matching이 전부 탈락 →
+    # 주소 검색 폴백으로 좌표를 특정한다(라이브 발견 2).
+    addr = "서울특별시 중구 세종대로 110"
+    geo = FakeGeocoder(
+        {addr: [GANGNAM, SINDORIM]},  # 키워드는 무관한 장소만(이름 불일치 → 탈락)
+        address_mapping={addr: [CITYHALL]},
+    )
+    res = await _service(geocoder=geo).search_place(addr)
+    assert res.resolved is not None and res.resolved.name == "서울특별시청"
+    assert geo.address_calls.get(addr) == 1
+
+
+async def test_address_fallback_multiple_returns_candidates():
+    # 주소가 여러 곳으로 특정되면 임의 선택 금지 → 후보로 되묻기.
+    q = "중앙로 1"
+    geo = FakeGeocoder({q: []}, address_mapping={q: [CITYHALL, GANGNAM]})
+    res = await _service(geocoder=geo).search_place(q)
+    assert res.resolved is None and len(res.candidates) == 2
+
+
+async def test_address_fallback_skipped_when_keyword_resolves():
+    # 키워드로 이미 단일특정되면 주소 검색을 호출하지 않는다(불필요 콜 방지).
+    geo = FakeGeocoder({"신정역": [SINJEONG]}, address_mapping={"신정역": [CITYHALL]})
+    res = await _service(geocoder=geo).search_place("신정역")
+    assert res.resolved is not None and res.resolved.name == "신정역"
+    assert geo.address_calls == {}
+
+
+async def test_address_fallback_empty_stays_unresolved():
+    # 키워드도 주소도 못 찾으면 근거 없음 → unresolved(단정 금지).
+    geo = FakeGeocoder({"없는곳": []}, address_mapping={})
+    res = await _service(geocoder=geo).search_place("없는곳")
+    assert res.resolved is None and res.candidates == []
 
 
 # --- plan_departure ---

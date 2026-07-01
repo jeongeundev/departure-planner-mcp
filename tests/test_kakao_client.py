@@ -17,6 +17,11 @@ FIXTURE = json.loads(
         encoding="utf-8"
     )
 )
+ADDR_FIXTURE = json.loads(
+    (Path(__file__).parent / "fixtures" / "kakao_address_seoul_cityhall.json").read_text(
+        encoding="utf-8"
+    )
+)
 
 
 def _client(handler):
@@ -47,6 +52,44 @@ async def test_sends_kakaoak_header_and_query():
     await _client(handler).search_keyword("신도림역")
     assert seen["auth"] == "KakaoAK REST"
     assert seen["query"] == "신도림역"
+
+
+async def test_search_address_maps_to_placeref():
+    # 정식 주소 문자열 → 주소 검색 엔드포인트, road_address.building_name을 이름으로.
+    async def handler(request):
+        assert request.url.path == "/v2/local/search/address.json"
+        return httpx.Response(200, json=ADDR_FIXTURE)
+
+    places = await _client(handler).search_address("서울특별시 중구 세종대로 110")
+    assert len(places) == 1
+    p = places[0]
+    assert p.name == "서울특별시청"  # road_address.building_name
+    assert 126.0 < p.x < 127.5 and 37.0 < p.y < 38.0  # x=경도/y=위도 swap 없음
+    assert p.address == "서울 중구 세종대로 110"
+    assert p.category is None  # 주소엔 category 없음
+
+
+async def test_search_address_uses_address_name_without_building():
+    # 도로명 건물명이 없으면(지번만) address_name을 이름으로.
+    doc = {
+        "documents": [
+            {"address_name": "서울 중구 태평로1가 31", "x": "126.97", "y": "37.56", "road_address": None}
+        ],
+        "meta": {"total_count": 1},
+    }
+
+    async def handler(_):
+        return httpx.Response(200, json=doc)
+
+    places = await _client(handler).search_address("서울 중구 태평로1가 31")
+    assert places[0].name == "서울 중구 태평로1가 31"
+
+
+async def test_search_address_empty_returns_empty():
+    async def handler(_):
+        return httpx.Response(200, json={"documents": [], "meta": {"total_count": 0}})
+
+    assert await _client(handler).search_address("없는주소") == []
 
 
 async def test_empty_documents_returns_empty():

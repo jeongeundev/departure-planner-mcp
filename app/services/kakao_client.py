@@ -37,9 +37,18 @@ class KakaoClient:
         self._retry_backoff = retry_backoff
 
     async def search_keyword(self, query: str, *, size: int = 15) -> list[PlaceRef]:
-        """키워드(역명·장소·주소)로 좌표 후보를 조회한다. 없으면 []."""
+        """키워드(역명·장소)로 좌표 후보를 조회한다. 없으면 []."""
         body = await self._get("/v2/local/search/keyword.json", query=query, size=size)
         return [_to_place(doc) for doc in body.get("documents") or []]
+
+    async def search_address(self, query: str, *, size: int = 10) -> list[PlaceRef]:
+        """정식 주소(도로명·지번) 문자열을 좌표로 특정한다. 없으면 [].
+
+        키워드 검색은 주소 문자열을 이름 유사도로 못 걸러내므로(장소명이 아님),
+        지오코딩이 키워드로 실패했을 때의 폴백 경로다(service._match_place).
+        """
+        body = await self._get("/v2/local/search/address.json", query=query, size=size)
+        return [_addr_to_place(doc) for doc in body.get("documents") or []]
 
     async def _get(self, path: str, **params: object) -> dict:
         """KakaoAK 헤더로 GET. 일시 오류(연결·5xx)는 지수백오프 재시도, 4xx는 즉시 전파."""
@@ -61,11 +70,24 @@ class KakaoClient:
 
 
 def _to_place(doc: dict) -> PlaceRef:
-    """카카오 document → PlaceRef. x=경도·y=위도 그대로, 주소는 도로명 우선."""
+    """카카오 키워드 document → PlaceRef. x=경도·y=위도 그대로, 주소는 도로명 우선."""
     return PlaceRef(
         name=doc["place_name"],
         x=float(doc["x"]),
         y=float(doc["y"]),
         address=doc.get("road_address_name") or doc.get("address_name") or None,
         category=doc.get("category_group_code") or None,  # 역=SW8 (장소 해소 타입필터)
+    )
+
+
+def _addr_to_place(doc: dict) -> PlaceRef:
+    """카카오 주소 document → PlaceRef. place_name이 없으므로 건물명>주소명을 이름으로."""
+    road = doc.get("road_address") or {}
+    name = road.get("building_name") or doc.get("address_name") or "주소"
+    return PlaceRef(
+        name=name,
+        x=float(doc["x"]),
+        y=float(doc["y"]),
+        address=doc.get("address_name") or None,
+        category=None,  # 주소엔 category_group_code 없음
     )
