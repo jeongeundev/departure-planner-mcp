@@ -48,7 +48,7 @@
 - [x] **KC 이미지 등록 → Endpoint 발급** — `https://eonjenaga.playmcp-endpoint.kakaocloud.io/mcp`(Active). MCP 프로토콜·tools/list 정상. search_place·get_weather 라이브 OK.
 - [x] **ODsay egress IP 해결** — PlayMCP 관리형 egress 고정 IP는 `210.109.82.101/32`·`210.109.54.0/24`(카카오 답변, 재빌드/재등록에도 불변). ODsay는 CIDR·전체허용 미지원 → 단일 IP `210.109.82.101`만 등록 → 라이브 ODsay 인증 통과 확인(ApiKeyAuthFailed 해소). `210.109.54.x` 추가 등록은 ODsay에 재문의 중.
 - [x] **datetime RFC 3339 버그 fix** — 라이브 plan_departure가 `-32602`(structured content != outputSchema, `format:date-time`). 원인=응답 datetime이 naive KST라 오프셋 없음. → `models.KstDateTime`(직렬화 시 +09:00, 입력·엔진 불변). 106 tests green. 재빌드·push 완료.
-- [ ] **KC 재배포**(새 이미지 `sha256:e96eb716…` pull) → 라이브 재검증(plan_departure 정상) ← **다음(사용자 액션)**
+- [x] **KC 재배포 + 라이브 재검증 완료** — 새 이미지 pull 후 5개 도구 전부 정상: plan_departure(신정→신도림 13:36 출발·ODsay 실데이터), review_schedule(강남 17:27 출발), find_available_slot(홍대 15:21~17:13). datetime 전부 `+09:00`, `-32602` 해소. ⚠️ 핫패스 plan_departure의 weather는 예산 컷(2s)으로 종종 null 강등될 수 있음(ADR-011, 설계상 허용 — get_weather 단독은 정상).
   - (폴백) Docker 빌드가 막히면 **KC에 Git 소스 직접 등록**으로 Endpoint 발급 가능.
 - [ ] PlayMCP 콘솔 "새 MCP 서버 등록" → Endpoint URL 입력 → **"정보 불러오기" 성공** 확인.
 - [ ] **"임시 등록"** (⚠️ 이 단계에서 "등록 및 심사요청" 누르지 말 것) → "도구함에 추가".
