@@ -8,7 +8,7 @@ ghcr(private) → KC(카카오클라우드) → PlayMCP 등록·심사. **모든
 - [x] `pytest` 100 green · `ruff` clean
 - [x] HTTP 스모크 + 컨테이너 E2E 통과 (review_schedule 실 타임라인)
 - [x] MCP Inspector: 도구 5개·annotations 5종·설명 ≤1024+Eonjenaga·kakao 부재
-- [ ] `.env`에 키 3종 채워짐
+- [x] `.env`에 키 3종 채워짐 (ODsay 43 / Kakao 32 / KMA 64 chars)
 - [ ] ⚠️ **ODsay 허용 IP에 "빌드/배포 서버가 호출할 IP"가 등록됨** (KC 서버 공인 IP — 5단계 참조)
 
 ## 1. amd64 이미지 빌드 (키 build-arg로 구움)
@@ -31,6 +31,8 @@ docker buildx build --platform linux/amd64 \
 > KC가 런타임 env 주입을 지원하면 키를 굽지 말고(build-arg 생략) KC 런타임 env로 주입하는 게 더 안전. 미지원이면(현재 가정) 굽고 **private 레지스트리** 사용.
 
 ## 2. ghcr(private) push
+> ✅ **완료(재빌드 반영)**: `ghcr.io/jeongeundev/eonjenaga:latest`(digest `sha256:e96eb716…`, datetime RFC 3339 fix 포함), 가시성 **private** 확인. (최초 push: `sha256:9a1cad1bb805…`)
+> ⚠️ 이 환경은 샌드박스가 ghcr.io egress를 차단 → docker login/push는 **sandbox 해제**로 실행해야 함(github.com·api.github.com은 허용).
 ```bash
 echo "<GHCR_PAT>" | docker login ghcr.io -u <github-id> --password-stdin
 docker tag eonjenaga ghcr.io/<github-id>/eonjenaga:latest
