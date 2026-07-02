@@ -75,3 +75,11 @@ def test_non_station_query_general_fallback():
 def test_no_match_empty_candidates():
     res = match_place("강남역", [SINDORIM_1])
     assert res.confident is None and res.candidates == []
+
+
+def test_general_fallback_caps_candidate_count():
+    # 후보가 많아도 상위 N개로 제한(응답 크기 최소화, 발견 3).
+    many = [_p(f"신도림카페{i}", 126.89 + i * 0.001, 37.50, "CE7") for i in range(8)]
+    res = match_place("신도림", many)
+    assert res.confident is None
+    assert 0 < len(res.candidates) <= 5  # 8개 substring 매칭 → 상위 5개로 제한

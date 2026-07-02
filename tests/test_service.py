@@ -462,3 +462,15 @@ async def test_find_slot_nonpositive_duration_rejected():
     )
     assert res.slots == [] and res.message
     assert geo.calls == {}  # duration 검증이 먼저 → 외부 호출 안 함
+
+
+async def test_find_slot_placeless_event_notes_limitation():
+    # 장소 없는 선행 일정이 있으면 그 구간은 계산 못 함 → 이유를 message로 안내(발견 7).
+    events = [
+        ScheduleEvent(title="집중근무",  # 장소 없음(시간 블록)
+                      start=datetime(2026, 6, 30, 10, 0), end=datetime(2026, 6, 30, 12, 0)),
+        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
+    res = await svc.find_available_slot("신림역", 60, events=events)
+    assert res.message  # 조용한 빈 배열이 아니라 이유를 알린다

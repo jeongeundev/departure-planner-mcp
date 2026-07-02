@@ -329,7 +329,14 @@ class TripService:
             AvailableSlot(start=s.start, end=s.end)
             for s in find_slots(gaps, duration_minutes, policy)
         ]
-        return SlotResult(place=new_ref, slots=slots)
+        # 장소 미상 일정이 낀 구간은 이동을 계산 못 해 빈틈에서 빠진다 → 조용한 빈 배열 대신
+        # 이유를 안내한다(발견 7, "근거 없으면 단정 안 함"은 유지하되 침묵하지 않음).
+        message = (
+            "장소가 지정되지 않은 일정이 있어, 그 앞뒤 구간은 빈 시간 계산에서 제외했어요."
+            if any(e.place is None for e in ordered)
+            else None
+        )
+        return SlotResult(place=new_ref, slots=slots, message=message)
 
     async def _leg_route(
         self, frm: PlaceRef | None, to: PlaceRef | None, arrive_by: datetime
