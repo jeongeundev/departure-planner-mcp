@@ -50,6 +50,9 @@
 - [x] **datetime RFC 3339 버그 fix** — 라이브 plan_departure가 `-32602`(structured content != outputSchema, `format:date-time`). 원인=응답 datetime이 naive KST라 오프셋 없음. → `models.KstDateTime`(직렬화 시 +09:00, 입력·엔진 불변). 106 tests green. 재빌드·push 완료.
 - [x] **KC 재배포 + 라이브 재검증 완료** — 새 이미지 pull 후 5개 도구 전부 정상: plan_departure(신정→신도림 13:36 출발·ODsay 실데이터), review_schedule(강남 17:27 출발), find_available_slot(홍대 15:21~17:13). datetime 전부 `+09:00`, `-32602` 해소. ⚠️ 핫패스 plan_departure의 weather는 예산 컷(2s)으로 종종 null 강등될 수 있음(ADR-011, 설계상 허용 — get_weather 단독은 정상).
   - (폴백) Docker 빌드가 막히면 **KC에 Git 소스 직접 등록**으로 Endpoint 발급 가능.
+- [x] **Claude Code 연결 라이브 테스트 → 발견 10건 → 발견 1~8 수정 (2026-07-02, `docs/DEVLOG.md`)** — 도구 5종 실호출로 오류 케이스 점검. **발견 1**(날씨 실패/지평밖 사유 구분 `weather_status` + 예산 튜닝, ADR-013)·**2**(카카오 주소 검색 폴백)·**3**(되묻기 후보 5개 제한)·**4**(과거 출발 note)·**5**(심야 막차 경고)·**6**(빈 query·duration≤0 검증)·**8**(ODsay 동시성 세마포어) 수정·머지·실서버 재검증 완료(PR #3·#4·#5). **발견 9**(영문 장소명)·**10**(동일 출발=도착 안내)은 낮음, 기록만.
+  - ⚠️ **배포 함정(해결)**: 재빌드 이미지가 카카오 401 — `source .env`가 ODSAY 키 `/`로 깨져 `KAKAO_REST_KEY`가 빈 값으로 구워짐. **shlex 안전 추출** 재빌드로 해결(DEPLOY.md 1단계·Dockerfile 주석 정정). `:latest`는 KC가 캐시할 수 있어 재배포 시 **digest 지정** 권장.
+  - ⏳ **미완**: 발견 8(세마포어)은 main 머지됐으나 **KC 재배포 전** — 반영하려면 재빌드·재배포 필요(스키마 불변 → PlayMCP 재등록은 불필요).
 - [ ] PlayMCP 콘솔 "새 MCP 서버 등록" → Endpoint URL 입력 → **"정보 불러오기" 성공** 확인.
 - [ ] **"임시 등록"** (⚠️ 이 단계에서 "등록 및 심사요청" 누르지 말 것) → "도구함에 추가".
 - [ ] **PlayMCP AI 채팅으로 충분히 테스트** → 통과 후에만 **"심사 요청"**(통상 1~2일·최대 7일, 반려 1회 여유).
@@ -75,7 +78,7 @@
 
 **다음 = D. 마감·배포(외부 등록 전까지).** `.dockerignore`·`README` → **Dockerfile(키 3종 ARG, DB COPY 없음)** amd64 빌드 → MCP Inspector 점검.
 - ⚠️ 그 다음(ghcr push·KC 등록·PlayMCP 등록·심사요청)은 **키/되돌리기 어려운 외부 단계 → 사용자 확인 후 진행.**
-- 참고: `.env` shell `source`는 키의 `/`·특수문자로 깨질 수 있음 → 스크립트는 Python 파서로 로드(서버 `load_env` 패턴).
+- ⚠️ **실제 겪음(2026-07-02)**: `.env` shell `source`는 ODSAY 키의 `/`로 깨져 KAKAO가 빈 값→카카오 401. 빌드·스크립트는 **shlex 안전 추출**(DEPLOY.md 1단계), 서버는 `load_env` Python 파서 사용. `source .env` 쓰지 말 것.
 
 ## 핵심 컨텍스트 (잊으면 안 됨)
 - **API 키 3종**: `.env`의 `ODSAY_API_KEY`·`KMA_SERVICE_KEY`·`KAKAO_REST_KEY`(gitignore). 하드코딩 금지. KC 배포 시 이미지에 build-arg로 굽기(private 레지스트리).
