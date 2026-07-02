@@ -50,16 +50,19 @@
 - [x] **datetime RFC 3339 버그 fix** — 라이브 plan_departure가 `-32602`(structured content != outputSchema, `format:date-time`). 원인=응답 datetime이 naive KST라 오프셋 없음. → `models.KstDateTime`(직렬화 시 +09:00, 입력·엔진 불변). 106 tests green. 재빌드·push 완료.
 - [x] **KC 재배포 + 라이브 재검증 완료** — 새 이미지 pull 후 5개 도구 전부 정상: plan_departure(신정→신도림 13:36 출발·ODsay 실데이터), review_schedule(강남 17:27 출발), find_available_slot(홍대 15:21~17:13). datetime 전부 `+09:00`, `-32602` 해소. ⚠️ 핫패스 plan_departure의 weather는 예산 컷(2s)으로 종종 null 강등될 수 있음(ADR-011, 설계상 허용 — get_weather 단독은 정상).
   - (폴백) Docker 빌드가 막히면 **KC에 Git 소스 직접 등록**으로 Endpoint 발급 가능.
-- [x] **Claude Code 연결 라이브 테스트 → 발견 10건 → 발견 1~8 수정 (2026-07-02, `docs/DEVLOG.md`)** — 도구 5종 실호출로 오류 케이스 점검. **발견 1**(날씨 실패/지평밖 사유 구분 `weather_status` + 예산 튜닝, ADR-013)·**2**(카카오 주소 검색 폴백)·**3**(되묻기 후보 5개 제한)·**4**(과거 출발 note)·**5**(심야 막차 경고)·**6**(빈 query·duration≤0 검증)·**8**(ODsay 동시성 세마포어) 수정·머지·실서버 재검증 완료(PR #3·#4·#5). **발견 9**(영문 장소명)·**10**(동일 출발=도착 안내)은 낮음, 기록만.
+- [x] **Claude Code 연결 라이브 테스트 → 발견 10건 → 발견 1~8 + 발견 10 부분 수정 (2026-07-02, `docs/DEVLOG.md`)** — 도구 5종 실호출로 오류 케이스 점검. **발견 1**(날씨 실패/지평밖 사유 구분 `weather_status` + 예산 튜닝, ADR-013)·**2**(카카오 주소 검색 폴백)·**3**(되묻기 후보 5개 제한)·**4**(과거 출발 note)·**5**(심야 막차 경고)·**6**(빈 query·duration≤0 검증)·**8**(ODsay 동시성 세마포어 + KC 재배포·실측, PR #7) 수정·머지·실서버 재검증(PR #3·#4·#5·#7). **발견 9**(영문 장소명 `search_place("gangnam")`→0)는 낮음·미수정(v1.2). **발견 10**(동일 출발=도착): `find_available_slot` 발현(새 장소=앞뒤 좌표 동일→ODsay 빈 결과→빈틈 슬롯 폐기)은 `_STAY` 0분 단락으로 **수정(PR #8, 123 tests green)**, `plan_departure` 발현(빈 응답 안내 부재)은 v1.2. ⚠️ 커밋 #8은 이 수정을 "발견 9"로 오기 — 실제 발견 10 계열.
   - ⚠️ **배포 함정(해결)**: 재빌드 이미지가 카카오 401 — `source .env`가 ODSAY 키 `/`로 깨져 `KAKAO_REST_KEY`가 빈 값으로 구워짐. **shlex 안전 추출** 재빌드로 해결(DEPLOY.md 1단계·Dockerfile 주석 정정). `:latest`는 KC가 캐시할 수 있어 재배포 시 **digest 지정** 권장.
-  - ⏳ **미완**: 발견 8(세마포어)은 main 머지됐으나 **KC 재배포 전** — 반영하려면 재빌드·재배포 필요(스키마 불변 → PlayMCP 재등록은 불필요).
+  - ✅ **발견 8 KC 재배포·실측 완료(PR #7)**: 8동시×3라운드=24콜 실측 — 세마포어(4)로 라운드1 `429=0`(순간 버스트 해소, 세마포어 없을 땐 8동시에 429 3건), 라운드2·3은 각 429=3 잔존(무료 Basic 시간당 rate limit 한계 → 지속 극단 부하 완전 해소는 유료 플랜·rate limiter 몫, v1.2). 부하 중 `weather_status` 정상 구분(발견 1 작동 확인).
+  - ⏳ **미완**: PR #8(`find_available_slot` 동일좌표 `_STAY` 수정)은 main 머지됐으나 **KC 재배포 전** — 반영하려면 재빌드·재배포 필요(스키마 불변 → PlayMCP 재등록은 불필요, 심사와 병행/후행 가능).
 - [ ] PlayMCP 콘솔 "새 MCP 서버 등록" → Endpoint URL 입력 → **"정보 불러오기" 성공** 확인.
 - [ ] **"임시 등록"** (⚠️ 이 단계에서 "등록 및 심사요청" 누르지 말 것) → "도구함에 추가".
 - [ ] **PlayMCP AI 채팅으로 충분히 테스트** → 통과 후에만 **"심사 요청"**(통상 1~2일·최대 7일, 반려 1회 여유).
 - [ ] 승인 후 공개 상태 **"전체 공개"로 전환**(기본 "나에게만 공개"면 접수 제외) → 상세페이지 URL 복사 → 공모전 비즈폼 접수(최대 2서버·제출 1회).
 
 ## 다음 작업 (즉시)
-**✅ v1.1 일정 매니저(branch `feat/schedule-manager`) — 100 tests green, 커버리지 98%, ruff clean.**
+> ⚠️ **크리티컬 패스 = PlayMCP 등록·심사 요청**(위 D 섹션 라인 56~59, 마감 **7/7**). 코드·서버·KC 배포는 완성(도구 5종 라이브 검증 완료). 심사 최대 7일·반려 흔함 → **오늘/내일 1차 심사 요청**이 이상적(반려 1회 재요청 여유). 남은 코드(발견 9 영문 장소명·발견 10의 `plan_departure` 발현)는 우선순위 낮음·심사 필수 아님. PR #8 KC 재배포는 스키마 불변이라 심사와 병행/후행 가능.
+
+**✅ v1.1 일정 매니저(branch `feat/schedule-manager`) — 100 tests green(발견 수정 반영 후 현재 123), 커버리지 98%, ruff clean.**
 - 정체성 전환: "언제 출발" → **일정 위 시간 최적화**(AI 일정 매니저). 도구 3→5. ADR-012.
 - 신규: `engine/itinerary.py`(순수, build_itinerary·find_slots) + `review_schedule`(이동 끼운 타임라인)·`find_available_slot`(빈 시간) + 모델(ScheduleEvent·Itinerary·SlotResult). 지오코딩 메모이즈(ADR-003), 다구간 병렬 gather.
 - **이벤트 소스/엔진 분리**: 캘린더는 우리가 안 읽음 — 익명(LLM 입력)·호스트 캘린더MCP(`events` 인자)·본선 서버 OAuth 셋 다 동일 엔진. `events` 없으면 `need_events`. 본선=GoogleCalendarClient+OAuth만 얹음(무상태 해제).
