@@ -42,7 +42,7 @@ docker stop eonja-smoke
 `search_place`가 401이면 키 주입 실패 → 1단계 재확인(shlex 추출·`KAKAO=32`). 401 이미지를 push→재배포 반복하면 시간만 낭비된다.
 
 ## 2. ghcr(private) push
-> ✅ **완료(재빌드 반영)**: `ghcr.io/jeongeundev/eonjenaga:latest`(digest `sha256:e96eb716…`, datetime RFC 3339 fix 포함), 가시성 **private** 확인. (최초 push: `sha256:9a1cad1bb805…`)
+> ✅ **완료(최신 = PR #8 반영)**: `ghcr.io/jeongeundev/eonjenaga:latest`(digest `sha256:8f47a076…`, `find_available_slot` 동일좌표 `_STAY` 포함, KC 재배포·라이브 검증 완료 2026-07-02), 가시성 **private**. (이전: `sha256:171a3477…`·`e96eb716…`, 최초 `9a1cad1bb805…`)
 > ⚠️ 이 환경은 샌드박스가 ghcr.io egress를 차단 → docker login/push는 **sandbox 해제**로 실행해야 함(github.com·api.github.com은 허용).
 ```bash
 echo "<GHCR_PAT>" | docker login ghcr.io -u <github-id> --password-stdin
