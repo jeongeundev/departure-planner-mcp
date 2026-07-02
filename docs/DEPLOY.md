@@ -22,13 +22,24 @@ for l in open(".env"):
     if l and not l.startswith("#") and "=" in l:
         k,v=l.split("=",1); print(f"{k.strip()}={shlex.quote(v.strip())}")
 ')"
+echo "키 확인: KAKAO=${#KAKAO_REST_KEY} ODSAY=${#ODSAY_API_KEY} KMA=${#KMA_SERVICE_KEY}"  # 32/43/64 아니면 중단
 docker buildx build --platform linux/amd64 \
   --build-arg ODSAY_API_KEY="$ODSAY_API_KEY" \
   --build-arg KAKAO_REST_KEY="$KAKAO_REST_KEY" \
   --build-arg KMA_SERVICE_KEY="$KMA_SERVICE_KEY" \
   -t eonjenaga --load .
 ```
+⚠️ **`source .env` 쓰지 말 것** — ODSAY 키의 `/`로 파싱이 깨져 KAKAO가 빈 값으로 구워지면 카카오 401이 난다(실제 겪음, DEVLOG 2026-07-02). 위 `echo`에서 `KAKAO=32`가 아니면 추출 실패이니 빌드하지 말 것.
 > KC가 런타임 env 주입을 지원하면 키를 굽지 말고(build-arg 생략) KC 런타임 env로 주입하는 게 더 안전. 미지원이면(현재 가정) 굽고 **private 레지스트리** 사용.
+
+## 1.5 push 전 로컬 스모크 (게이트 — 실패하면 push 금지)
+키가 제대로 구워졌는지 로컬 컨테이너로 확인한다(빈 카카오 키→401을 push 전에 잡는다):
+```bash
+docker run --rm -d -p 8080:8080 --name eonja-smoke eonjenaga
+# MCP Inspector/클라이언트로 search_place("강남역") → resolved 강남역(401 아님) 확인
+docker stop eonja-smoke
+```
+`search_place`가 401이면 키 주입 실패 → 1단계 재확인(shlex 추출·`KAKAO=32`). 401 이미지를 push→재배포 반복하면 시간만 낭비된다.
 
 ## 2. ghcr(private) push
 > ✅ **완료(재빌드 반영)**: `ghcr.io/jeongeundev/eonjenaga:latest`(digest `sha256:e96eb716…`, datetime RFC 3339 fix 포함), 가시성 **private** 확인. (최초 push: `sha256:9a1cad1bb805…`)
@@ -43,6 +54,7 @@ docker push ghcr.io/<github-id>/eonjenaga:latest
 ## 3. KC(카카오클라우드) 이미지 등록 → Endpoint 발급
 - KC 콘솔에서 컨테이너 서비스 생성 → ghcr private 이미지 pull(레지스트리 자격증명 등록).
 - **포트 8080 / 0.0.0.0 바인딩**(이미지 기본값). 공개 HTTPS Endpoint URL 확보 → `https://<kc-host>/mcp`.
+- ⚠️ **`:latest` 캐시 주의** — 재배포해도 KC가 캐시된 옛 이미지를 서빙할 수 있다(실제 겪음, DEVLOG 2026-07-02). 재배포 시 **digest로 지정**(`ghcr.io/<id>/eonjenaga@sha256:…`, push 출력의 digest)하거나 강제 재pull. 반영 확인은 `tools/list`에 최신 필드(예: `weather_status`)가 뜨는지로.
 - (폴백) Docker가 막히면 **KC에 Git 소스 직접 등록**으로 Endpoint 발급도 가능.
 
 ## 4. ⚠️ ODsay 허용목록에 KC 서버 공인 IP 등록

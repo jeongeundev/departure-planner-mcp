@@ -5,12 +5,20 @@
 # Dockerfile/git에 남지 않는다(ARG 선언만). 키가 든 이미지는 반드시 private 레지스트리로.
 #
 # 빌드 (KC/PlayMCP는 amd64 — Apple Silicon이면 --platform 필수):
-#   set -a; source .env; set +a        # 또는 아래 값을 직접 전달
+#   ⚠️ `source .env` 금지 — ODSAY 키의 '/'로 zsh 파싱이 깨져 KAKAO_REST_KEY가 빈 값으로
+#      구워지고 카카오 401이 난다(실제 겪음, docs/DEVLOG.md). shlex 안전 추출을 쓴다:
+#   eval "$(python3 -c 'import shlex
+#   for l in open(".env"):
+#       l=l.strip()
+#       if l and not l.startswith("#") and "=" in l:
+#           k,v=l.split("=",1); print(f"{k.strip()}={shlex.quote(v.strip())}")')"
+#   echo "KAKAO=${#KAKAO_REST_KEY}"     # 32가 아니면 추출 실패 → 빌드 중단
 #   docker buildx build --platform linux/amd64 \
 #     --build-arg ODSAY_API_KEY="$ODSAY_API_KEY" \
 #     --build-arg KAKAO_REST_KEY="$KAKAO_REST_KEY" \
 #     --build-arg KMA_SERVICE_KEY="$KMA_SERVICE_KEY" \
 #     -t eonjenaga --load .
+#   그리고 push 전 로컬 컨테이너 스모크(search_place가 401 안 나는지) 권장.
 #
 # ⚠️ ODsay 키는 IP 허용목록 제한 — KC 서버 공인 IP를 lab.odsay.com 허용목록에 등록해야
 #    라이브에서 ApiKeyAuthFailed가 안 난다(docs/PROGRESS.md 잔여 액션).
