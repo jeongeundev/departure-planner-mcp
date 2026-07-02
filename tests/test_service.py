@@ -144,6 +144,14 @@ async def test_address_fallback_empty_stays_unresolved():
     assert res.resolved is None and res.candidates == []
 
 
+async def test_search_place_blank_query_skips_geocoding():
+    # 빈/공백 query는 외부 호출 없이 빈 결과(발견 6 입력 검증).
+    geo = FakeGeocoder({})
+    res = await _service(geocoder=geo).search_place("   ")
+    assert res.resolved is None and res.candidates == []
+    assert geo.calls == {} and geo.address_calls == {}  # 지오코딩 호출 안 함
+
+
 # --- plan_departure ---
 async def test_plan_recommends_min_time_with_weather():
     svc = _service(
@@ -180,6 +188,30 @@ async def test_plan_no_route():
     )
     plan = await svc.plan_departure("신정역", "신도림역", ARRIVE)
     assert plan.recommended is None and plan.alternatives == []
+
+
+async def test_plan_past_arrival_notes_departure_passed():
+    # 도착이 now(20:00) 이전이면 모든 출발이 과거 → recommended None, 대안에 사유 note(발견 4).
+    svc = _service(
+        geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
+        router=FakeRouter([SUBWAY]),
+    )
+    plan = await svc.plan_departure("신정역", "신도림역", datetime(2026, 6, 29, 19, 0))
+    assert plan.recommended is None
+    assert plan.alternatives and plan.alternatives[0].feasible is False
+    assert "지났" in (plan.alternatives[0].note or "")  # itinerary와 동일 안내
+
+
+async def test_plan_night_departure_warns_last_train():
+    # 추천 출발이 심야(23~06시)면 시간표 미반영이라 막차·운행 경고(발견 5). now=20:00, 도착 익일 01:00.
+    svc = _service(
+        geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
+        router=FakeRouter([SUBWAY]),
+    )
+    plan = await svc.plan_departure("신정역", "신도림역", datetime(2026, 6, 30, 1, 0))
+    assert plan.recommended is not None and plan.recommended.feasible is True
+    note = plan.recommended.note or ""
+    assert "심야" in note or "막차" in note
 
 
 async def test_plan_weather_failure_degrades_to_none():
@@ -415,3 +447,18 @@ async def test_find_slot_unresolved_place():
     svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
     res = await svc.find_available_slot("없는장소", 60, events=events)
     assert "없는장소" in res.unresolved and res.slots == []
+
+
+async def test_find_slot_nonpositive_duration_rejected():
+    # duration<=0은 무의미 → 빈 슬롯 + 안내 message, 지오코딩도 안 함(발견 6 입력 검증).
+    events = [
+        ScheduleEvent(title="강남", place="강남역",
+                      start=datetime(2026, 6, 30, 11, 0), end=datetime(2026, 6, 30, 11, 30)),
+        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    geo = _schedule_geocoder()
+    res = await _service(geocoder=geo, router=FakeRouter([SUBWAY])).find_available_slot(
+        "신림역", 0, events=events
+    )
+    assert res.slots == [] and res.message
+    assert geo.calls == {}  # duration 검증이 먼저 → 외부 호출 안 함

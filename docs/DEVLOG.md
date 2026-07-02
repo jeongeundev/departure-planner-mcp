@@ -63,18 +63,34 @@ matching 스코어링을 우회(주소는 좌표 특정이 목적). 1건이면 c
 
 `review_schedule`은 과거 출발에 note "추천 출발 시각이 이미 지났어요"를 명시하는 반면,
 `plan_departure`(6/30 케이스)는 `recommended=null` + 대안 `feasible=false`만 주고 사유 note가 없다.
-→ 일관성 위해 `plan_departure`에도 사유 note 추가 검토.
+
+**해결.** 안내 문구를 `itinerary.PAST_DEPARTURE_NOTE` 상수로 추출해 두 경로가 공유. `service._route_note`에
+`past` 인자를 추가하고 `_to_option`에서 `past=not ranked.feasible`로 전달(단일 약속이라 실현불가 사유는
+'출발이 과거'뿐). 이제 `plan_departure` 대안도 `review_schedule`과 동일 문구로 사유를 알린다.
 
 ### 발견 5 — [낮음] 심야/막차 경고 미노출
 
 `plan_departure`(홍대→강남 7/2 01:00): `recommended_departure` 00:13 지하철을 추천하나
-막차/심야 경고 note가 없다. `_route_note`(ADR-008 심야·저빈도)는 구현돼 있으나
-`RouteInput.night_only/low_frequency` 플래그가 세팅되지 않는 것으로 보임 → 후처리 연결 확인 필요.
+막차/심야 경고 note가 없다.
+
+**원인(정정).** `RouteInput.night_only/low_frequency`는 `odsay_client._to_route`에서 **정상적으로
+세팅**된다(`_is_night_only`=버스 lane 전부 N접두, `checkIntervalTimeOverYn`). 라이브 케이스가
+지하철이라 `night_only=False`였던 게 맞다 — 버그 아님. 진짜 갭은 **추천 출발/도착 시각 자체가
+심야(막차 이후)일 때, ODsay 시간표 미반영이라 실제 운행 안 할 수 있음을 경고하는 게 없다**는 것.
+노선 플래그(심야버스 여부)로는 못 잡는다.
+
+**해결.** 시각 기반 경고 추가 — `_is_night_time`(23~06시, `schedule._is_daytime`과 동일 기준)로
+추천 출발이 심야면 `_route_note`가 "심야 시간대 출발 — 막차가 끊겼을 수 있어요" note. 심야버스
+노선 경고(`night_only`)와는 별개로 병합. (지금은 `plan_departure`만 — `review_schedule` leg 심야 경고는 후속.)
 
 ### 발견 6 — [낮음] 입력 검증 부족 (엣지)
 
 - `find_available_slot(duration_minutes=0)` → 슬롯 반환. `duration<=0` 방어 없음.
 - `search_place(" ")`(공백) → 조용히 빈 결과(에러는 아님).
+
+**해결.** ⓐ `_match_place` 상단에서 빈/공백 query면 외부 호출 없이 빈 `MatchResult`(모든 도구가
+지나는 경로라 전역 보호 + 불필요 지오코딩 콜 방지). ⓑ `find_available_slot`은 `duration_minutes<=0`이면
+지오코딩 전에 빈 슬롯 + 안내 message 반환.
 
 ### 발견 7 — [관찰/설계판단] 장소 없는 선행 일정 뒤 슬롯 미탐색
 

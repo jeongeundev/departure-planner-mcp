@@ -27,6 +27,7 @@ from app.engine.buffer import BufferPolicy, compute_buffer
 from app.engine.forecast import Forecast, base_date_time, pick_forecast
 from app.engine.geo import dfs_xy_conv
 from app.engine.itinerary import (
+    PAST_DEPARTURE_NOTE,
     GapInput,
     LegInput,
     LegResult,
@@ -294,6 +295,8 @@ class TripService:
                 status="need_events",
                 message="기존 일정을 알려주시면 이동시간을 고려해 빈 시간을 찾아드릴게요.",
             )
+        if duration_minutes <= 0:  # 0·음수 약속시간은 무의미(발견 6) — 외부 호출 전에 컷
+            return SlotResult(message="약속에 필요한 시간(duration_minutes)은 1분 이상이어야 해요.")
         ordered = sorted(events, key=lambda e: _as_naive_kst(e.start))
         resolved = await self._resolve_places([e.place for e in ordered if e.place] + [place])
         new_ref = resolved.get(place)
@@ -355,6 +358,8 @@ class TripService:
         키워드로 특정도 후보도 못 얻으면(정식 주소 문자열은 장소명이 아니라 이름 유사도가
         0 → matching이 전부 탈락) 주소 검색으로 폴백해 좌표를 특정한다(라이브 발견 2).
         """
+        if not query or not query.strip():  # 빈/공백 query는 외부 호출 없이 빈 결과(발견 6)
+            return MatchResult(query=query)
         cached = self._geocode_cache.get(query)
         if cached is not None:
             return cached
@@ -420,6 +425,8 @@ def _to_option(ranked: RankedRoute, policy: BufferPolicy | None) -> RouteOption:
     """RankedRoute → RouteOption. buffer breakdown은 동일 정책으로 재산출(설명 가능)."""
     route = ranked.route
     breakdown = compute_buffer(route.transfer_count, policy).breakdown
+    # 단일 약속이라 실현불가 사유는 '출발이 과거'뿐 → 과거 note(itinerary와 일관). 추천 출발이
+    # 심야면 시간표 미반영이라 막차 경고(ADR-008 심야 후처리를 시각 기준으로 보강, 발견 5).
     return RouteOption(
         mode=RouteMode(route.mode),
         total_time_min=route.total_time_min,
@@ -432,7 +439,9 @@ def _to_option(ranked: RankedRoute, policy: BufferPolicy | None) -> RouteOption:
         first_station=route.first_station,
         last_station=route.last_station,
         feasible=ranked.feasible,
-        note=_route_note(route),
+        note=_route_note(
+            route, past=not ranked.feasible, night_departure=_is_night_time(ranked.departure)
+        ),
     )
 
 
@@ -454,9 +463,20 @@ def _leg_option(route: RouteInput, timing: LegResult, policy: BufferPolicy | Non
     )
 
 
-def _route_note(route: RouteInput) -> str | None:
-    """심야·저빈도 경고 문구(ADR-008). 없으면 None."""
+def _is_night_time(dt: datetime) -> bool:
+    """심야(23~06시) 여부 — ODsay 시간표 미반영이라 막차 경고 대상(schedule._is_daytime과 동일 기준)."""
+    return not (6 <= dt.hour < 23)
+
+
+def _route_note(
+    route: RouteInput, *, past: bool = False, night_departure: bool = False
+) -> str | None:
+    """경로 경고 문구(ADR-008). 과거 출발·심야·심야전용노선·저빈도. 없으면 None."""
     notes = []
+    if past:
+        notes.append(PAST_DEPARTURE_NOTE)
+    if night_departure:
+        notes.append("심야 시간대 출발 — 지하철·버스 막차가 끊겼을 수 있어요(운행 여부 확인 필요)")
     if route.night_only:
         notes.append("심야 전용 노선 포함 — 운행 시간 확인 필요")
     if route.low_frequency:
