@@ -46,12 +46,16 @@ class OdsayClient:
         client: httpx.AsyncClient | None = None,
         max_retries: int = 3,
         retry_backoff: float = 0.5,
+        max_concurrency: int = 4,
     ) -> None:
         self._api_key = api_key
         self._base_url = base_url.rstrip("/")
         self._client = client or httpx.AsyncClient()
         self._max_retries = max_retries
         self._retry_backoff = retry_backoff
+        # 동시 ODsay 호출 상한(발견 8). 무료 Basic의 rate 제한에 다구간·동시 요청이 429를
+        # 맞는 걸 예방 — 재시도(ADR-010)는 백업. 프로세스에 클라이언트 1개라 전역 제한 효과.
+        self._sem = asyncio.Semaphore(max_concurrency)
 
     async def search_routes(
         self, sx: float, sy: float, ex: float, ey: float, *, search_path_type: int = 0
@@ -79,9 +83,11 @@ class OdsayClient:
         query = {"apiKey": self._api_key, "lang": 0, **params}
         for attempt in range(self._max_retries + 1):
             try:
-                resp = await self._client.get(url, params=query)
-                resp.raise_for_status()
-                data = resp.json()
+                # 세마포어는 HTTP 왕복만 점유 — 백오프 sleep 중엔 슬롯을 놓아 처리량 유지.
+                async with self._sem:
+                    resp = await self._client.get(url, params=query)
+                    resp.raise_for_status()
+                    data = resp.json()
                 error = data.get("error")
                 if error:
                     # ODsay는 error를 dict 또는 [dict]로, 키는 msg/message로 비일관 반환.
