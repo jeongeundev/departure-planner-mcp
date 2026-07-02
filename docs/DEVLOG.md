@@ -108,3 +108,45 @@ matching 스코어링을 우회(주소는 좌표 특정이 목적). 1건이면 c
 **정상 확인(오류 없음):** search_place 단일특정/모호/없음, plan_departure 역산·대안·buffer override·
 unresolved·지평밖 null, get_weather 정상/지평밖/과거/모호/결정성, review_schedule 충돌·과거 감지,
 find_available_slot 정상 슬롯·촘촘/과대 duration 빈배열.
+
+---
+
+## 2026-07-02 — 재배포 재검증 + 추가 발견
+
+PR #3(발견 1~7 수정) 머지 후 KC 재배포 과정에서 겪은 배포 함정과, 실서버 재검증·추가 예시에서
+나온 발견을 기록한다. **발견 1~7은 실서버(KC)에서 전부 정상 동작 확인**(주소→서울특별시청,
+후보 5개 제한, 과거·심야 note, weather_status 3상태 실관측, 입력 검증·장소미상 message).
+
+### 배포 함정 — `source .env`가 키를 깨 카카오 401 (해결)
+
+재배포한 이미지가 카카오 API에 401을 냈다. 원인은 코드·키가 아니라 **빌드 시 키 주입**:
+`docker build --build-arg KAKAO_REST_KEY="$KAKAO_REST_KEY"` 앞에 `set -a; source .env`를 쓰면
+ODSAY 키의 `/` 때문에 zsh 파싱이 깨져 `KAKAO_REST_KEY`가 **빈 값**으로 이미지에 구워진다
+(→ 빈 `KakaoAK` 헤더로 401). 근거: 이전 세션 첫 라이브 테스트 땐 카카오가 정상이었고(그 이미지는
+키가 제대로 들어감), 최신 코드 재빌드분에서만 401 — 재빌드의 키 주입만 달랐다.
+**해결:** DEPLOY.md 1단계의 `shlex.quote` 안전 추출 사용(빌드 로그에 `KAKAO=32` 확인), push 전
+로컬 컨테이너 스모크. 또 `:latest`는 KC가 캐시할 수 있어(digest 안 바뀜 인식) 재배포 시 **digest 지정** 권장.
+
+### 발견 8 — [중간] 부하 시 ODsay 429로 plan_departure 하드 실패
+
+`plan_departure` 8개를 동시 호출하니 3건이 `ODsay API error 429: Too Many Requests`로 **통째 실패**
+(경로가 핵심이라 raise 전파). ODsay 무료 Basic의 rate/동시 제한. 8동시는 인위적 극단이나,
+`review_schedule`·`find_available_slot`은 **한 호출 안에서도 다구간 경로를 `asyncio.gather` 병렬**
+호출하므로 일정이 많으면 429 가능(3구간 review는 이번에 정상 — 여유 있음). 날씨는 이번 수정으로
+실패해도 `weather_status=unavailable`로 우아하게 강등되나, **경로는 하드 전파**가 차이.
+→ 완화 검토: ODsay 동시 호출 세마포어 제한, 부분 실패 degrade(일부 leg 실패 시 경고 후 진행, ADR-012 트레이드오프에 예고됨).
+
+### 발견 9 — [낮음] 영문 장소명 미해소
+
+`search_place("gangnam")` → `candidates=0`. 한글 "강남"은 해소되나 로마자 입력은 카카오 키워드에서
+안 걸린다. 캘린더 `location`이 영문일 때 `unresolved`. (한↔영 매핑/영문 검색은 v1.2 검토)
+
+### 발견 10 — [낮음] 동일 출발=도착 안내 부재
+
+`plan_departure`(강남역→강남역) → `recommended=null`, `alternatives=[]`, 에러도 `message`도 없이
+빈 응답. ODsay 무경로(같은 지점)라 그런데, "이미 도착지 근처에 있어요" 같은 안내가 없어 사용자는
+왜 빈지 모른다. → 출발≈도착(동일/근접 좌표) 감지 시 안내 message 검토.
+
+**추가 정상 확인:** 랜드마크(롯데월드타워·코엑스·인천국제공항·N서울타워·경복궁) 단일특정,
+review_schedule 3구간 실 타임라인, find_available_slot 실 슬롯, buffer override(base120+환승6),
+원거리(서울→부산) 경로, get_weather 오늘밤 available·3일+ out_of_horizon.
