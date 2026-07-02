@@ -474,3 +474,28 @@ async def test_find_slot_placeless_event_notes_limitation():
     svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
     res = await svc.find_available_slot("신림역", 60, events=events)
     assert res.message  # 조용한 빈 배열이 아니라 이유를 알린다
+
+
+class CoordAwareRouter:
+    """ODsay처럼 출발=도착 좌표면 빈 결과, 그 외엔 주어진 경로를 준다(동일장소 재현용)."""
+
+    def __init__(self, routes):
+        self.routes = routes
+
+    async def search_routes(self, sx, sy, ex, ey, *, search_path_type=0):
+        return [] if (sx, sy) == (ex, ey) else self.routes
+
+
+async def test_find_slot_when_place_equals_event_location():
+    # 찾는 장소가 앞/뒤 일정과 같은 좌표면 ODsay가 빈 결과 → 이동 0분으로 단락해야 슬롯이 산다(발견 9).
+    events = [
+        ScheduleEvent(title="강남", place="강남역",
+                      start=datetime(2026, 6, 30, 11, 0), end=datetime(2026, 6, 30, 11, 30)),
+        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=CoordAwareRouter([SUBWAY]))
+    res = await svc.find_available_slot("강남역", 60, events=events)
+    assert len(res.slots) == 1
+    # in=강남→강남 0분(버퍼 base 5) → start 11:30+0+5 ; out=강남→판교 19분·환승1(버퍼 8) → end 17:00−19−8
+    assert res.slots[0].start == datetime(2026, 6, 30, 11, 35)
+    assert res.slots[0].end == datetime(2026, 6, 30, 16, 33)

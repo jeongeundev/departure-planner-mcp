@@ -351,12 +351,17 @@ class TripService:
     async def _gap_travels(
         self, a_ref: PlaceRef, new_ref: PlaceRef, b_ref: PlaceRef, next_start: datetime
     ) -> tuple[RouteInput | None, RouteInput | None]:
-        """빈틈의 (직전→새장소, 새장소→다음) 이동 대표를 병렬로 구한다."""
+        """빈틈의 (직전→새장소, 새장소→다음) 이동 대표를 병렬로 구한다.
+
+        새 장소가 앞/뒤 일정과 같은 좌표면 ODsay 경로탐색이 빈 결과를 줘 슬롯이 통째로
+        사라진다 → 이미 그 장소에 있으니 이동 0분(_STAY)으로 단락한다(라이브 발견 9).
+        """
+
+        async def leg(frm: PlaceRef, to: PlaceRef) -> RouteInput | None:
+            return _STAY if _same_coord(frm, to) else await self._leg_route(frm, to, next_start)
+
         return tuple(  # type: ignore[return-value]
-            await asyncio.gather(
-                self._leg_route(a_ref, new_ref, next_start),
-                self._leg_route(new_ref, b_ref, next_start),
-            )
+            await asyncio.gather(leg(a_ref, new_ref), leg(new_ref, b_ref))
         )
 
     async def _match_place(self, query: str) -> MatchResult:
@@ -450,6 +455,16 @@ def _to_option(ranked: RankedRoute, policy: BufferPolicy | None) -> RouteOption:
             route, past=not ranked.feasible, night_departure=_is_night_time(ranked.departure)
         ),
     )
+
+
+# 이미 그 장소에 있음 = 이동 0분(빈틈 계산 전용). find_slots는 total_time_min·transfer_count만
+# 보므로 mode 라벨은 RouteMode 검증(_leg_option)에 닿지 않는다(발견 9).
+_STAY = RouteInput(mode="stay", total_time_min=0, walk_min=0, transfer_count=0, payment=0)
+
+
+def _same_coord(a: PlaceRef, b: PlaceRef) -> bool:
+    """같은 좌표(=같은 장소) 여부. 동일 좌표는 경로탐색 대신 이동 0분으로 다룬다."""
+    return a.x == b.x and a.y == b.y
 
 
 def _leg_option(route: RouteInput, timing: LegResult, policy: BufferPolicy | None) -> RouteOption:
