@@ -4,6 +4,7 @@
 무경로(음수 code)→[] · 요청/서버 오류(양수 code)→에러 · 정류장→PlaceRef · 좌표 무swap.
 """
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -167,6 +168,26 @@ async def test_429_is_retried_then_succeeds():
     )
     routes = await client.search_routes(126.8556, 37.5246, 126.8912, 37.5088)
     assert calls["n"] == 2 and routes  # 429 후 재시도해 성공
+
+
+async def test_limits_concurrent_requests():
+    # 동시 ODsay 호출을 max_concurrency로 제한해 429(과호출)를 예방한다(발견 8).
+    active = {"cur": 0, "max": 0}
+
+    async def handler(_):
+        active["cur"] += 1
+        active["max"] = max(active["max"], active["cur"])
+        await asyncio.sleep(0.02)
+        active["cur"] -= 1
+        return httpx.Response(200, json=PATH_FIXTURE)
+
+    client = OdsayClient(
+        "KEY",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        max_concurrency=2,
+    )
+    await asyncio.gather(*(client.search_routes(1, 1, 2, 2) for _ in range(6)))
+    assert active["max"] <= 2  # 6건 동시 요청이 상한(2)을 넘지 않음
 
 
 async def test_no_route_in_station_search_returns_empty():
