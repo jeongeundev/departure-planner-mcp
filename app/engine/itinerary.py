@@ -84,10 +84,14 @@ def build_itinerary(
     return results
 
 
+# 과거 출발 안내 — plan_departure(service._route_note)와 문구를 공유해 일관성 유지.
+PAST_DEPARTURE_NOTE = "추천 출발 시각이 이미 지났어요 — 서둘러도 늦을 수 있어요."
+
+
 def _leg_note(past: bool, conflict: bool) -> str | None:
     """과거 출발·일정 겹침 경고. 과거를 우선 안내."""
     if past:
-        return "추천 출발 시각이 이미 지났어요 — 서둘러도 늦을 수 있어요."
+        return PAST_DEPARTURE_NOTE
     if conflict:
         return "직전 일정과 겹쳐요 — 이동 시간이 부족할 수 있어요."
     return None

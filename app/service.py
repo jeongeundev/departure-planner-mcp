@@ -27,6 +27,7 @@ from app.engine.buffer import BufferPolicy, compute_buffer
 from app.engine.forecast import Forecast, base_date_time, pick_forecast
 from app.engine.geo import dfs_xy_conv
 from app.engine.itinerary import (
+    PAST_DEPARTURE_NOTE,
     GapInput,
     LegInput,
     LegResult,
@@ -54,6 +55,7 @@ from app.models import (
     SlotResult,
     WeatherInfo,
     WeatherResult,
+    WeatherStatus,
 )
 from app.services.kma_client import KmaApiError
 
@@ -62,17 +64,21 @@ KST = ZoneInfo("Asia/Seoul")
 # 날씨 호출 정책(ADR-011) — best-effort 핫패스 vs 주문 자체인 단독, 맥락별 주입.
 # 핫패스 예산은 p99 3s SLA에서 역산: 3000 − (지오코딩 콜드 p95 85 + ODsay p95 527 +
 # 오버헤드 83) − 마진 ≈ 2000ms. 날씨는 ODsay와 병렬이라 실제 총지연은 더 여유(ADR-011).
-_HOTPATH_WEATHER_BUDGET_S = 2.0  # asyncio.wait_for 전체 예산(초과 시 weather=None 강등)
+# 라이브 테스트(2026-07-01)에서 동시 부하 시 산발적 강등 관찰 → connect 여유를 늘리고
+# budget을 SLA 잔여(~830ms) 내에서 상향(ADR-011 재조정). 값은 KC 실측 후 재튜닝 대상.
+_HOTPATH_WEATHER_BUDGET_S = 2.5  # asyncio.wait_for 전체 예산(초과 시 weather=None 강등)
 _HOTPATH_WEATHER_RETRIES = 0  # 핫패스는 재시도 안 함(예산 보호)
-_HOTPATH_WEATHER_TIMEOUT = httpx.Timeout(1.8, connect=1.0)  # 콜별 read 1.8 / connect 1.0
+_HOTPATH_WEATHER_TIMEOUT = httpx.Timeout(1.8, connect=1.5)  # 콜별 read 1.8 / connect 1.5
 # 단독 get_weather는 날씨가 주문 자체라 강등 금지 → 넉넉한 timeout + 재시도 유지(클라 기본).
 _STANDALONE_WEATHER_TIMEOUT = httpx.Timeout(4.0, connect=1.0)
 
 
 class Geocoder(Protocol):
-    """장소명 → 좌표 후보(카카오 로컬)."""
+    """장소명 → 좌표 후보(카카오 로컬). 키워드 검색 주력 + 주소 검색 폴백."""
 
     async def search_keyword(self, query: str, *, size: int = 15) -> list[PlaceRef]: ...
+
+    async def search_address(self, query: str, *, size: int = 10) -> list[PlaceRef]: ...
 
 
 class Router(Protocol):
@@ -181,7 +187,11 @@ class TripService:
         if isinstance(route_result, Exception):
             raise route_result
         routes = route_result
-        weather = None if isinstance(weather_result, Exception) else weather_result
+        # _safe_weather가 안 잡는 예외(gather가 Exception으로 캡처)도 일시 실패로 취급.
+        if isinstance(weather_result, Exception):
+            weather, weather_status = None, WeatherStatus.UNAVAILABLE
+        else:
+            weather, weather_status = weather_result
 
         policy = BufferPolicy(base_min=buffer_minutes) if buffer_minutes is not None else None
         curated = curate_routes(arrive, routes)
@@ -194,6 +204,7 @@ class TripService:
             recommended=_to_option(best, policy) if best else None,
             alternatives=[_to_option(r, policy) for r in ranked if r is not best],
             weather=weather,
+            weather_status=weather_status,
         )
 
     async def get_weather(self, place: str, at_time: datetime) -> WeatherResult:
@@ -202,10 +213,12 @@ class TripService:
         if match.confident is None:
             return WeatherResult(candidates=match.candidates)
         # 단독 호출은 날씨가 주문 자체 → 예산 컷 없이(budget=None) 재시도 유지·넉넉한 timeout.
-        weather = await self._safe_weather(
+        weather, weather_status = await self._safe_weather(
             match.confident, _as_naive_kst(at_time), timeout=_STANDALONE_WEATHER_TIMEOUT
         )
-        return WeatherResult(place=match.confident, weather=weather)
+        return WeatherResult(
+            place=match.confident, weather=weather, weather_status=weather_status
+        )
 
     async def review_schedule(
         self,
@@ -282,6 +295,8 @@ class TripService:
                 status="need_events",
                 message="기존 일정을 알려주시면 이동시간을 고려해 빈 시간을 찾아드릴게요.",
             )
+        if duration_minutes <= 0:  # 0·음수 약속시간은 무의미(발견 6) — 외부 호출 전에 컷
+            return SlotResult(message="약속에 필요한 시간(duration_minutes)은 1분 이상이어야 해요.")
         ordered = sorted(events, key=lambda e: _as_naive_kst(e.start))
         resolved = await self._resolve_places([e.place for e in ordered if e.place] + [place])
         new_ref = resolved.get(place)
@@ -314,7 +329,14 @@ class TripService:
             AvailableSlot(start=s.start, end=s.end)
             for s in find_slots(gaps, duration_minutes, policy)
         ]
-        return SlotResult(place=new_ref, slots=slots)
+        # 장소 미상 일정이 낀 구간은 이동을 계산 못 해 빈틈에서 빠진다 → 조용한 빈 배열 대신
+        # 이유를 안내한다(발견 7, "근거 없으면 단정 안 함"은 유지하되 침묵하지 않음).
+        message = (
+            "장소가 지정되지 않은 일정이 있어, 그 앞뒤 구간은 빈 시간 계산에서 제외했어요."
+            if any(e.place is None for e in ordered)
+            else None
+        )
+        return SlotResult(place=new_ref, slots=slots, message=message)
 
     async def _leg_route(
         self, frm: PlaceRef | None, to: PlaceRef | None, arrive_by: datetime
@@ -338,12 +360,24 @@ class TripService:
         )
 
     async def _match_place(self, query: str) -> MatchResult:
-        """geocoder 검색 + 매칭 — 단일특정/후보 판정을 한 곳에서. query 단위 메모이즈."""
+        """geocoder 검색 + 매칭 — 단일특정/후보 판정을 한 곳에서. query 단위 메모이즈.
+
+        키워드로 특정도 후보도 못 얻으면(정식 주소 문자열은 장소명이 아니라 이름 유사도가
+        0 → matching이 전부 탈락) 주소 검색으로 폴백해 좌표를 특정한다(라이브 발견 2).
+        """
+        if not query or not query.strip():  # 빈/공백 query는 외부 호출 없이 빈 결과(발견 6)
+            return MatchResult(query=query)
         cached = self._geocode_cache.get(query)
         if cached is not None:
             return cached
         candidates = await self._geocoder.search_keyword(query)
         result = match_place(query, candidates)
+        if result.confident is None and not result.candidates:
+            addr = await self._geocoder.search_address(query)
+            if len(addr) == 1:
+                result = MatchResult(query=query, confident=addr[0])  # 주소 단일 특정
+            elif addr:
+                result = MatchResult(query=query, candidates=addr)  # 여러 곳 → 되묻기
         self._geocode_cache[query] = result
         return result
 
@@ -361,14 +395,16 @@ class TripService:
         budget: float | None = None,
         max_retries: int | None = None,
         timeout: object = httpx.USE_CLIENT_DEFAULT,
-    ) -> WeatherInfo | None:
-        """ref 좌표·target 시각의 예보 슬롯. 실패·지평 밖·슬롯 부재·예산 초과는 None(확인 불가).
+    ) -> tuple[WeatherInfo | None, WeatherStatus]:
+        """ref 좌표·target 시각의 예보 슬롯 + 사유. weather=None이면 status로 왜인지 구분한다.
 
+        정상 반환+슬롯 없음(지평 밖·미래)은 OUT_OF_HORIZON(확실히 없음), 실패·예산 초과는
+        UNAVAILABLE(재시도 가능) — 호스트가 둘을 구분해 재안내할 수 있게 한다(ADR-010/011).
         budget이 주어지면 asyncio.wait_for로 전체 호출을 그 안에 가둔다(핫패스 보호). httpx
         콜별 timeout(단발 호출)과 budget(전체 예산)은 역할이 달라 둘 다 둔다(ADR-011).
         """
 
-        async def _fetch() -> WeatherInfo | None:
+        async def _fetch() -> tuple[WeatherInfo | None, WeatherStatus]:
             nx, ny = dfs_xy_conv(ref.y, ref.x)  # 기상청 격자는 (lat=y, lon=x)
             base_date, base_time = base_date_time(self._clock())
             items = await self._weather.get_forecast_items(
@@ -380,20 +416,24 @@ class TripService:
                 timeout=timeout,
             )
             fc = pick_forecast(items, target)
-            return _to_weather_info(fc) if fc else None
+            if fc:
+                return _to_weather_info(fc), WeatherStatus.AVAILABLE
+            return None, WeatherStatus.OUT_OF_HORIZON  # 정상 응답이나 슬롯 없음 = 지평 밖
 
         try:
             if budget is not None:
                 return await asyncio.wait_for(_fetch(), timeout=budget)
             return await _fetch()
         except (KmaApiError, httpx.HTTPError, TimeoutError):
-            return None
+            return None, WeatherStatus.UNAVAILABLE  # 일시 실패 — 지평 밖과 구분
 
 
 def _to_option(ranked: RankedRoute, policy: BufferPolicy | None) -> RouteOption:
     """RankedRoute → RouteOption. buffer breakdown은 동일 정책으로 재산출(설명 가능)."""
     route = ranked.route
     breakdown = compute_buffer(route.transfer_count, policy).breakdown
+    # 단일 약속이라 실현불가 사유는 '출발이 과거'뿐 → 과거 note(itinerary와 일관). 추천 출발이
+    # 심야면 시간표 미반영이라 막차 경고(ADR-008 심야 후처리를 시각 기준으로 보강, 발견 5).
     return RouteOption(
         mode=RouteMode(route.mode),
         total_time_min=route.total_time_min,
@@ -406,7 +446,9 @@ def _to_option(ranked: RankedRoute, policy: BufferPolicy | None) -> RouteOption:
         first_station=route.first_station,
         last_station=route.last_station,
         feasible=ranked.feasible,
-        note=_route_note(route),
+        note=_route_note(
+            route, past=not ranked.feasible, night_departure=_is_night_time(ranked.departure)
+        ),
     )
 
 
@@ -428,9 +470,20 @@ def _leg_option(route: RouteInput, timing: LegResult, policy: BufferPolicy | Non
     )
 
 
-def _route_note(route: RouteInput) -> str | None:
-    """심야·저빈도 경고 문구(ADR-008). 없으면 None."""
+def _is_night_time(dt: datetime) -> bool:
+    """심야(23~06시) 여부 — ODsay 시간표 미반영이라 막차 경고 대상(schedule._is_daytime과 동일 기준)."""
+    return not (6 <= dt.hour < 23)
+
+
+def _route_note(
+    route: RouteInput, *, past: bool = False, night_departure: bool = False
+) -> str | None:
+    """경로 경고 문구(ADR-008). 과거 출발·심야·심야전용노선·저빈도. 없으면 None."""
     notes = []
+    if past:
+        notes.append(PAST_DEPARTURE_NOTE)
+    if night_departure:
+        notes.append("심야 시간대 출발 — 지하철·버스 막차가 끊겼을 수 있어요(운행 여부 확인 필요)")
     if route.night_only:
         notes.append("심야 전용 노선 포함 — 운행 시간 확인 필요")
     if route.low_frequency:

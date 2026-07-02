@@ -36,6 +36,9 @@ _SCORE_PREFIX = 0.8
 _SCORE_SUBSTRING = 0.6
 _SCORE_NONE = 0.0
 
+# 되묻기 후보 상한 — 응답 크기 최소화(PlayMCP), 상위 순위만 노출(발견 3).
+_MAX_CANDIDATES = 5
+
 
 @dataclass
 class MatchResult:
@@ -145,7 +148,7 @@ def match_place(query: str, candidates: list[PlaceRef]) -> MatchResult:
         reps = sorted(
             (_representative(c) for c in clusters), key=lambda p: (p.name, p.x)
         )
-        return MatchResult(query=query, candidates=reps)
+        return MatchResult(query=query, candidates=reps[:_MAX_CANDIDATES])
 
     # 일반 폴백 — 단일특정 없음, 후보만.
-    return MatchResult(query=query, candidates=_ranked_candidates(query, pool))
+    return MatchResult(query=query, candidates=_ranked_candidates(query, pool)[:_MAX_CANDIDATES])

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from app.engine.schedule import RouteInput
-from app.models import PlaceRef, ScheduleEvent
+from app.models import PlaceRef, ScheduleEvent, WeatherStatus
 from app.service import TripService
 from app.services.kma_client import KmaApiError
 from app.services.odsay_client import OdsayApiError
@@ -42,13 +42,19 @@ ARRIVE = datetime(2026, 6, 29, 21, 0)
 
 
 class FakeGeocoder:
-    def __init__(self, mapping):
+    def __init__(self, mapping, address_mapping=None):
         self.mapping = mapping
+        self.address_mapping = address_mapping or {}
         self.calls = {}  # query → 호출 횟수(메모이즈 검증)
+        self.address_calls = {}  # 주소 폴백 호출 횟수
 
     async def search_keyword(self, query, *, size=15):
         self.calls[query] = self.calls.get(query, 0) + 1
         return self.mapping.get(query, [])
+
+    async def search_address(self, query, *, size=10):
+        self.address_calls[query] = self.address_calls.get(query, 0) + 1
+        return self.address_mapping.get(query, [])
 
 
 class FakeRouter:
@@ -99,6 +105,53 @@ async def test_search_place_ambiguous_returns_candidates():
     assert res.resolved is None and len(res.candidates) == 2
 
 
+CITYHALL = PlaceRef(name="서울특별시청", x=126.9779, y=37.5664, address="서울 중구 세종대로 110")
+
+
+async def test_address_fallback_when_keyword_fails():
+    # 주소 문자열은 키워드가 44개를 줘도 이름 유사도가 0이라 matching이 전부 탈락 →
+    # 주소 검색 폴백으로 좌표를 특정한다(라이브 발견 2).
+    addr = "서울특별시 중구 세종대로 110"
+    geo = FakeGeocoder(
+        {addr: [GANGNAM, SINDORIM]},  # 키워드는 무관한 장소만(이름 불일치 → 탈락)
+        address_mapping={addr: [CITYHALL]},
+    )
+    res = await _service(geocoder=geo).search_place(addr)
+    assert res.resolved is not None and res.resolved.name == "서울특별시청"
+    assert geo.address_calls.get(addr) == 1
+
+
+async def test_address_fallback_multiple_returns_candidates():
+    # 주소가 여러 곳으로 특정되면 임의 선택 금지 → 후보로 되묻기.
+    q = "중앙로 1"
+    geo = FakeGeocoder({q: []}, address_mapping={q: [CITYHALL, GANGNAM]})
+    res = await _service(geocoder=geo).search_place(q)
+    assert res.resolved is None and len(res.candidates) == 2
+
+
+async def test_address_fallback_skipped_when_keyword_resolves():
+    # 키워드로 이미 단일특정되면 주소 검색을 호출하지 않는다(불필요 콜 방지).
+    geo = FakeGeocoder({"신정역": [SINJEONG]}, address_mapping={"신정역": [CITYHALL]})
+    res = await _service(geocoder=geo).search_place("신정역")
+    assert res.resolved is not None and res.resolved.name == "신정역"
+    assert geo.address_calls == {}
+
+
+async def test_address_fallback_empty_stays_unresolved():
+    # 키워드도 주소도 못 찾으면 근거 없음 → unresolved(단정 금지).
+    geo = FakeGeocoder({"없는곳": []}, address_mapping={})
+    res = await _service(geocoder=geo).search_place("없는곳")
+    assert res.resolved is None and res.candidates == []
+
+
+async def test_search_place_blank_query_skips_geocoding():
+    # 빈/공백 query는 외부 호출 없이 빈 결과(발견 6 입력 검증).
+    geo = FakeGeocoder({})
+    res = await _service(geocoder=geo).search_place("   ")
+    assert res.resolved is None and res.candidates == []
+    assert geo.calls == {} and geo.address_calls == {}  # 지오코딩 호출 안 함
+
+
 # --- plan_departure ---
 async def test_plan_recommends_min_time_with_weather():
     svc = _service(
@@ -115,6 +168,7 @@ async def test_plan_recommends_min_time_with_weather():
     assert plan.recommended.feasible is True
     assert {a.mode.value for a in plan.alternatives} == {"bus"}
     assert plan.weather is not None and plan.weather.precip_prob == 30
+    assert plan.weather_status == WeatherStatus.AVAILABLE
 
 
 async def test_plan_unresolved_origin():
@@ -136,6 +190,30 @@ async def test_plan_no_route():
     assert plan.recommended is None and plan.alternatives == []
 
 
+async def test_plan_past_arrival_notes_departure_passed():
+    # 도착이 now(20:00) 이전이면 모든 출발이 과거 → recommended None, 대안에 사유 note(발견 4).
+    svc = _service(
+        geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
+        router=FakeRouter([SUBWAY]),
+    )
+    plan = await svc.plan_departure("신정역", "신도림역", datetime(2026, 6, 29, 19, 0))
+    assert plan.recommended is None
+    assert plan.alternatives and plan.alternatives[0].feasible is False
+    assert "지났" in (plan.alternatives[0].note or "")  # itinerary와 동일 안내
+
+
+async def test_plan_night_departure_warns_last_train():
+    # 추천 출발이 심야(23~06시)면 시간표 미반영이라 막차·운행 경고(발견 5). now=20:00, 도착 익일 01:00.
+    svc = _service(
+        geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
+        router=FakeRouter([SUBWAY]),
+    )
+    plan = await svc.plan_departure("신정역", "신도림역", datetime(2026, 6, 30, 1, 0))
+    assert plan.recommended is not None and plan.recommended.feasible is True
+    note = plan.recommended.note or ""
+    assert "심야" in note or "막차" in note
+
+
 async def test_plan_weather_failure_degrades_to_none():
     svc = _service(
         geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
@@ -144,6 +222,7 @@ async def test_plan_weather_failure_degrades_to_none():
     )
     plan = await svc.plan_departure("신정역", "신도림역", ARRIVE)
     assert plan.weather is None  # 날씨 실패는 강등, 경로는 정상
+    assert plan.weather_status == WeatherStatus.UNAVAILABLE  # 실패 사유 구분(지평 밖 아님)
     assert plan.recommended is not None
 
 
@@ -157,6 +236,7 @@ async def test_plan_weather_budget_exceeded_degrades_but_route_survives():
     )
     plan = await svc.plan_departure("신정역", "신도림역", ARRIVE)
     assert plan.weather is None
+    assert plan.weather_status == WeatherStatus.UNAVAILABLE  # 예산 초과도 일시 실패
     assert plan.recommended is not None
     assert plan.recommended.recommended_departure == datetime(2026, 6, 29, 20, 33)
     assert plan.disclaimer
@@ -171,6 +251,20 @@ async def test_plan_weather_unexpected_exception_does_not_sweep_route():
     )
     plan = await svc.plan_departure("신정역", "신도림역", ARRIVE)
     assert plan.weather is None and plan.recommended is not None
+    assert plan.weather_status == WeatherStatus.UNAVAILABLE
+
+
+async def test_plan_weather_out_of_horizon_status():
+    # 정상 응답(예외 아님)이나 목표 시각 슬롯이 없으면 out_of_horizon(확실히 없음).
+    svc = _service(
+        geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
+        router=FakeRouter([SUBWAY]),
+        weather=FakeWeather(KMA_ITEMS),  # 픽스처엔 먼 미래 슬롯이 없음
+    )
+    plan = await svc.plan_departure("신정역", "신도림역", datetime(2027, 1, 1, 9, 0))
+    assert plan.weather is None
+    assert plan.weather_status == WeatherStatus.OUT_OF_HORIZON  # 실패(UNAVAILABLE)와 구분
+    assert plan.recommended is not None
 
 
 async def test_get_weather_standalone_not_cut_by_hotpath_budget():
@@ -182,6 +276,7 @@ async def test_get_weather_standalone_not_cut_by_hotpath_budget():
     )
     res = await svc.get_weather("신도림역", ARRIVE)
     assert res.weather is not None and res.weather.precip_prob == 30
+    assert res.weather_status == WeatherStatus.AVAILABLE
 
 
 async def test_plan_arrive_by_tzaware_normalized_to_kst():
@@ -245,12 +340,14 @@ async def test_get_weather_resolved():
     res = await svc.get_weather("신도림역", ARRIVE)
     assert res.place is not None and res.weather is not None
     assert res.weather.precip_prob == 30
+    assert res.weather_status == WeatherStatus.AVAILABLE
 
 
 async def test_get_weather_unresolved():
     svc = _service(geocoder=FakeGeocoder({}))
     res = await svc.get_weather("없는곳", ARRIVE)
     assert res.place is None and res.weather is None
+    assert res.weather_status is None  # 조회 자체를 안 함(장소 미특정)
 
 
 async def test_get_weather_out_of_horizon_is_none():
@@ -261,6 +358,18 @@ async def test_get_weather_out_of_horizon_is_none():
     # 예보에 없는 시각(슬롯 부재) → None(날조 금지)
     res = await svc.get_weather("신도림역", datetime(2027, 1, 1, 9, 0))
     assert res.place is not None and res.weather is None
+    assert res.weather_status == WeatherStatus.OUT_OF_HORIZON
+
+
+async def test_get_weather_failure_is_unavailable():
+    # 단독 get_weather도 조회 실패(API 오류)면 지평 밖과 구분되는 unavailable.
+    svc = _service(
+        geocoder=FakeGeocoder({"신도림역": [SINDORIM]}),
+        weather=FakeWeather(exc=KmaApiError("99", "boom")),
+    )
+    res = await svc.get_weather("신도림역", ARRIVE)
+    assert res.place is not None and res.weather is None
+    assert res.weather_status == WeatherStatus.UNAVAILABLE
 
 
 # --- review_schedule (일정 타임라인) ---
@@ -338,3 +447,30 @@ async def test_find_slot_unresolved_place():
     svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
     res = await svc.find_available_slot("없는장소", 60, events=events)
     assert "없는장소" in res.unresolved and res.slots == []
+
+
+async def test_find_slot_nonpositive_duration_rejected():
+    # duration<=0은 무의미 → 빈 슬롯 + 안내 message, 지오코딩도 안 함(발견 6 입력 검증).
+    events = [
+        ScheduleEvent(title="강남", place="강남역",
+                      start=datetime(2026, 6, 30, 11, 0), end=datetime(2026, 6, 30, 11, 30)),
+        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    geo = _schedule_geocoder()
+    res = await _service(geocoder=geo, router=FakeRouter([SUBWAY])).find_available_slot(
+        "신림역", 0, events=events
+    )
+    assert res.slots == [] and res.message
+    assert geo.calls == {}  # duration 검증이 먼저 → 외부 호출 안 함
+
+
+async def test_find_slot_placeless_event_notes_limitation():
+    # 장소 없는 선행 일정이 있으면 그 구간은 계산 못 함 → 이유를 message로 안내(발견 7).
+    events = [
+        ScheduleEvent(title="집중근무",  # 장소 없음(시간 블록)
+                      start=datetime(2026, 6, 30, 10, 0), end=datetime(2026, 6, 30, 12, 0)),
+        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
+    res = await svc.find_available_slot("신림역", 60, events=events)
+    assert res.message  # 조용한 빈 배열이 아니라 이유를 알린다

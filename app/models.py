@@ -63,6 +63,18 @@ class PlaceResult(BaseModel):
     disclaimer: str = DISCLAIMER
 
 
+class WeatherStatus(str, Enum):
+    """날씨 조회 결과 사유 — weather=None일 때 '왜 없는지'를 구분한다(ADR-010/011).
+
+    지평 밖(확실히 예보 없음)과 일시 조회 실패(재시도하면 나올 수 있음)를
+    응답상 구분해, 호스트 LLM이 재시도/안내를 판단할 수 있게 한다.
+    """
+
+    AVAILABLE = "available"  # 예보 슬롯 있음(weather 값 존재)
+    OUT_OF_HORIZON = "out_of_horizon"  # 예보 지평 밖·슬롯 없음(확실히 없음, 날조 금지)
+    UNAVAILABLE = "unavailable"  # 일시 조회 실패(timeout·API 오류·예산 초과 — 재시도 가능)
+
+
 class WeatherInfo(BaseModel):
     """단기예보 한 슬롯 (안내용, 가산 아님 — ADR-007)."""
 
@@ -80,6 +92,8 @@ class WeatherResult(BaseModel):
     place: PlaceRef | None = None
     candidates: list[PlaceRef] = Field(default_factory=list)
     weather: WeatherInfo | None = None
+    # weather=None의 사유. 조회 자체를 안 한 경우(장소 미특정)만 None.
+    weather_status: WeatherStatus | None = None
     disclaimer: str = DISCLAIMER
 
 
@@ -109,6 +123,8 @@ class DeparturePlan(BaseModel):
     recommended: RouteOption | None = None
     alternatives: list[RouteOption] = Field(default_factory=list)
     weather: WeatherInfo | None = None
+    # 도착지 날씨=None의 사유. 조회 자체를 안 한 경우(장소 미특정)만 None.
+    weather_status: WeatherStatus | None = None
     unresolved: list[str] = Field(default_factory=list)  # 좌표 특정 못 한 장소 query
     disclaimer: str = ROUTE_DISCLAIMER
 
