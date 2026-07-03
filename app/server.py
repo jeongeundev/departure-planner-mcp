@@ -54,7 +54,8 @@ _PLAN_DESC = (
     "appointment?' — using 언제나가(Eonjenaga). Given one origin, destination, and arrival time, "
     "it reverse-calculates the recommended departure plus alternative routes (fastest, fewest "
     "transfers, least walking): each with travel time, transfers, fare, an explainable safety "
-    "buffer (base + per-transfer), feasibility, and night/low-frequency warnings, and shows the "
+    "buffer (base + a headway wait from the service interval), feasibility, and night/low-frequency "
+    "warnings, and shows the "
     "destination weather at arrival as info only. This is the core trip intent — a single fixed "
     "arrival. Use it whenever the user asks what time to leave/depart to reach one place by a "
     "time. Do NOT use it to organize a whole day of several events (use review_schedule), to "
@@ -94,7 +95,7 @@ _SLOT_DESC = (
 
 
 def build_server(service: TripService) -> FastMCP:
-    """주입된 서비스로 FastMCP 서버를 조립한다(도구 3개 등록). 무상태 HTTP.
+    """주입된 서비스로 FastMCP 서버를 조립한다(도구 5개 등록). 무상태 HTTP.
 
     HOST/PORT는 env로 받는다 — 컨테이너(KC)는 0.0.0.0:8080 바인딩, 로컬 기본
     127.0.0.1:8000. stdio 실행 시엔 무시된다.
