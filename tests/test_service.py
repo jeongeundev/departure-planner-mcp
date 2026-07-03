@@ -508,6 +508,21 @@ async def test_find_slot_placeless_event_notes_limitation():
     assert res.message  # 조용한 빈 배열이 아니라 이유를 알린다
 
 
+async def test_find_slot_missing_end_notes_limitation():
+    # 종료 시각(end) 없는 선행 일정은 빈틈의 시작 경계를 못 잡아 계산에서 빠진다 →
+    # 조용한 빈 배열 대신 '종료 시각을 알려달라'고 안내(호스트 LLM이 되묻거나 채워 재호출).
+    # 사용자가 "10시 신림·1시 강남·5시 판교"처럼 시작만 말하는 최빈 케이스(발견 12).
+    events = [
+        ScheduleEvent(title="신림 약속", place="신림역", start=datetime(2026, 6, 30, 10, 0)),
+        ScheduleEvent(title="강남 미팅", place="강남역", start=datetime(2026, 6, 30, 13, 0)),
+        ScheduleEvent(title="판교 일정", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
+    res = await svc.find_available_slot("강남역", 60, events=events)
+    assert res.slots == []
+    assert res.message and "종료" in res.message  # 침묵하지 않고 이유를 안내
+
+
 class CoordAwareRouter:
     """ODsay처럼 출발=도착 좌표면 빈 결과, 그 외엔 주어진 경로를 준다(동일장소 재현용)."""
 
