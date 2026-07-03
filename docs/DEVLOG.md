@@ -230,3 +230,31 @@ CRITICAL("근거 없으면 단정 안 함")과 충돌 — 1시 미팅이 3시까
 알려주시면 그 사이 빈 시간을 찾아드릴게요"를 message로 안내 → 호스트 LLM이 되묻거나 종료 시각을
 채워 재호출. 마지막 일정의 `end`는 빈틈 시작 경계가 될 일이 없어 안내 대상 제외. 재현 테스트
 (시작만 있는 3일정·운동 60분 → `slots==[]` + message) RED→GREEN, 141 tests green·ruff green.
+
+## 2026-07-03 — 도구 응답 표현 강화 (ADR-016)
+
+`plan_departure` 응답이 mode·소요·환승·요금·버퍼 수치만 담아, 호스트 LLM이 "어느 역에서 어느
+노선을 타는지", "왜 이 시각인지", "이 대안이 최소시간인지 최소환승인지"를 재구성하기 어려웠다.
+이미 계산·조회한 정보를 버리고 있던 게 핵심 — 표현 필드 4종을 **추가 외부 콜 0**으로 얹었다.
+
+**path_summary.** ODsay `subPath`의 leg 상세(노선명·승하차역)를 집계 후 버리고 있어, 이를
+"승차 -[라벨]- 하차" 한 줄로 복원(`odsay_client._path_summary`). 환승 연결(직전 하차=다음 승차)은
+승차역을 생략해 이어붙이고, 도보로 정류장이 바뀌면 " → "로 끊는다. 라벨은 지하철=`lane.name`
+그대로("수도권 2호선" — 지역 접두가 남지만 무변형·안전 우선), 버스="버스 {busNo}"(대안 여럿이면
+`·`로 최대 3개). **path_summary를 RouteInput frozen 동등성에 참여시켜**, 집계값(소요·환승·도보)만
+같고 실제 경로가 다른 후보의 과잉 dedup(curate_routes)을 해소 — 의도된 개선.
+
+**labels.** `curate_routes`를 `(route, labels)` 튜플 반환으로 바꿔 대표별 fastest/fewest_transfers/
+least_walking을 함께 싣는다. 한 경로가 여러 카테고리를 겸하면 라벨 복수(그 경로는 한 번만) —
+rank/recommend 로직은 불변. service는 인덱스 정합으로 스레딩(rank_routes가 순서 보존).
+
+**timing_summary.** 역산을 문장으로: "21:00 도착 - 이동 19분 - 여유 5분 = 20:36 출발"(자정 넘김이면
+출발 앞 "전날"). 순수 헬퍼 `schedule.timing_summary`로 분리해 정확한 문자열 단위 테스트. **기존
+recommended_departure/buffer_min을 그대로 표시**(재계산 금지 — 어긋나면 안 됨).
+
+**날씨 조건부.** 날씨는 가산 아닌 안내(ADR-007)라, 맑고 평범한 날까지 붙는 건 잡음.
+`forecast.is_notable_weather`(강수 PTY 1~4 · POP≥60 · 기온≥33 or ≤-12)가 아니면 plan_departure는
+`weather=None`+`weather_status=unremarkable`(신설)로 생략. 공유 지점 `_safe_weather(notable_only=)`에서
+처리하되 **get_weather는 항상 False**라 필터하지 않는다(날씨가 주문 자체) — 회귀 테스트로 못박음.
+`server.py` plan_departure description도 갱신(labels·path_summary·timing_summary·notable 안내, 1023자).
+스키마 확장(하위호환) → PlayMCP 재등록 불필요. 155 tests green·ruff green.

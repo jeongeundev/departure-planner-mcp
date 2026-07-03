@@ -8,7 +8,19 @@ pick_forecast: 예보 items에서 target 시각의 POP/PTY/SKY/TMP를 뽑는다(
 
 from datetime import datetime
 
-from app.engine.forecast import Forecast, base_date_time, pick_forecast
+from app.engine.forecast import (
+    Forecast,
+    base_date_time,
+    is_notable_weather,
+    pick_forecast,
+)
+
+
+def _fc(precip_prob=0, precip_type=0, temp=20.0):
+    return Forecast(
+        fcst_date="20260629", fcst_time="1400",
+        precip_prob=precip_prob, precip_type=precip_type, sky=1, temp=temp,
+    )
 
 
 # --- base_date_time: 발표 슬롯 선택 ---
@@ -69,3 +81,30 @@ def test_pick_partial_categories_ok():
     assert fc.precip_prob == 20
     assert fc.precip_type is None
     assert fc.temp is None
+
+
+# --- is_notable_weather: 안내 가치가 있는 특이 날씨 판정(ADR-016) ---
+def test_notable_when_precipitation_present():
+    assert is_notable_weather(_fc(precip_type=1)) is True  # 비
+    assert is_notable_weather(_fc(precip_type=3)) is True  # 눈
+
+
+def test_notable_when_high_precip_prob():
+    assert is_notable_weather(_fc(precip_prob=60)) is True  # 임계값 경계 포함
+    assert is_notable_weather(_fc(precip_prob=59)) is False
+
+
+def test_notable_on_heat_and_cold_extremes():
+    assert is_notable_weather(_fc(temp=33.0)) is True  # 폭염 경계
+    assert is_notable_weather(_fc(temp=-12.0)) is True  # 한파 경계
+    assert is_notable_weather(_fc(temp=32.9)) is False
+    assert is_notable_weather(_fc(temp=-11.9)) is False
+
+
+def test_not_notable_for_mild_dry_day():
+    # 강수 없음(PTY 0)·저확률·평범 기온 → 생략 대상.
+    assert is_notable_weather(_fc(precip_prob=30, precip_type=0, temp=26.0)) is False
+
+
+def test_none_fields_are_not_notable():
+    assert is_notable_weather(_fc(precip_prob=None, precip_type=None, temp=None)) is False

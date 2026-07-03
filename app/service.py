@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from app.engine.buffer import BufferPolicy, compute_buffer
-from app.engine.forecast import Forecast, base_date_time, pick_forecast
+from app.engine.forecast import Forecast, base_date_time, is_notable_weather, pick_forecast
 from app.engine.geo import dfs_xy_conv
 from app.engine.itinerary import (
     PAST_DEPARTURE_NOTE,
@@ -40,6 +40,7 @@ from app.engine.schedule import (
     curate_routes,
     rank_routes,
     recommend,
+    timing_summary,
 )
 from app.matching import MatchResult, match_place
 from app.models import (
@@ -181,6 +182,7 @@ class TripService:
                 budget=self._weather_budget_s,
                 max_retries=_HOTPATH_WEATHER_RETRIES,
                 timeout=_HOTPATH_WEATHER_TIMEOUT,
+                notable_only=True,  # 평범한 날씨는 생략(UNREMARKABLE) — 안내 가치 있을 때만(ADR-016)
             ),
             return_exceptions=True,
         )
@@ -195,14 +197,24 @@ class TripService:
 
         policy = BufferPolicy(base_min=buffer_minutes) if buffer_minutes is not None else None
         curated = curate_routes(arrive, routes)
-        ranked = rank_routes(self._clock(), arrive, curated, policy)
+        routes_only = [r for r, _ in curated]
+        labels_by_route = [labels for _, labels in curated]
+        ranked = rank_routes(self._clock(), arrive, routes_only, policy)
         best = recommend(ranked)
+        recommended: RouteOption | None = None
+        alternatives: list[RouteOption] = []
+        for rr, labels in zip(ranked, labels_by_route):
+            option = _to_option(rr, policy, arrive, labels)
+            if rr is best:
+                recommended = option
+            else:
+                alternatives.append(option)
         return DeparturePlan(
             arrive_by=arrive,
             origin=origin_ref,
             destination=dest_ref,
-            recommended=_to_option(best, policy) if best else None,
-            alternatives=[_to_option(r, policy) for r in ranked if r is not best],
+            recommended=recommended,
+            alternatives=alternatives,
             weather=weather,
             weather_status=weather_status,
         )
@@ -349,7 +361,7 @@ class TripService:
             return None
         routes = await self._router.search_routes(frm.x, frm.y, to.x, to.y)
         curated = curate_routes(arrive_by, routes)
-        return curated[0] if curated else None
+        return curated[0][0] if curated else None  # (경로, 라벨) 중 경로만 — 구간은 라벨 미노출
 
     async def _gap_travels(
         self, a_ref: PlaceRef, new_ref: PlaceRef, b_ref: PlaceRef, next_start: datetime
@@ -403,6 +415,7 @@ class TripService:
         budget: float | None = None,
         max_retries: int | None = None,
         timeout: object = httpx.USE_CLIENT_DEFAULT,
+        notable_only: bool = False,
     ) -> tuple[WeatherInfo | None, WeatherStatus]:
         """ref 좌표·target 시각의 예보 슬롯 + 사유. weather=None이면 status로 왜인지 구분한다.
 
@@ -410,6 +423,8 @@ class TripService:
         UNAVAILABLE(재시도 가능) — 호스트가 둘을 구분해 재안내할 수 있게 한다(ADR-010/011).
         budget이 주어지면 asyncio.wait_for로 전체 호출을 그 안에 가둔다(핫패스 보호). httpx
         콜별 timeout(단발 호출)과 budget(전체 예산)은 역할이 달라 둘 다 둔다(ADR-011).
+        notable_only면 슬롯이 있어도 특이 날씨가 아닐 때 생략한다(UNREMARKABLE) — plan_departure
+        전용, get_weather(날씨가 주문 자체)는 기본 False로 항상 그대로 돌려준다(ADR-016).
         """
 
         async def _fetch() -> tuple[WeatherInfo | None, WeatherStatus]:
@@ -425,6 +440,8 @@ class TripService:
             )
             fc = pick_forecast(items, target)
             if fc:
+                if notable_only and not is_notable_weather(fc):
+                    return None, WeatherStatus.UNREMARKABLE  # 조회됐으나 평범 → 생략
                 return _to_weather_info(fc), WeatherStatus.AVAILABLE
             return None, WeatherStatus.OUT_OF_HORIZON  # 정상 응답이나 슬롯 없음 = 지평 밖
 
@@ -436,8 +453,14 @@ class TripService:
             return None, WeatherStatus.UNAVAILABLE  # 일시 실패 — 지평 밖과 구분
 
 
-def _to_option(ranked: RankedRoute, policy: BufferPolicy | None) -> RouteOption:
-    """RankedRoute → RouteOption. buffer breakdown은 동일 정책으로 재산출(설명 가능)."""
+def _to_option(
+    ranked: RankedRoute, policy: BufferPolicy | None, arrive_by: datetime, labels: list[str]
+) -> RouteOption:
+    """RankedRoute → RouteOption. buffer breakdown은 동일 정책으로 재산출(설명 가능).
+
+    labels(큐레이션 카테고리)·path_summary(승하차 요약)·timing_summary(역산 한 줄)를 함께 싣는다.
+    timing_summary는 ranked.departure/buffer를 그대로 써 표시 — 재계산으로 어긋나지 않게(ADR-016).
+    """
     route = ranked.route
     breakdown = compute_buffer(
         route.transfer_count, policy, transit_intervals=route.transit_intervals
@@ -455,6 +478,11 @@ def _to_option(ranked: RankedRoute, policy: BufferPolicy | None) -> RouteOption:
         payment=route.payment,
         first_station=route.first_station,
         last_station=route.last_station,
+        path_summary=route.path_summary,
+        labels=labels,
+        timing_summary=timing_summary(
+            arrive_by, ranked.departure, route.total_time_min, ranked.buffer_min, breakdown
+        ),
         feasible=ranked.feasible,
         note=_route_note(
             route,
