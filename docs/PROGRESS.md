@@ -53,7 +53,7 @@
   - (폴백) Docker 빌드가 막히면 **KC에 Git 소스 직접 등록**으로 Endpoint 발급 가능.
 - [x] **Claude Code 연결 라이브 테스트 → 발견 10건 → 발견 1~8 수정 (2026-07-02, `docs/DEVLOG.md`)** — 도구 5종 실호출로 오류 케이스 점검. **발견 1**(날씨 실패/지평밖 사유 구분 `weather_status` + 예산 튜닝, ADR-013)·**2**(카카오 주소 검색 폴백)·**3**(되묻기 후보 5개 제한)·**4**(과거 출발 note)·**5**(심야 막차 경고)·**6**(빈 query·duration≤0 검증)·**8**(ODsay 동시성 세마포어) 수정·머지·실서버 재검증 완료(PR #3·#4·#5). **발견 9**(영문 장소명)·**10**(동일 출발=도착 안내)은 낮음, 기록만.
   - ⚠️ **배포 함정(해결)**: 재빌드 이미지가 카카오 401 — `source .env`가 ODSAY 키 `/`로 깨져 `KAKAO_REST_KEY`가 빈 값으로 구워짐. **shlex 안전 추출** 재빌드로 해결(DEPLOY.md 1단계·Dockerfile 주석 정정). `:latest`는 KC가 캐시할 수 있어 재배포 시 **digest 지정** 권장.
-  - ⏳ **미완(2026-07-03 라이브 확인)**: KC 배포본은 여전히 **옛 버퍼(base+per_transfer)** — 라이브 `plan_departure`(신정→신도림) buffer_breakdown `{base:5, transfer:0}`/`{base:5, transfer:3}`로 확인, 엔드포인트 정상 실행. **미배포 항목 = 발견 8(세마포어) · find-slot 빈틈(PR #8) · B2 배차대기.** 셋 다 **스키마 불변**이라 **한 번의 재빌드·재배포로 반영**(PlayMCP 재등록 불필요). ⚠️ B2는 아직 커밋 전(작업트리).
+  - ⏳ **미완(2026-07-03)**: KC 배포본은 아직 **옛 버퍼**(라이브 `plan_departure` `{base,transfer}` 확인). **발견 8·find-slot(PR #8)·B2는 main 머지(PR #10) + ghcr push 완료** → `ghcr.io/jeongeundev/eonjenaga@sha256:bd25303d9b558552e3d06533bdf0dce3760e201aa8f22bf02d2c29c9bea2e470`. 로컬 amd64 컨테이너 **스모크 PASS**(search_place 200 · plan_departure `buffer_breakdown={base:5, headway:10}`). **남은 것 = KC 재배포(위 digest로 pull) → 라이브 재검증(headway 확인)**. 스키마 불변 → PlayMCP 재등록 불필요.
 - [ ] PlayMCP 콘솔 "새 MCP 서버 등록" → Endpoint URL 입력 → **"정보 불러오기" 성공** 확인.
 - [ ] **"임시 등록"** (⚠️ 이 단계에서 "등록 및 심사요청" 누르지 말 것) → "도구함에 추가".
 - [ ] **PlayMCP AI 채팅으로 충분히 테스트** → 통과 후에만 **"심사 요청"**(통상 1~2일·최대 7일, 반려 1회 여유).
