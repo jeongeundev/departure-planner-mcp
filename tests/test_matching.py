@@ -33,6 +33,11 @@ SICHEONG = [
     _p("시청역 부산1호선", 129.07656, 35.17968, "SW8"),  # 부산
     _p("인천시청역 인천1호선", 126.70224, 37.45774, "SW8"),  # base名 다름
 ]
+# "양천도서관" 카카오 실측(2026-07-03): 정식 명칭은 수식어가 앞에 붙어 exact 불일치.
+YC_LIB = _p("서울특별시교육청양천도서관", 126.876314985863, 37.5336136308998)
+YC_LIB_PARKING = _p("양천도서관 주차장", 126.87590799503032, 37.53342399384539, "PK6")  # 40m
+YC_MIGAM = _p("미감도서관", 126.865466540815, 37.5389609183545)  # 질의 미포함 → 점수 0
+YC_CENTRAL = _p("양천중앙도서관", 126.83372802734786, 37.51365822603642)  # 질의 미포함 → 점수 0
 
 
 def test_station_filters_sw8_and_merges_lines():
@@ -83,3 +88,49 @@ def test_general_fallback_caps_candidate_count():
     res = match_place("신도림", many)
     assert res.confident is None
     assert 0 < len(res.candidates) <= 5  # 8개 substring 매칭 → 상위 5개로 제한
+
+
+# --- 폴백 suffix 승격 (ADR-015): 수식어가 앞에 붙는 공식 명칭 ---
+
+
+def test_official_name_with_leading_modifier_confident():
+    # "양천도서관" → 정식 명칭 "서울특별시교육청양천도서관"(suffix 매치)이 최상위이고
+    # 점수>0 후보(주차장 40m)가 전부 한 군집(사실상 같은 곳)이면 단일특정한다.
+    res = match_place("양천도서관", [YC_LIB_PARKING, YC_LIB, YC_MIGAM, YC_CENTRAL])
+    assert res.confident is not None
+    assert res.confident.name == "서울특별시교육청양천도서관"
+    assert abs(res.confident.x - YC_LIB.x) < 1e-9  # 대표는 최상위 후보 그 자체(중심점 아님)
+
+
+def test_fallback_suffix_ranks_above_prefix_derived_place():
+    # 다군집이라 되묻더라도 공식 명칭(suffix)이 파생 시설(prefix "…주차장")보다 위.
+    far_parking = _p("양천도서관 주차장", 129.07656, 35.17968, "PK6")  # 부산 — 별개 군집
+    res = match_place("양천도서관", [far_parking, YC_LIB])
+    assert res.confident is None
+    assert res.candidates[0].name == "서울특별시교육청양천도서관"
+
+
+def test_fallback_suffix_matches_far_apart_ask_back():
+    # suffix 매치라도 멀리 떨어진 동명(다군집)이면 임의 선택 금지 → 되묻기.
+    busan_lib = _p("부산광역시교육청양천도서관", 129.07656, 35.17968)
+    res = match_place("양천도서관", [YC_LIB, busan_lib])
+    assert res.confident is None
+    assert len(res.candidates) == 2
+
+
+def test_fallback_prefix_top_stays_unresolved():
+    # 최상위가 prefix(질의+덧말, "…주차장"류 파생 시설)뿐이면 군집 1개여도 단정하지 않는다.
+    res = match_place("양천도서관", [YC_LIB_PARKING])
+    assert res.confident is None
+    assert res.candidates == [YC_LIB_PARKING]
+
+
+def test_fallback_detached_suffix_is_not_official_name():
+    # "롯데시네마 신도림"처럼 질의가 띄어진 꼬리 토큰(다른 업소의 지점·위치)이면
+    # 공식 명칭 수식어(붙은 suffix)가 아니다 → 승격 금지, 순위도 역(prefix)보다 아래.
+    cinema = _p("롯데시네마 신도림", 126.88891, 37.50903)  # 신도림역 ~250m, 같은 군집
+    res = match_place("신도림", [cinema])
+    assert res.confident is None  # 단독·군집 1개여도 단정하지 않는다
+    res = match_place("신도림", [cinema, SINDORIM_1, SINDORIM_2])
+    assert res.confident is None
+    assert res.candidates[0].name.startswith("신도림역")  # prefix가 띄어진 suffix보다 위

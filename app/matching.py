@@ -12,7 +12,12 @@
 4. 판정 — 군집 1개면 대표(클린 base名 + 중심 좌표)로 단일특정, 2개↑(전국 '시청역'처럼
    멀리 떨어진 진짜 다른 곳)이면 임의 선택 금지하고 군집별 대표를 후보로 되묻는다.
 
-역이 아닌 일반 질의·base名 불일치는 일반 스코어링(prefix/substring)으로 후보만 돌려준다.
+역이 아닌 일반 질의·base名 불일치는 일반 스코어링(suffix/prefix/substring)으로 후보를
+돌려주되, 공식 명칭이 수식어를 앞에 붙여 exact가 실패하는 경우("양천도서관" →
+"서울특별시교육청양천도서관")는 최상위가 suffix 매치이고 점수>0 후보가 전부 한 군집
+(사실상 같은 곳)이면 그 후보로 단일특정한다(ADR-015). 파생 시설(질의+덧말,
+"양천도서관 주차장")이나 띄어진 꼬리 토큰(다른 업소의 지점·위치, "롯데시네마 신도림")이
+최상위면 승격하지 않는다.
 """
 
 from __future__ import annotations
@@ -25,13 +30,19 @@ from app.models import PlaceRef
 
 # 정규화: 소문자화 후 한글·영숫자만 남긴다(공백·구두점·괄호 제거).
 _NORMALIZE_PAT = re.compile(r"[^0-9a-z가-힣]")
+# 공백 보존 정규화 — suffix가 본체에 붙었는지("…교육청양천도서관") 띄어진 꼬리 토큰인지
+# ("롯데시네마 신도림") 구분용.
+_NORMALIZE_KEEP_SPACE_PAT = re.compile(r"[^0-9a-z가-힣 ]")
 
 _SUBWAY_CATEGORY = "SW8"  # 카카오 지하철역 category_group_code
 # 동일역(호선별 분신) 판정 반경. 실측: 서울역 호선 분산 450m < 1km << 도시 간 동명역 30km+.
 _CLUSTER_RADIUS_M = 1000.0
 
-# 일반 스코어 단계 — exact > prefix > substring > 무관.
+# 일반 스코어 단계 — exact > suffix > prefix > substring > 무관.
+# suffix > prefix: 한국 공식 명칭은 수식어가 앞에 붙고("서울특별시교육청양천도서관"),
+# 파생 시설은 질의 뒤에 덧붙는다("양천도서관 주차장") — 질의로 끝나면 그 장소일 공산이 큼.
 _SCORE_EXACT = 1.0
+_SCORE_SUFFIX = 0.9
 _SCORE_PREFIX = 0.8
 _SCORE_SUBSTRING = 0.6
 _SCORE_NONE = 0.0
@@ -105,12 +116,22 @@ def _representative(cluster: list[PlaceRef]) -> PlaceRef:
     )
 
 
-def _score(query: str, name: str) -> float:
-    """정규화된 query·name 유사도 점수. 둘 중 하나라도 비면 0."""
+def _suffix_attached(raw_name: str, query: str) -> bool:
+    """suffix 매치가 본체에 붙어 있는지 — 붙음("서울특별시교육청양천도서관")=공식 명칭
+    수식어라 그 장소, 띄어짐("롯데시네마 신도림")=다른 업소의 지점·위치 토큰이라 아님."""
+    spaced = _NORMALIZE_KEEP_SPACE_PAT.sub("", raw_name.lower()).rstrip()
+    return not spaced.endswith(" " + query)
+
+
+def _score(query: str, raw_name: str) -> float:
+    """정규화된 query와 원본 name의 유사도 점수. 둘 중 하나라도 비면 0."""
+    name = _normalize(raw_name)
     if not query or not name:
         return _SCORE_NONE
     if query == name:
         return _SCORE_EXACT
+    if name.endswith(query) and _suffix_attached(raw_name, query):
+        return _SCORE_SUFFIX
     if name.startswith(query):
         return _SCORE_PREFIX
     if query in name:
@@ -121,7 +142,7 @@ def _score(query: str, name: str) -> float:
 def _ranked_candidates(query: str, places: list[PlaceRef]) -> list[PlaceRef]:
     """일반 스코어링 폴백 — 점수>0 후보를 점수순(동점이면 짧은 이름·사전순)으로."""
     q = _normalize(query)
-    scored = [(p, _score(q, _normalize(p.name))) for p in places]
+    scored = [(p, _score(q, p.name)) for p in places]
     scored.sort(key=lambda t: (-t[1], len(t[0].name), t[0].name))
     return [p for p, s in scored if s > _SCORE_NONE]
 
@@ -150,5 +171,13 @@ def match_place(query: str, candidates: list[PlaceRef]) -> MatchResult:
         )
         return MatchResult(query=query, candidates=reps[:_MAX_CANDIDATES])
 
-    # 일반 폴백 — 단일특정 없음, 후보만.
-    return MatchResult(query=query, candidates=_ranked_candidates(query, pool)[:_MAX_CANDIDATES])
+    # 일반 폴백 — 수식어가 앞에 붙는 공식 명칭(suffix 매치)이 최상위이고 점수>0 후보가
+    # 전부 한 군집(사실상 같은 곳)이면 단일특정(ADR-015). 그 외엔 후보만 돌려 되묻는다.
+    ranked = _ranked_candidates(query, pool)
+    if (
+        ranked
+        and _score(q, ranked[0].name) >= _SCORE_SUFFIX
+        and len(_cluster(ranked, _CLUSTER_RADIUS_M)) == 1
+    ):
+        return MatchResult(query=query, confident=ranked[0])
+    return MatchResult(query=query, candidates=ranked[:_MAX_CANDIDATES])
