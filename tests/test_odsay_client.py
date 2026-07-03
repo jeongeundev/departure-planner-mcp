@@ -41,6 +41,22 @@ async def test_maps_paths_to_routeinput():
     assert sub.first_station == "신정" and sub.last_station == "신도림"
     # 대중교통 leg(지하철 2개)의 배차간격을 탑승 순서대로, 도보는 제외.
     assert sub.transit_intervals == (10, 5)
+    # 승하차역·노선 요약: 환승 연결(직전 하차=다음 승차)은 승차역 생략해 이어붙임. 도보 제외.
+    assert sub.path_summary == "신정 -[수도권 5호선]- 영등포구청 -[수도권 2호선]- 신도림"
+
+
+async def test_path_summary_labels_bus_join_and_arrow_break():
+    # 지하철 후 도보로 다른 정류장 이동 → ' → 승차역'으로 끊고, 버스 대안 여러 개면 busNo를 ·join.
+    async def handler(_):
+        return httpx.Response(200, json=PATH_FIXTURE)
+
+    routes = await _client(handler).search_routes(126.8556, 37.5246, 126.8912, 37.5088)
+    # path[3]: 5호선(신정→영등포시장) → 도보 → 버스[5714·N51](영등포시장역4번출구→신도림역)
+    assert routes[3].path_summary == (
+        "신정 -[수도권 5호선]- 영등포시장 → 영등포시장역4번출구 -[버스 5714·N51]- 신도림역"
+    )
+    # path[2]: 버스 단일 leg.
+    assert routes[2].path_summary == "목동10단지 -[버스 양천04]- 신도림역"
 
 
 async def test_sends_coords_unswapped_and_apikey():

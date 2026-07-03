@@ -125,7 +125,41 @@ def _to_route(path: dict) -> RouteInput:
         night_only=_is_night_only(subpaths),
         low_frequency=info.get("checkIntervalTimeOverYn") == "Y",
         transit_intervals=_transit_intervals(subpaths),
+        path_summary=_path_summary(subpaths),
     )
+
+
+def _leg_label(sp: dict) -> str:
+    """대중교통 leg 라벨. 지하철=노선명 그대로(lane.name), 버스='버스 {busNo}'(대안 최대 3개 ·join)."""
+    lanes = sp.get("lane") or []
+    if sp.get("trafficType") == 2:  # 버스
+        buses = [str(o.get("busNo", "")).strip() for o in lanes if o.get("busNo")]
+        return "버스 " + "·".join(buses[:3]) if buses else "버스"
+    name = next((o.get("name") for o in lanes if o.get("name")), None)  # 지하철 노선명
+    return name or "지하철"
+
+
+def _path_summary(subpaths: list[dict]) -> str | None:
+    """대중교통 leg(지하철=1·버스=2)를 '승차 -[라벨]- 하차'로 이어붙인 요약. 도보는 제외.
+
+    다음 leg 승차역이 직전 하차역과 같으면 승차역을 생략해 이어붙이고(환승 연결), 다르면
+    ' → 승차역'으로 끊는다(도보 이동 등). 대중교통 leg가 없으면 None.
+    """
+    parts: list[str] = []
+    prev_end: str | None = None
+    for sp in subpaths:
+        if sp.get("trafficType") not in (1, 2):  # 도보(3) 제외
+            continue
+        start, end = sp.get("startName"), sp.get("endName")
+        label = _leg_label(sp)
+        if not parts:
+            parts.append(f"{start} -[{label}]- {end}")
+        elif start == prev_end:
+            parts.append(f" -[{label}]- {end}")
+        else:
+            parts.append(f" → {start} -[{label}]- {end}")
+        prev_end = end
+    return "".join(parts) or None
 
 
 def _transit_intervals(subpaths: list[dict]) -> tuple[int, ...]:
