@@ -23,6 +23,15 @@ KMA_FIXTURE = json.loads(
 )
 KMA_ITEMS = KMA_FIXTURE["response"]["body"]["items"]["item"]
 
+# 특이 날씨(강수 PTY=1) — plan_departure가 날씨를 포함하는 조건(is_notable_weather)을 만족.
+# 21:00(ARRIVE) 슬롯. KMA_ITEMS는 PTY=0·POP30이라 '평범'(생략 대상)과 대비된다.
+NOTABLE_ITEMS = [
+    {"category": "TMP", "fcstDate": "20260629", "fcstTime": "2100", "fcstValue": "26"},
+    {"category": "SKY", "fcstDate": "20260629", "fcstTime": "2100", "fcstValue": "4"},
+    {"category": "PTY", "fcstDate": "20260629", "fcstTime": "2100", "fcstValue": "1"},
+    {"category": "POP", "fcstDate": "20260629", "fcstTime": "2100", "fcstValue": "30"},
+]
+
 SINJEONG = PlaceRef(name="신정역", x=126.8556, y=37.5246)
 SINDORIM = PlaceRef(name="신도림역", x=126.8912, y=37.5088)
 HOME = PlaceRef(name="집", x=126.900, y=37.500)
@@ -33,6 +42,7 @@ GANGNAM = PlaceRef(name="강남역", x=127.028, y=37.498)
 SUBWAY = RouteInput(
     mode="subway", total_time_min=19, walk_min=5, transfer_count=1,
     payment=1550, first_station="신정", last_station="신도림",
+    path_summary="신정 -[수도권 2호선]- 신도림",
 )
 BUS = RouteInput(
     mode="bus", total_time_min=32, walk_min=12, transfer_count=0,
@@ -159,7 +169,7 @@ async def test_plan_recommends_min_time_with_weather():
     svc = _service(
         geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
         router=FakeRouter([SUBWAY, BUS]),
-        weather=FakeWeather(KMA_ITEMS),
+        weather=FakeWeather(NOTABLE_ITEMS),  # 강수 → 특이 날씨라 포함(ADR-016)
     )
     plan = await svc.plan_departure("신정역", "신도림역", ARRIVE)
     assert plan.recommended is not None
@@ -170,7 +180,25 @@ async def test_plan_recommends_min_time_with_weather():
     assert plan.recommended.feasible is True
     assert {a.mode.value for a in plan.alternatives} == {"bus"}
     assert plan.weather is not None and plan.weather.precip_prob == 30
+    assert plan.weather.precip_type == 1
     assert plan.weather_status == WeatherStatus.AVAILABLE
+    # 표현 강화(ADR-016): 큐레이션 라벨·승하차 요약·역산 한 줄이 실린다.
+    assert "fastest" in plan.recommended.labels
+    assert plan.recommended.path_summary == "신정 -[수도권 2호선]- 신도림"
+    assert plan.recommended.timing_summary == "21:00 도착 - 이동 19분 - 여유 5분 = 20:36 출발"
+
+
+async def test_plan_omits_unremarkable_weather():
+    # 조회 성공했지만 평범한 날씨(맑음·저확률·평범 기온)면 생략 → weather None + UNREMARKABLE(ADR-016).
+    svc = _service(
+        geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
+        router=FakeRouter([SUBWAY, BUS]),
+        weather=FakeWeather(KMA_ITEMS),  # 21:00 슬롯: POP30·PTY0·TMP26 → 특이 아님
+    )
+    plan = await svc.plan_departure("신정역", "신도림역", ARRIVE)
+    assert plan.weather is None
+    assert plan.weather_status == WeatherStatus.UNREMARKABLE
+    assert plan.recommended is not None  # 경로는 정상
 
 
 async def test_plan_unresolved_origin():
@@ -260,13 +288,17 @@ async def test_plan_hotpath_retries_weather_once_on_429():
     # 핫패스 날씨가 첫 호출 429(과호출)여도 1회 재시도해 성공하면 weather가 살아 반환된다.
     # 라이브에서 KMA가 연속 호출 시 첫 호출 429를 자주 반환 → 재시도 0이면 즉시 강등됐다.
     # 예산(wait_for)이 실질 상한이라 재시도 1회는 순수 upside(백오프는 테스트에서 0으로 제거).
+    # 200 응답은 특이 날씨(NOTABLE_ITEMS)로 — 평범한 날씨면 notable 필터(ADR-016)에 생략돼
+    # weather=None이 되므로, "재시도로 weather 도달"을 증명하려면 필터를 통과해야 한다.
+    fixture = json.loads(json.dumps(KMA_FIXTURE))  # 깊은 복사(원본 보존)
+    fixture["response"]["body"]["items"]["item"] = NOTABLE_ITEMS
     calls = {"n": 0}
 
     async def handler(_):
         calls["n"] += 1
         if calls["n"] == 1:
             return httpx.Response(429, text="Too Many Requests")
-        return httpx.Response(200, json=KMA_FIXTURE)
+        return httpx.Response(200, json=fixture)
 
     weather = KmaClient(
         "KEY",
@@ -403,6 +435,17 @@ async def test_get_weather_resolved():
     assert res.place is not None and res.weather is not None
     assert res.weather.precip_prob == 30
     assert res.weather_status == WeatherStatus.AVAILABLE
+
+
+async def test_get_weather_keeps_unremarkable():
+    # get_weather는 특이 여부와 무관하게 항상 조회 결과를 그대로 준다(주문 자체 — 필터 금지, ADR-016).
+    svc = _service(
+        geocoder=FakeGeocoder({"신도림역": [SINDORIM]}),
+        weather=FakeWeather(KMA_ITEMS),  # 평범한 날씨(POP30·PTY0)
+    )
+    res = await svc.get_weather("신도림역", ARRIVE)
+    assert res.weather is not None and res.weather.precip_prob == 30
+    assert res.weather_status == WeatherStatus.AVAILABLE  # UNREMARKABLE로 강등 안 함
 
 
 async def test_get_weather_unresolved():

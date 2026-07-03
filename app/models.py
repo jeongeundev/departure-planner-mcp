@@ -73,6 +73,7 @@ class WeatherStatus(str, Enum):
     AVAILABLE = "available"  # 예보 슬롯 있음(weather 값 존재)
     OUT_OF_HORIZON = "out_of_horizon"  # 예보 지평 밖·슬롯 없음(확실히 없음, 날조 금지)
     UNAVAILABLE = "unavailable"  # 일시 조회 실패(timeout·API 오류·예산 초과 — 재시도 가능)
+    UNREMARKABLE = "unremarkable"  # 조회 성공했으나 특이사항 없어 생략(ADR-016, plan_departure 한정)
 
 
 class WeatherInfo(BaseModel):
@@ -110,6 +111,9 @@ class RouteOption(BaseModel):
     payment: int | None = None
     first_station: str | None = None
     last_station: str | None = None
+    path_summary: str | None = None  # 승하차역·노선 요약 "신정 -[수도권 2호선]- 신도림"(ADR-016)
+    labels: list[str] = Field(default_factory=list)  # 큐레이션 라벨 fastest/fewest_transfers/least_walking
+    timing_summary: str | None = None  # 역산 한 줄 "21:00 도착 - 이동 19분 - 여유 5분 = 20:36 출발"
     feasible: bool = True
     note: str | None = None  # 심야·저빈도 경고 등
 

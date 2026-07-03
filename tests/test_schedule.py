@@ -14,6 +14,7 @@ from app.engine.schedule import (
     rank_routes,
     recommend,
     reverse_departure,
+    timing_summary,
 )
 
 SUBWAY = RouteInput(mode="subway", total_time_min=18, walk_min=9, transfer_count=0)
@@ -66,15 +67,71 @@ def test_rank_routes_applies_interval_headway():
 # --- curate_routes ---
 def test_curate_drops_night_only_for_daytime():
     out = curate_routes(datetime(2026, 6, 29, 14, 0), [SUBWAY, MIXED, BUS, NIGHT])
-    assert NIGHT not in out
+    assert NIGHT not in [r for r, _ in out]
 
 
 def test_curate_keeps_night_only_for_night_arrival():
     out = curate_routes(datetime(2026, 6, 29, 1, 0), [NIGHT])
-    assert NIGHT in out
+    assert NIGHT in [r for r, _ in out]
 
 
 def test_curate_picks_distinct_min_time_and_min_walk():
     out = curate_routes(datetime(2026, 6, 29, 14, 0), [SUBWAY, MIXED, BUS])
-    assert SUBWAY in out and MIXED in out  # 최소시간=subway, 최소도보=mixed
-    assert len(out) == len(set(out))  # 중복 없음
+    routes = [r for r, _ in out]
+    assert SUBWAY in routes and MIXED in routes  # 최소시간=subway, 최소도보=mixed
+    assert len(routes) == len(set(routes))  # 중복 없음
+
+
+def test_curate_labels_each_representative():
+    # 대표별 카테고리 라벨: subway=최소시간, mixed=최소도보, bus/subway 환승 경쟁.
+    out = curate_routes(datetime(2026, 6, 29, 14, 0), [SUBWAY, MIXED, BUS])
+    labels = {r: set(ls) for r, ls in out}
+    assert "fastest" in labels[SUBWAY]  # 18분 최소시간
+    assert "least_walking" in labels[MIXED]  # walk 6 최소도보
+
+
+def test_curate_route_can_carry_multiple_labels():
+    # 한 경로가 최소시간·최소환승·최소도보를 모두 겸하면 라벨 3개, 그 경로는 한 번만 실림.
+    solo = RouteInput(mode="subway", total_time_min=15, walk_min=3, transfer_count=0)
+    out = curate_routes(datetime(2026, 6, 29, 14, 0), [solo])
+    assert len(out) == 1
+    route, labels = out[0]
+    assert route is solo
+    assert set(labels) == {"fastest", "fewest_transfers", "least_walking"}
+
+
+# --- timing_summary ---
+def test_timing_summary_base_only_omits_parens():
+    s = timing_summary(
+        datetime(2026, 6, 29, 21, 0), datetime(2026, 6, 29, 20, 36), 19, 5, {"base": 5}
+    )
+    assert s == "21:00 도착 - 이동 19분 - 여유 5분 = 20:36 출발"
+
+
+def test_timing_summary_breaks_down_headway():
+    s = timing_summary(
+        datetime(2026, 6, 29, 21, 0),
+        datetime(2026, 6, 29, 20, 21),
+        19,
+        20,
+        {"base": 5, "headway": 15},
+    )
+    assert s == "21:00 도착 - 이동 19분 - 여유 20분(기본 5 + 배차 대기 15) = 20:21 출발"
+
+
+def test_timing_summary_transfer_breakdown_label():
+    s = timing_summary(
+        datetime(2026, 6, 29, 21, 0),
+        datetime(2026, 6, 29, 20, 24),
+        28,
+        8,
+        {"base": 5, "transfer": 3},
+    )
+    assert s == "21:00 도착 - 이동 28분 - 여유 8분(기본 5 + 환승 3) = 20:24 출발"
+
+
+def test_timing_summary_prefixes_prev_day_on_midnight_cross():
+    s = timing_summary(
+        datetime(2026, 6, 30, 0, 10), datetime(2026, 6, 29, 23, 40), 20, 10, {"base": 10}
+    )
+    assert s == "00:10 도착 - 이동 20분 - 여유 10분 = 전날 23:40 출발"

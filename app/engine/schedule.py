@@ -28,6 +28,9 @@ class RouteInput:
     night_only: bool = False  # 심야 전용 노선 의존(번호 N·lane.type)
     low_frequency: bool = False  # 저빈도(checkIntervalTimeOverYn)
     transit_intervals: tuple[int, ...] = ()  # 탑승 순서 배차간격(분), 배차대기 버퍼용
+    # 승하차역·노선 요약(ADR-016). frozen 동등성에 참여 — 집계값만 같고 실제 경로가 다른
+    # 후보의 과잉 dedup을 해소하려는 의도된 개선(curate_routes dedup).
+    path_summary: str | None = None
 
 
 @dataclass(frozen=True)
@@ -48,18 +51,31 @@ def _is_daytime(dt: datetime) -> bool:
     return 6 <= dt.hour < 23
 
 
-def curate_routes(arrive_by: datetime, routes: list[RouteInput]) -> list[RouteInput]:
-    """시간대 불일치(심야) 제거 후 최소시간·최소환승·최소도보 대표를 추린다."""
+def curate_routes(
+    arrive_by: datetime, routes: list[RouteInput]
+) -> list[tuple[RouteInput, list[str]]]:
+    """시간대 불일치(심야) 제거 후 최소시간·최소환승·최소도보 대표를 (경로, 라벨)로 추린다.
+
+    라벨은 fastest/fewest_transfers/least_walking. 한 경로가 여러 카테고리 대표를 겸하면
+    라벨이 복수로 붙고, 그 경로는 한 번만 실린다(dedup 유지, ADR-016).
+    """
     pool = [r for r in routes if not (r.night_only and _is_daytime(arrive_by))]
     if not pool:
         return []
     best_time = min(pool, key=lambda r: (r.total_time_min, r.transfer_count))
     best_transfer = min(pool, key=lambda r: (r.transfer_count, r.total_time_min))
     best_walk = min(pool, key=lambda r: (r.walk_min, r.total_time_min))
-    out: list[RouteInput] = []
-    for r in (best_time, best_transfer, best_walk):
-        if r not in out:
-            out.append(r)
+    out: list[tuple[RouteInput, list[str]]] = []
+    for r, label in (
+        (best_time, "fastest"),
+        (best_transfer, "fewest_transfers"),
+        (best_walk, "least_walking"),
+    ):
+        existing = next((pair for pair in out if pair[0] == r), None)
+        if existing is not None:
+            existing[1].append(label)
+        else:
+            out.append((r, [label]))
     return out
 
 
@@ -86,3 +102,32 @@ def recommend(ranked: list[RankedRoute]) -> RankedRoute | None:
     if not feasible:
         return None
     return max(feasible, key=lambda r: (r.departure, -r.route.transfer_count))
+
+
+# 버퍼 breakdown 키 → 한글 표시(timing_summary 분해용). buffer.py의 base/headway/transfer와 대응.
+_BUFFER_LABELS = {"base": "기본", "headway": "배차 대기", "transfer": "환승"}
+
+
+def timing_summary(
+    arrive_by: datetime,
+    departure: datetime,
+    total_time_min: int,
+    buffer_min: int,
+    buffer_breakdown: dict[str, int],
+) -> str:
+    """도착 역산을 한 줄로: 도착 − 이동 − 여유 = 출발(ADR-016).
+
+    여유는 breakdown으로 분해(기본 단독이면 괄호 생략). 출발 날짜가 도착과 다르면(자정 넘김)
+    출발시각 앞에 '전날'을 붙인다. 값은 호출부의 기존 필드와 동일 — 여기서 재계산하지 않는다.
+    """
+    parts = [
+        f"{_BUFFER_LABELS[k]} {v}" for k, v in buffer_breakdown.items() if k in _BUFFER_LABELS
+    ]
+    detail = f"({' + '.join(parts)})" if len(parts) > 1 else ""
+    dep = departure.strftime("%H:%M")
+    if departure.date() != arrive_by.date():
+        dep = f"전날 {dep}"
+    return (
+        f"{arrive_by.strftime('%H:%M')} 도착 - 이동 {total_time_min}분 "
+        f"- 여유 {buffer_min}분{detail} = {dep} 출발"
+    )

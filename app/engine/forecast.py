@@ -16,6 +16,11 @@ from datetime import datetime, timedelta
 BASE_TIMES = (2, 5, 8, 11, 14, 17, 20, 23)  # 발표 정시(시)
 AVAIL_DELAY_MIN = 45  # 발표 후 제공까지 지연(분)
 
+# 안내 가치가 있는 '특이' 날씨 임계값(ADR-016). 이 미만이면 plan_departure는 날씨를 생략한다.
+NOTABLE_PRECIP_PROB = 60  # 강수확률 % 이상이면 안내
+NOTABLE_TEMP_HIGH = 33  # 폭염 기준 °C 이상
+NOTABLE_TEMP_LOW = -12  # 한파 기준 °C 이하
+
 
 @dataclass(frozen=True)
 class Forecast:
@@ -64,3 +69,18 @@ def pick_forecast(items: list[dict], target_dt: datetime) -> Forecast | None:
         sky=_num("SKY", int),
         temp=_num("TMP", float),
     )
+
+
+def is_notable_weather(fc: Forecast) -> bool:
+    """안내할 가치가 있는 특이 날씨인지 — 강수(PTY 1~4)·고확률 강수·폭염·한파(ADR-016).
+
+    plan_departure는 날씨를 '가산 아닌 안내'로만 붙이므로(ADR-007), 맑고 평범한 날은
+    응답을 어지럽히지 않게 생략한다. get_weather(날씨가 주문 자체)에는 적용하지 않는다.
+    """
+    if fc.precip_type not in (None, 0):  # PTY 0=없음 → 1~4는 비/눈/소나기
+        return True
+    if fc.precip_prob is not None and fc.precip_prob >= NOTABLE_PRECIP_PROB:
+        return True
+    if fc.temp is not None and (fc.temp >= NOTABLE_TEMP_HIGH or fc.temp <= NOTABLE_TEMP_LOW):
+        return True
+    return False
