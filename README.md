@@ -57,7 +57,7 @@ docs/          PRD·ARCHITECTURE·ADR·PROGRESS·LEARNING
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 
-pytest                 # 테스트 (현재 100 tests green, 커버리지 ~98%)
+pytest                 # 테스트 (현재 135 tests green, 커버리지 ~98%)
 pytest --cov=app       # 커버리지
 ruff check .           # 린트
 

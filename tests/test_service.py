@@ -162,9 +162,9 @@ async def test_plan_recommends_min_time_with_weather():
     plan = await svc.plan_departure("신정역", "신도림역", ARRIVE)
     assert plan.recommended is not None
     assert plan.recommended.mode.value == "subway"  # 최소시간(19분) = 가장 늦게 출발
-    # 역산: 21:00 - 19분 - 버퍼(base5+환승3=8) = 20:33
-    assert plan.recommended.recommended_departure == datetime(2026, 6, 29, 20, 33)
-    assert plan.recommended.buffer_min == 8
+    # 역산: 21:00 - 19분 - 버퍼(배차간격 미상이라 base 5만) = 20:36
+    assert plan.recommended.recommended_departure == datetime(2026, 6, 29, 20, 36)
+    assert plan.recommended.buffer_min == 5
     assert plan.recommended.feasible is True
     assert {a.mode.value for a in plan.alternatives} == {"bus"}
     assert plan.weather is not None and plan.weather.precip_prob == 30
@@ -238,7 +238,7 @@ async def test_plan_weather_budget_exceeded_degrades_but_route_survives():
     assert plan.weather is None
     assert plan.weather_status == WeatherStatus.UNAVAILABLE  # 예산 초과도 일시 실패
     assert plan.recommended is not None
-    assert plan.recommended.recommended_departure == datetime(2026, 6, 29, 20, 33)
+    assert plan.recommended.recommended_departure == datetime(2026, 6, 29, 20, 36)
     assert plan.disclaimer
 
 
@@ -305,6 +305,38 @@ async def test_plan_route_note_for_night_and_lowfreq():
     assert "심야" in plan.recommended.note and "배차" in plan.recommended.note
 
 
+async def test_plan_surfaces_interval_headway():
+    # 첫차 배차 15분 → 버퍼에 배차대기(headway) 반영 + note에 배차 안내.
+    lowfreq = RouteInput(
+        mode="subway", total_time_min=19, walk_min=5, transfer_count=0,
+        first_station="A", last_station="B", transit_intervals=(15,),
+    )
+    svc = _service(
+        geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
+        router=FakeRouter([lowfreq]),
+    )
+    plan = await svc.plan_departure("신정역", "신도림역", ARRIVE)
+    rec = plan.recommended
+    assert rec is not None
+    assert rec.buffer_breakdown.get("headway") == 15
+    assert rec.buffer_min == 5 + 15
+    assert "배차" in (rec.note or "")
+
+
+async def test_plan_warns_when_interval_over_cap():
+    # 배차가 leg 상한(15분)을 넘으면 시간표 확인 권장 경고.
+    rare = RouteInput(
+        mode="bus", total_time_min=25, walk_min=6, transfer_count=0,
+        first_station="A", last_station="B", transit_intervals=(30,),
+    )
+    svc = _service(
+        geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
+        router=FakeRouter([rare]),
+    )
+    plan = await svc.plan_departure("신정역", "신도림역", ARRIVE)
+    assert "시간표" in (plan.recommended.note or "")
+
+
 async def test_plan_router_error_propagates():
     # 경로는 핵심 — ODsay 오류는 날씨와 독립적으로 전파(삼키지 않음).
     class BoomRouter:
@@ -326,8 +358,8 @@ async def test_plan_buffer_override():
         router=FakeRouter([SUBWAY]),
     )
     plan = await svc.plan_departure("신정역", "신도림역", ARRIVE, buffer_minutes=15)
-    # base 15 + 환승 3 = 18
-    assert plan.recommended.buffer_min == 18
+    # buffer_minutes는 base를 덮어씀. 배차간격 미상이라 base 15만.
+    assert plan.recommended.buffer_min == 15
     assert plan.recommended.buffer_breakdown["base"] == 15
 
 

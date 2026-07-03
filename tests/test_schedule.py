@@ -52,6 +52,17 @@ def test_recommend_none_when_all_past():
     assert recommend(rank_routes(now, arrive, [SUBWAY, BUS])) is None
 
 
+def test_rank_routes_applies_interval_headway():
+    # RouteInput의 배차간격이 버퍼(배차대기)로 반영된다(첫차 15분 배차 → base+15).
+    now = datetime(2026, 6, 29, 13, 0)
+    arrive = datetime(2026, 6, 29, 14, 0)
+    low = RouteInput(
+        mode="subway", total_time_min=18, walk_min=9, transfer_count=0, transit_intervals=(15,)
+    )
+    ranked = rank_routes(now, arrive, [low])[0]
+    assert ranked.buffer_min == 5 + 15
+
+
 # --- curate_routes ---
 def test_curate_drops_night_only_for_daytime():
     out = curate_routes(datetime(2026, 6, 29, 14, 0), [SUBWAY, MIXED, BUS, NIGHT])

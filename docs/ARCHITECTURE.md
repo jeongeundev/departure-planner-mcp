@@ -2,7 +2,7 @@
 
 ## 구조 (4계층, 약손 미러링)
 ```
-server.py (FastMCP 글루)        도구 3개 등록·annotations·transport 분기
+server.py (FastMCP 글루)        도구 5개 등록·annotations·transport 분기
   └─ service.py (TripService)   오케스트레이션: 지오코딩→경로→날씨→역산 (FastMCP 무의존)
        ├─ services/*_client.py  외부 API 격리 (httpx, 재시도, 매핑)
        ├─ matching.py           장소명 단일특정 (순수)
@@ -39,7 +39,7 @@ server.py (FastMCP 글루)        도구 3개 등록·annotations·transport 분
 ## 역산 알고리즘 (engine, 순수)
 - **geo.py** `dfs_xy_conv(lat, lon) -> (nx, ny)`: KMA LCC DFS. 상수 `Re=6371.00877, grid=5.0, slat1=30.0, slat2=60.0, olon=126.0, olat=38.0, xo=43, yo=136`. 검증: 서울시청(37.5665,126.9780)→(60,127).
 - **forecast.py** `base_date_time(now)`: 발표 슬롯 중 제공되는 가장 최근(발표 ~45분 지연 고려, 자정 경계). `pick_forecast(items, target_dt)`: target의 fcstDate/fcstTime에서 POP/PTY/SKY/TMP 추출, 없으면 None.
-- **buffer.py** `compute_buffer(transfer_count, policy)`: `base(배차 miss 리스크 + 발권·승강장 등 현실 오차, ~5분) + transfer_surcharge(환승당 소폭)`. **도보·날씨는 버퍼에 안 넣는다** — 도보는 ODsay totalTime에 이미 포함, 날씨는 안내만(ADR-007). 모든 버퍼 분(分)은 설명 가능해야 함.
+- **buffer.py** `compute_buffer(transfer_count, policy, *, transit_intervals?)`: `base(발권·승강장 등 현실오차, ~5분) + 배차대기(headway)` — 배차간격(ODsay `intervalTime`) 주면 **첫 승차=배차 전체·환승=절반·임계값10 미만 0·leg당 상한15**, 없으면 `base+환승가산` 폴백(ADR-014). odsay_client가 subPath `intervalTime`을 탑승 순서 `RouteInput.transit_intervals`로 파싱. **도보·날씨는 버퍼에 안 넣는다** — 도보는 ODsay totalTime에 이미 포함, 날씨는 안내만(ADR-007). 모든 버퍼 분(分)은 설명 가능해야 함.
 - **schedule.py**:
   - `reverse_departure(arrive_by, total_time_min, buffer_total) = arrive_by − total_time_min − buffer_total`
   - `curate_routes(arrive_by, routes)`: ODsay 다중 후보를 **최소시간·최소환승·최소도보** 대표로 추리고(dedupe), `arrive_by` 시간대와 안 맞는 심야/저빈도 노선은 제거·플래그, 각 후보에 mode 라벨(ADR-008).
