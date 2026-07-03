@@ -39,6 +39,8 @@ async def test_maps_paths_to_routeinput():
     assert sub.walk_min == 5
     assert sub.payment == 1550
     assert sub.first_station == "신정" and sub.last_station == "신도림"
+    # 대중교통 leg(지하철 2개)의 배차간격을 탑승 순서대로, 도보는 제외.
+    assert sub.transit_intervals == (10, 5)
 
 
 async def test_sends_coords_unswapped_and_apikey():

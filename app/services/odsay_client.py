@@ -124,6 +124,20 @@ def _to_route(path: dict) -> RouteInput:
         last_station=info.get("lastEndStation"),
         night_only=_is_night_only(subpaths),
         low_frequency=info.get("checkIntervalTimeOverYn") == "Y",
+        transit_intervals=_transit_intervals(subpaths),
+    )
+
+
+def _transit_intervals(subpaths: list[dict]) -> tuple[int, ...]:
+    """대중교통 leg(지하철=1·버스=2)의 배차간격(분)을 탑승 순서대로. 도보(3)는 제외.
+
+    ODsay intervalTime은 subPath 레벨 필드(lane 레벨은 항상 None). 없으면 0(미상)으로
+    두면 배차대기 계산에서 0으로 취급된다(engine.buffer._headway_wait).
+    """
+    return tuple(
+        int(sp.get("intervalTime") or 0)
+        for sp in subpaths
+        if sp.get("trafficType") in (1, 2)
     )
 
 

@@ -436,7 +436,9 @@ class TripService:
 def _to_option(ranked: RankedRoute, policy: BufferPolicy | None) -> RouteOption:
     """RankedRoute → RouteOption. buffer breakdown은 동일 정책으로 재산출(설명 가능)."""
     route = ranked.route
-    breakdown = compute_buffer(route.transfer_count, policy).breakdown
+    breakdown = compute_buffer(
+        route.transfer_count, policy, transit_intervals=route.transit_intervals
+    ).breakdown
     # 단일 약속이라 실현불가 사유는 '출발이 과거'뿐 → 과거 note(itinerary와 일관). 추천 출발이
     # 심야면 시간표 미반영이라 막차 경고(ADR-008 심야 후처리를 시각 기준으로 보강, 발견 5).
     return RouteOption(
@@ -452,7 +454,10 @@ def _to_option(ranked: RankedRoute, policy: BufferPolicy | None) -> RouteOption:
         last_station=route.last_station,
         feasible=ranked.feasible,
         note=_route_note(
-            route, past=not ranked.feasible, night_departure=_is_night_time(ranked.departure)
+            route,
+            past=not ranked.feasible,
+            night_departure=_is_night_time(ranked.departure),
+            include_headway=True,  # 배차대기 버퍼를 적용한 경로라 배차 안내도 함께
         ),
     )
 
@@ -491,9 +496,17 @@ def _is_night_time(dt: datetime) -> bool:
 
 
 def _route_note(
-    route: RouteInput, *, past: bool = False, night_departure: bool = False
+    route: RouteInput,
+    *,
+    past: bool = False,
+    night_departure: bool = False,
+    include_headway: bool = False,
 ) -> str | None:
-    """경로 경고 문구(ADR-008). 과거 출발·심야·심야전용노선·저빈도. 없으면 None."""
+    """경로 경고 문구(ADR-008). 과거 출발·심야·심야전용노선·저빈도. 없으면 None.
+
+    include_headway는 배차대기 버퍼를 적용한 경로(plan_departure)에서만 배차 안내를 켠다 —
+    버퍼에 안 넣은 도구(itinerary)에서 배차만 경고하면 '위험은 알리되 여유는 안 준' 불일치.
+    """
     notes = []
     if past:
         notes.append(PAST_DEPARTURE_NOTE)
@@ -501,9 +514,24 @@ def _route_note(
         notes.append("심야 시간대 출발 — 지하철·버스 막차가 끊겼을 수 있어요(운행 여부 확인 필요)")
     if route.night_only:
         notes.append("심야 전용 노선 포함 — 운행 시간 확인 필요")
-    if route.low_frequency:
+    headway = _headway_note(route) if include_headway else None
+    if headway:
+        notes.append(headway)
+    elif route.low_frequency:  # 배차간격 미상(또는 안내 미포함)일 때 ODsay 저빈도 플래그로 백업
         notes.append("배차 간격이 길 수 있어 여유 권장")
     return " / ".join(notes) or None
+
+
+def _headway_note(route: RouteInput, policy: BufferPolicy | None = None) -> str | None:
+    """배차간격 안내(배차대기 버퍼의 근거). 상한 초과는 시간표 확인 권장, 임계값 이상은 안내."""
+    policy = policy or BufferPolicy()
+    intervals = route.transit_intervals
+    longest = max(intervals) if intervals else 0
+    if longest > policy.headway_cap_min:
+        return f"일부 구간 배차가 길어요(최대 {longest}분) — 시간표 확인 권장"
+    if longest >= policy.headway_threshold_min:
+        return f"배차 약 {longest}분 — 놓치면 그만큼 기다릴 수 있어요"
+    return None
 
 
 def _to_weather_info(fc: Forecast) -> WeatherInfo:

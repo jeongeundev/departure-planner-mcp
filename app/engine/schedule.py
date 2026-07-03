@@ -27,6 +27,7 @@ class RouteInput:
     last_station: str | None = None
     night_only: bool = False  # 심야 전용 노선 의존(번호 N·lane.type)
     low_frequency: bool = False  # 저빈도(checkIntervalTimeOverYn)
+    transit_intervals: tuple[int, ...] = ()  # 탑승 순서 배차간격(분), 배차대기 버퍼용
 
 
 @dataclass(frozen=True)
@@ -71,7 +72,7 @@ def rank_routes(
     """후보별 버퍼·추천출발·실현가능성(출발>=now) 계산."""
     ranked = []
     for r in routes:
-        buf = compute_buffer(r.transfer_count, policy)
+        buf = compute_buffer(r.transfer_count, policy, transit_intervals=r.transit_intervals)
         dep = reverse_departure(arrive_by, r.total_time_min, buf.total_min)
         ranked.append(
             RankedRoute(route=r, buffer_min=buf.total_min, departure=dep, feasible=dep >= now)
