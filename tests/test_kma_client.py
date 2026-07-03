@@ -120,3 +120,6 @@ async def test_sends_servicekey_and_grid():
     assert seen["params"]["serviceKey"] == "KEY"
     assert seen["params"]["nx"] == "60" and seen["params"]["ny"] == "127"
     assert seen["params"]["base_time"] == "2000"
+    # 예보 지평 전체(~+72h)를 받으려면 넉넉한 numOfRows가 필요 — 낮으면 첫 ~24h만 받아
+    # 그 밖 시각이 슬롯 부재로 out_of_horizon 오판된다(라이브 발견: 내일 14시 확인 불가).
+    assert seen["params"]["numOfRows"] == "1000"

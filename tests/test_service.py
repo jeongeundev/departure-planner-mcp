@@ -9,17 +9,19 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
 import pytest
 
 from app.engine.schedule import RouteInput
 from app.models import PlaceRef, ScheduleEvent, WeatherStatus
 from app.service import TripService
-from app.services.kma_client import KmaApiError
+from app.services.kma_client import KmaApiError, KmaClient
 from app.services.odsay_client import OdsayApiError
 
-KMA_ITEMS = json.loads(
+KMA_FIXTURE = json.loads(
     (Path(__file__).parent / "fixtures" / "kma_vilage_fcst.json").read_text(encoding="utf-8")
-)["response"]["body"]["items"]["item"]
+)
+KMA_ITEMS = KMA_FIXTURE["response"]["body"]["items"]["item"]
 
 # 특이 날씨(강수 PTY=1) — plan_departure가 날씨를 포함하는 조건(is_notable_weather)을 만족.
 # 21:00(ARRIVE) 슬롯. KMA_ITEMS는 PTY=0·POP30이라 '평범'(생략 대상)과 대비된다.
@@ -280,6 +282,38 @@ async def test_plan_weather_unexpected_exception_does_not_sweep_route():
     plan = await svc.plan_departure("신정역", "신도림역", ARRIVE)
     assert plan.weather is None and plan.recommended is not None
     assert plan.weather_status == WeatherStatus.UNAVAILABLE
+
+
+async def test_plan_hotpath_retries_weather_once_on_429():
+    # 핫패스 날씨가 첫 호출 429(과호출)여도 1회 재시도해 성공하면 weather가 살아 반환된다.
+    # 라이브에서 KMA가 연속 호출 시 첫 호출 429를 자주 반환 → 재시도 0이면 즉시 강등됐다.
+    # 예산(wait_for)이 실질 상한이라 재시도 1회는 순수 upside(백오프는 테스트에서 0으로 제거).
+    # 200 응답은 특이 날씨(NOTABLE_ITEMS)로 — 평범한 날씨면 notable 필터(ADR-016)에 생략돼
+    # weather=None이 되므로, "재시도로 weather 도달"을 증명하려면 필터를 통과해야 한다.
+    fixture = json.loads(json.dumps(KMA_FIXTURE))  # 깊은 복사(원본 보존)
+    fixture["response"]["body"]["items"]["item"] = NOTABLE_ITEMS
+    calls = {"n": 0}
+
+    async def handler(_):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(429, text="Too Many Requests")
+        return httpx.Response(200, json=fixture)
+
+    weather = KmaClient(
+        "KEY",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        retry_backoff=0,  # 실제 sleep 제거(test_kma_client 패턴)
+    )
+    svc = _service(
+        geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
+        router=FakeRouter([SUBWAY]),
+        weather=weather,
+    )
+    plan = await svc.plan_departure("신정역", "신도림역", ARRIVE)
+    assert calls["n"] == 2  # 429 후 1회 재시도해 성공
+    assert plan.weather is not None and plan.weather.precip_prob == 30
+    assert plan.weather_status == WeatherStatus.AVAILABLE
 
 
 async def test_plan_weather_out_of_horizon_status():
