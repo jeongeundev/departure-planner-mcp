@@ -11,6 +11,9 @@ phases/**/step*-output.json
 # secrets — 실제 API 키. 절대 커밋 금지(.env.example 만 커밋).
 .env
 
+# 로컬 개발용 MCP 클라이언트 연결(배포 endpoint). 개인 설정이라 커밋 안 함.
+.mcp.json
+
 # python
 .venv/
 __pycache__/

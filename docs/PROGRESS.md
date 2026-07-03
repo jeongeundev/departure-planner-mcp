@@ -3,6 +3,7 @@
 > **새 세션은 이 파일부터 읽으세요.** 현재 상태·다음 작업이 여기 있습니다.
 > 설계 근거는 `docs/PRD.md`(제품) · `docs/ARCHITECTURE.md`(구조·확정 API/필드) · `docs/ADR.md`(결정).
 > 프로젝트 지침은 루트 `CLAUDE.md`.
+> **기능 업그레이드 후보(경쟁 공백 리서치, 2026-07-02)는 `docs/RESEARCH-features.md`** — 실시간 도착·지연 인지(TAGO/TOPIS)·막차 시간표·중간지점 추천·다목적지 최적화 등, 무상태 제약 내 우선순위 + 마감 관점 실행 노트.
 
 ## 한 줄 요약
 **도착 시각을 기준으로 언제 출발해야 하는지** 자연어 한 문장으로 알려주는 **무상태 MCP 서버**(Python/FastMCP). 카카오 PlayMCP 등록 목표.
@@ -24,7 +25,7 @@
 **A. 엔진 (순수 로직, 키 불필요) ← 여기부터 시작**
 - [x] `engine/geo.py` — 위경도→격자(nx,ny) LCC DFS 변환. ✅ 4 tests green (서울 60,127 / 부산 98,76 / 제주 53,38 KMA 대조 일치).
 - [x] `engine/forecast.py` — base_time 선택·예보 슬롯 추출(POP/PTY/SKY/TMP, 없으면 None). ✅ 8 tests green (발표 지연·자정 경계·정시 내림·슬롯 부재).
-- [x] `engine/buffer.py` — `compute_buffer(transfer_count)` = base(배차miss+현실오차) + 환승가산, 도보·날씨 제외(ADR-007). ✅ 6 tests green (breakdown 합산·음수 clamp·정책 주입).
+- [x] `engine/buffer.py` — `compute_buffer(transfer_count, *, transit_intervals?)`: 배차간격 주면 base(발권·승강장)+배차대기(headway), 없으면 base+환승가산 폴백. 도보·날씨 제외(ADR-007). ✅ 15 tests green (배차대기 첫차/환승/임계값/상한 + 폴백·음수·정책).
 - [x] `engine/schedule.py` — `reverse_departure`·`curate_routes`(최소시간/환승/도보 + 심야 후처리, ADR-008)·`rank_routes`·`recommend`. ✅ 8 tests green (자정 경계·과거출발 flag·최늦추천·무경로·심야 제거).
 
 **B. 데이터 클라이언트 (httpx.MockTransport + 실응답 픽스처)**
@@ -52,13 +53,28 @@
   - (폴백) Docker 빌드가 막히면 **KC에 Git 소스 직접 등록**으로 Endpoint 발급 가능.
 - [x] **Claude Code 연결 라이브 테스트 → 발견 10건 → 발견 1~8 수정 (2026-07-02, `docs/DEVLOG.md`)** — 도구 5종 실호출로 오류 케이스 점검. **발견 1**(날씨 실패/지평밖 사유 구분 `weather_status` + 예산 튜닝, ADR-013)·**2**(카카오 주소 검색 폴백)·**3**(되묻기 후보 5개 제한)·**4**(과거 출발 note)·**5**(심야 막차 경고)·**6**(빈 query·duration≤0 검증)·**8**(ODsay 동시성 세마포어) 수정·머지·실서버 재검증 완료(PR #3·#4·#5). **발견 9**(영문 장소명)·**10**(동일 출발=도착 안내)은 낮음, 기록만.
   - ⚠️ **배포 함정(해결)**: 재빌드 이미지가 카카오 401 — `source .env`가 ODSAY 키 `/`로 깨져 `KAKAO_REST_KEY`가 빈 값으로 구워짐. **shlex 안전 추출** 재빌드로 해결(DEPLOY.md 1단계·Dockerfile 주석 정정). `:latest`는 KC가 캐시할 수 있어 재배포 시 **digest 지정** 권장.
-  - ⏳ **미완**: 발견 8(세마포어)은 main 머지됐으나 **KC 재배포 전** — 반영하려면 재빌드·재배포 필요(스키마 불변 → PlayMCP 재등록은 불필요).
+  - ⏳ **미완(2026-07-03 라이브 확인)**: KC 배포본은 여전히 **옛 버퍼(base+per_transfer)** — 라이브 `plan_departure`(신정→신도림) buffer_breakdown `{base:5, transfer:0}`/`{base:5, transfer:3}`로 확인, 엔드포인트 정상 실행. **미배포 항목 = 발견 8(세마포어) · find-slot 빈틈(PR #8) · B2 배차대기.** 셋 다 **스키마 불변**이라 **한 번의 재빌드·재배포로 반영**(PlayMCP 재등록 불필요). ⚠️ B2는 아직 커밋 전(작업트리).
 - [ ] PlayMCP 콘솔 "새 MCP 서버 등록" → Endpoint URL 입력 → **"정보 불러오기" 성공** 확인.
 - [ ] **"임시 등록"** (⚠️ 이 단계에서 "등록 및 심사요청" 누르지 말 것) → "도구함에 추가".
 - [ ] **PlayMCP AI 채팅으로 충분히 테스트** → 통과 후에만 **"심사 요청"**(통상 1~2일·최대 7일, 반려 1회 여유).
 - [ ] 승인 후 공개 상태 **"전체 공개"로 전환**(기본 "나에게만 공개"면 접수 제외) → 상세페이지 URL 복사 → 공모전 비즈폼 접수(최대 2서버·제출 1회).
 
+### 데모 프롬프트 5종 (고정 — PlayMCP AI 채팅 테스트 & 제출 데모)
+> 자연어로 입력(호스트 LLM이 구조화 인자 추출 = 핵심 설계). 프롬프트 → 기대 도구 → 통과 기준.
+1. **단일 출발 역산** → `plan_departure`: "내일 오후 2시 신도림역에 도착하려면 신정역에서 몇 시에 나가야 해?" → 추천 출발시각 + 경로 대안(최소시간/환승/도보) + 배차 안내 + 디스클레이머.
+2. **하루 일정 리뷰** → `review_schedule`: "내일 일정 정리해줘 — 오전 10시 신림역 약속, 오후 1시 강남역 미팅, 오후 5시 판교역." → 구간 이동 끼운 타임라인 + 구간별 추천 출발시각.
+3. **빈 시간 찾기** → `find_available_slot`: "내일 오전 10시 신림역, 오후 5시 판교역 일정 사이에 홍대에서 90분짜리 약속 잡을 빈 시간 있어?" → 약속 가능 창(start~end).
+4. **모호한 장소 되묻기** → `search_place`: "시청역이 어디야?" → 단일특정 안 되고 후보 여러 개(전국 시청역) 되물음(ADR-009).
+5. **날씨 단독 조회** → `get_weather`: "오늘 저녁 7시 강남역 날씨 어때?" → 단기예보 슬롯(강수확률·기온), 지평 밖이면 확인 불가(날조 금지).
+
 ## 다음 작업 (즉시)
+**✅ B2 배차대기 버퍼(경쟁 리서치 "실시간 인지"의 무상태 실현) — 135 tests green, ruff clean.**
+- ODsay `intervalTime`(subPath 레벨, 버스·지하철 다 있음 — 실측 확인)을 파싱해 버퍼를 **배차간격 인지**로. 첫 승차=배차 전체(놓치면 통째 대기)·환승 연결=절반, 임계값 10분 미만은 base 흡수, leg당 상한 15분(초과는 note "시간표 확인 권장"). `note`+`buffer_breakdown["headway"]`로만 노출 → **출력 스키마 불변**(PlayMCP 재등록 리스크 없음).
+- **이중계산 버그 수정**: 기존 `per_transfer(환승×3)`는 환승 도보(이미 totalTime 포함)를 중복 계상 → 제거하고 배차대기로 대체. base는 "배차miss"를 빼고 발권·승강장·현실오차만.
+- **스코프**: `plan_departure`만. `itinerary`(review_schedule/find_slot)는 LegInput/GapInput에 배차 데이터가 없어 기존 환승 폴백 유지(배차 안내도 그 도구엔 미노출 — 도구별 일관성). 지하철 확정 시간표(B3 `subwayPathSchedule`)는 심사 후.
+- **다음**: 스키마 불변이라 발견 8(세마포어)과 함께 **KC 재배포만** 하면 반영(재등록 불필요) → 아래 PlayMCP 등록 단계로. 근거 `docs/RESEARCH-features.md`·설계 grilling.
+
+---
 **✅ v1.1 일정 매니저(branch `feat/schedule-manager`) — 100 tests green, 커버리지 98%, ruff clean.**
 - 정체성 전환: "언제 출발" → **일정 위 시간 최적화**(AI 일정 매니저). 도구 3→5. ADR-012.
 - 신규: `engine/itinerary.py`(순수, build_itinerary·find_slots) + `review_schedule`(이동 끼운 타임라인)·`find_available_slot`(빈 시간) + 모델(ScheduleEvent·Itinerary·SlotResult). 지오코딩 메모이즈(ADR-003), 다구간 병렬 gather.
@@ -86,17 +102,17 @@
 - **store 없음**: 경로·날씨 라이브. 지오코딩만 인메모리 메모이즈(ADR-003).
 - **좌표/시간 규약**: x=경도·y=위도, KST. swap·시간대 버그 주의.
 - **ODsay 한계(실측 정정)**: totalTime은 도보(access·환승·egress) **포함**하나 시간 파라미터 없어 미래 배차/막차/급행 미반영(평균) → 심야/저빈도 후처리(ADR-008) + 디스클레이머. `subwayPathSchedule`로 v1.1 시간 인지.
-- **버퍼·날씨 정책**: 버퍼=배차miss+현실오차+환승(도보·날씨 제외). 날씨는 가산 아닌 **안내**만(ADR-007).
+- **버퍼·날씨 정책**: 버퍼=base(발권·승강장·현실오차)+배차대기(headway, ODsay intervalTime 기반 — 첫차 전체·환승 절반·임계값10·상한15; **plan_departure 한정**, B2). 도보는 totalTime 포함이라 제외, 날씨는 가산 아닌 **안내**만(ADR-007).
 - **경로 큐레이션**: 최소시간(=추천)·최소환승·최소도보 + mode 라벨, 선호 선택은 LLM(ADR-008).
 - **안전 원칙**: 좌표 특정 못 하면 unresolved, 예보 지평 밖이면 None, 항상 디스클레이머.
 
-## 잔여 사용자 액션
-- [ ] **ODsay** API 키 발급(lab.odsay.com, 무료 Basic — 개인/5인이하).
-- [ ] **카카오 로컬** REST 키 발급(developers.kakao.com).
-- [ ] **기상청 단기예보** 활용신청(공공데이터포털 15084084).
-- [ ] 3종을 `.env`에 작성(`.env.example` 참고).
-- [ ] **ODsay 허용 IP 관리** — 키에 IP 제한 있음. 로컬 개발은 현재 공인 IP 등록(장소 이동 시 갱신). **배포 시 KC 서버 공인 IP를 ODsay 허용목록에 등록**(안 하면 라이브에서 `ApiKeyAuthFailed`).
-- [ ] (배포 단계) ghcr PAT, KC 콘솔 등록 — 약손 경험 그대로.
+## 잔여 사용자 액션 (대부분 완료 — 참고 기록)
+- [x] **ODsay** API 키 발급(lab.odsay.com, 무료 Basic — 개인/5인이하). ✅ 발급·반영
+- [x] **카카오 로컬** REST 키 발급(developers.kakao.com). ✅
+- [x] **기상청 단기예보** 활용신청(공공데이터포털 15084084). ✅
+- [x] 3종을 `.env`에 작성(`.env.example` 참고). ✅ (배포 이미지엔 build-arg로 baked)
+- [x] **ODsay 허용 IP** — KC egress 고정 IP `210.109.82.101` 등록 → 라이브 인증 통과. ⏳ `210.109.54.0/24` 추가 등록 ODsay 재문의 중. ⚠️ 로컬 개발은 현재 공인 IP 등록 필요(장소 이동 시 갱신).
+- [x] (배포 단계) ghcr PAT(`write:packages`)·KC 콘솔 등록 — ghcr push·KC Endpoint 발급 완료.
 
 ## 명령어
 - 테스트: `.venv/bin/pytest -q`

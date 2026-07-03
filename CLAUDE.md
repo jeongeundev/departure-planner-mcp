@@ -23,7 +23,7 @@
 - CRITICAL: **MCP는 무상태(stateless, no session).** 출발지·목적지·도착시각은 매 호출 시 인자로 받는다. 자연어("내일 2시") → 구조화 인자 추출은 **호스트 LLM의 몫**(PlayMCP 권장이자 핵심 설계).
 - CRITICAL: **근거 없으면 단정하지 않는다.** 장소를 좌표로 특정 못 하면 임의 선택 금지 → `unresolved`(확인 불가). 날씨가 예보 지평 밖이면 `None`(날조 금지). 도착 역산은 "추천"이지 보장이 아니다.
 - CRITICAL: **추천 출발시각은 "시간표 기반 참고치"** — ODsay는 시간 파라미터가 없어 실시간 교통·연착·미래 배차/막차/급행 미반영(평균값). 모든 응답에 디스클레이머. (v1.1: `subwayPathSchedule`로 지하철 시간 인지)
-- CRITICAL: **버퍼 = base(배차 miss + 발권·승강장 등 현실 오차) + 환승가산.** 도보는 ODsay totalTime에 이미 포함(실측), **날씨는 가산하지 않고 정보로 안내만** — 걷기는 날씨에 둔감·대중교통은 시간표 기반이라 분 환산은 근거 없는 추측(ADR-007). 버퍼의 모든 분(分)은 설명 가능해야 한다.
+- CRITICAL: **버퍼 = base(발권·승강장 등 현실 오차) + 배차대기(headway, ODsay `intervalTime` 기반 — 첫 승차=배차 전체·환승=절반·임계값10 미만 0·leg당 상한15; `plan_departure` 한정, 배차 정보 없으면 환승가산 폴백 — ADR-014).** 도보는 ODsay totalTime에 이미 포함(실측), **날씨는 가산하지 않고 정보로 안내만** — 걷기는 날씨에 둔감·대중교통은 시간표 기반이라 분 환산은 근거 없는 추측(ADR-007). 버퍼의 모든 분(分)은 설명 가능해야 한다.
 - CRITICAL: **경로 큐레이션 + 시간대 후처리.** ODsay 다중 후보를 최소시간(=추천)·최소환승·최소도보 대표로 추리고 mode 라벨. route search가 시간을 모르므로, 우리가 아는 `arrive_by` 시간대로 심야버스(번호 N·`lane.type`)·저빈도(`intervalTime`/`checkIntervalTimeOverYn`) 노선을 후처리 제거·경고(ADR-008). 선호 선택은 LLM 몫.
 - 핫패스가 **라이브 외부 API**다(약손은 로컬 DB였음). 독립 호출은 `asyncio.gather`로 병렬화, 콜별 timeout, 지오코딩 메모이즈로 SLA(p99 3s) 방어. ⚠️ 공식 기준은 **평균 100ms·p99 3s(필수)** 인데 평균 100ms는 라이브 4콜 왕복상 비현실적 → 리스크로 인지(메모이즈 적중 시 0콜, 자주 쓰는 좌표 정적 테이블 선반영 검토, 초기 실측 스파이크로 확인).
 - 외부 API 호출은 `app/services/`로 격리. 비즈니스 로직(역산·여유·격자변환·예보슬롯)은 **순수 함수**(`app/engine/`)로 분리해 외부 의존 없이 테스트.
@@ -53,7 +53,7 @@
 - `events` 옵션: 없으면 `status=need_events`로 호스트가 채워 재호출(듀얼모드). v1.2: `suggest_meeting_place`.
 
 ## 코드 맵 (app/)
-- `engine/geo.py`(위경도→격자 LCC DFS)·`forecast.py`(base_time 선택·예보슬롯)·`buffer.py`(버퍼=base+환승)·`schedule.py`(역산·경로 큐레이션·후보순위)·`itinerary.py`(일정 체이닝·빈틈 — build_itinerary·find_slots) — 순수 로직, 외부 의존 0, 집중 테스트 대상.
+- `engine/geo.py`(위경도→격자 LCC DFS)·`forecast.py`(base_time 선택·예보슬롯)·`buffer.py`(버퍼=base+배차대기, ADR-014)·`schedule.py`(역산·경로 큐레이션·후보순위)·`itinerary.py`(일정 체이닝·빈틈 — build_itinerary·find_slots) — 순수 로직, 외부 의존 0, 집중 테스트 대상.
 - `services/kakao_client.py`(지오코딩)·`odsay_client.py`(경로+정류장검색)·`kma_client.py`(단기예보) — 외부 호출 격리(httpx). (본선: `google_calendar_client.py` 추가 예정)
 - `matching.py` — 장소명→좌표 단일특정(ADR-009: 타입필터→base名 exact→좌표 클러스터링→판정).
 - `service.py` `TripService` — 지오코딩→경로→날씨→역산/타임라인/빈틈 오케스트레이션(FastMCP 무의존, 지오코딩 메모이즈, 다구간 병렬). `server.py` — FastMCP 글루(도구 5개).
