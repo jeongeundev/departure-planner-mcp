@@ -50,7 +50,9 @@ class KmaClient:
         ny: int,
         base_date: str,
         base_time: str,
-        rows: int = 300,
+        # 단기예보 지평(~+72h)을 한 페이지에 담기 위한 여유 크기(~78슬롯 × ~12카테고리 ≈ 950).
+        # 낮으면 첫 ~24h만 받아 그 밖 시각이 슬롯 부재로 out_of_horizon 오판된다(라이브 발견).
+        rows: int = 1000,
         max_retries: int | None = None,
         timeout: object = httpx.USE_CLIENT_DEFAULT,
     ) -> list[dict]:

@@ -230,3 +230,20 @@ CRITICAL("근거 없으면 단정 안 함")과 충돌 — 1시 미팅이 3시까
 알려주시면 그 사이 빈 시간을 찾아드릴게요"를 message로 안내 → 호스트 LLM이 되묻거나 종료 시각을
 채워 재호출. 마지막 일정의 `end`는 빈틈 시작 경계가 될 일이 없어 안내 대상 제외. 재현 테스트
 (시작만 있는 3일정·운동 60분 → `slots==[]` + message) RED→GREEN, 141 tests green·ruff green.
+
+## 2026-07-03 — MCP stdio 라이브 검증: 발견 13·14 (예보 지평 잘림·429 강등)
+
+### 발견 13·14 — [중간] 내일 14시 out_of_horizon + 핫패스 날씨 429 강등
+
+MCP stdio 라이브 검증 중 날씨 관련 버그 2건을 관찰. ⓐ `get_weather("신도림역", 내일 14:00)`이
+`out_of_horizon`을 반환 — 기상청 단기예보는 발표 기준 ~+72h(시간별 슬롯)를 주는데 `kma_client`의
+`numOfRows=300`이 첫 ~24h치(슬롯당 카테고리 ~12종 × ~25슬롯)만 받아, 그 밖 시각을 `pick_forecast`가
+슬롯 부재로 못 찾고 전부 "지평 밖"으로 오판했다. 모델 `OUT_OF_HORIZON`의 의미("예보 지평 ~3일 밖 ·
+확실히 없음")와 실동작이 어긋난 버그 — 데모 "모레 아침 9시"의 날씨가 항상 확인 불가로 나온 원인.
+→ `numOfRows` 300→**1000**으로 지평 전체 커버(~78슬롯 × ~12카테고리 ≈ 950, API 허용). ⓑ
+`plan_departure`의 핫패스 날씨가 연속 호출 시 거의 매번 첫 호출 429(과호출)를 받고 즉시
+`unavailable` 강등 — `_HOTPATH_WEATHER_RETRIES=0`이 kma_client의 429 재시도(ADR-010)를 껐던 탓.
+→ 0→**1**. 실질 SLA 가드는 예산(`wait_for 2.5s`)이라 재시도가 예산을 넘으면 기존과 동일하게 강등 →
+재시도 1회는 순수 upside(ADR-011 갱신). 회귀 테스트 2건(kma_client `numOfRows=1000` 요청 검증 +
+service 핫패스가 429 1회 후 200에서 weather 생존) RED→GREEN, 142 tests green·ruff green.
+브랜치 `fix/weather-horizon-429`.

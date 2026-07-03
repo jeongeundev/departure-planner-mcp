@@ -67,7 +67,9 @@ KST = ZoneInfo("Asia/Seoul")
 # 라이브 테스트(2026-07-01)에서 동시 부하 시 산발적 강등 관찰 → connect 여유를 늘리고
 # budget을 SLA 잔여(~830ms) 내에서 상향(ADR-011 재조정). 값은 KC 실측 후 재튜닝 대상.
 _HOTPATH_WEATHER_BUDGET_S = 2.5  # asyncio.wait_for 전체 예산(초과 시 weather=None 강등)
-_HOTPATH_WEATHER_RETRIES = 0  # 핫패스는 재시도 안 함(예산 보호)
+_HOTPATH_WEATHER_RETRIES = 1  # 429 실측(연속 호출 시 첫 호출 잦은 과호출) → 1회 재시도.
+# 예산(_HOTPATH_WEATHER_BUDGET_S=2.5, wait_for)이 실질 상한이라 재시도가 예산을 넘으면
+# 기존과 동일하게 강등 → 재시도 1회는 순수 upside(첫~0.5s+백오프0.5s+재호출~0.5s<2.5s, ADR-011).
 _HOTPATH_WEATHER_TIMEOUT = httpx.Timeout(1.8, connect=1.5)  # 콜별 read 1.8 / connect 1.5
 # 단독 get_weather는 날씨가 주문 자체라 강등 금지 → 넉넉한 timeout + 재시도 유지(클라 기본).
 _STANDALONE_WEATHER_TIMEOUT = httpx.Timeout(4.0, connect=1.0)
