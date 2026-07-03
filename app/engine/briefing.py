@@ -1,0 +1,152 @@
+"""비서 브리핑 문장 조립기 (순수 로직, 외부 의존 0).
+
+도구 응답의 구조화 필드를 호스트 LLM이 '데이터 시트'처럼 나열하는 대신, 서버가 직접
+한국어 비서 문장을 제공해 그대로 인용되게 한다(ADR-017). 모든 수치·시각은 호출부가
+넘긴 기존 필드 값을 그대로 쓰고, 여기서 재계산하지 않는다.
+
+톤: 존댓말(-어요/-예요), 최대 2~3문장, 이모지 없음. 장소명 등 동적 이름 뒤에는 조사
+선택이 필요한 문형을 피하고("{A} → {B} 구간", "{이름} 도착 기준") 조사-중립으로만 쓴다.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import TYPE_CHECKING
+
+from app.engine.forecast import NOTABLE_PRECIP_PROB, NOTABLE_TEMP_HIGH, NOTABLE_TEMP_LOW
+
+if TYPE_CHECKING:  # 타입 힌트만 — 엔진은 Pydantic 모델을 런타임 의존하지 않는다(덕타이핑).
+    from app.models import AvailableSlot, ItineraryItem, RouteOption, WeatherInfo
+
+_SKY_LABELS = {1: "맑음", 3: "구름 많음", 4: "흐림"}
+
+
+def _is_night(dt: datetime) -> bool:
+    """심야(23~06시) — service._is_night_time·schedule._is_daytime과 동일 기준."""
+    return not (6 <= dt.hour < 23)
+
+
+def _fmt_temp(temp: float) -> str:
+    """기온 표시 — 정수는 정수로, 소수는 그대로(26.0→"26", 26.5→"26.5")."""
+    return f"{temp:g}"
+
+
+def _weather_advice(w: WeatherInfo) -> str | None:
+    """특이 날씨 조언 한 문장(조사-중립 core). 특이하지 않으면 None.
+
+    분류·임계값은 forecast.is_notable_weather와 동일 근거(NOTABLE_* 재사용) — 강수형태
+    우선, 다음 고확률 강수, 다음 폭염/한파. 반환값이 non-None인 경우 = 안내할 가치가 있는 날씨.
+    """
+    prob = f"(확률 {w.precip_prob}%)" if w.precip_prob is not None else ""
+    pty = w.precip_type
+    if pty == 1:
+        return f"비 소식{prob}이 있어요 — 우산 챙기세요."
+    if pty == 2:
+        return f"비나 눈 소식{prob}이 있어요 — 우산 챙기세요."
+    if pty == 3:
+        return f"눈 소식{prob}이 있어요 — 길이 미끄러울 수 있어요."
+    if pty == 4:
+        return f"소나기 소식{prob}이 있어요 — 우산 챙기세요."
+    if w.precip_prob is not None and w.precip_prob >= NOTABLE_PRECIP_PROB:
+        return f"강수 가능성이 높아요{prob} — 우산을 챙기면 안심이에요."
+    if w.temp is not None and w.temp >= NOTABLE_TEMP_HIGH:
+        return "무더위예요 — 수분을 충분히 챙기세요."
+    if w.temp is not None and w.temp <= NOTABLE_TEMP_LOW:
+        return "강추위예요 — 따뜻하게 챙겨 입으세요."
+    return None
+
+
+def departure_briefing(
+    *,
+    destination_name: str,
+    arrive_by: datetime,
+    recommended: RouteOption,
+    weather: WeatherInfo | None = None,
+) -> str:
+    """단일 약속 출발 안내 — '도착 기준 → 나서는 시각 → 이동·여유 분해'에 배차/심야/날씨 보강."""
+    dep = recommended.recommended_departure
+    dep_str = dep.strftime("%H:%M")
+    if dep.date() != arrive_by.date():  # 자정 넘김(전날 출발)
+        dep_str = f"전날 {dep_str}"
+    text = (
+        f"{arrive_by.strftime('%H:%M')} {destination_name} 도착 기준, "
+        f"{dep_str}에 나서는 걸 권해요. 이동 {recommended.total_time_min}분에 "
+        f"여유 {recommended.buffer_min}분을 미리 잡은 시각이에요."
+    )
+    headway = recommended.buffer_breakdown.get("headway")
+    if headway:
+        text += f" 이 시각을 놓치면 배차(약 {headway}분)만큼 밀릴 수 있어요."
+    if _is_night(dep):
+        text += " 심야 시간대라 막차 운행 여부를 꼭 확인하세요."
+    if weather is not None:
+        advice = _weather_advice(weather)
+        if advice:
+            text += f" 도착 시간대에 {advice}"
+    return text
+
+
+def _item_name(item: ItineraryItem) -> str:
+    """구간 표시용 이름 — 해소된 장소명 우선, 없으면 일정 제목."""
+    if item.place is not None and item.place.name:
+        return item.place.name
+    return item.title or "다음 일정"
+
+
+def itinerary_briefing(
+    items: list[ItineraryItem], *, start_from_name: str | None = None
+) -> str | None:
+    """하루 타임라인 요약 + 한 구간 강조. 이동 구간이 없으면 None(구조화 필드가 설명)."""
+    leg_idxs = [i for i, it in enumerate(items) if it.depart_from_prev_at is not None]
+    if not leg_idxs:
+        return None
+    base = f"{len(items)}건 일정 사이 이동 {len(leg_idxs)}구간을 검토했어요."
+
+    def names(i: int) -> tuple[str, str]:
+        prev = (start_from_name or "출발지") if i == 0 else _item_name(items[i - 1])
+        return prev, _item_name(items[i])
+
+    # 빠듯함은 실현 불가(과거·직전 일정 겹침) 구간으로만 판정 — 새 지표 발명 금지(feasible이 근거).
+    tight = next((i for i in leg_idxs if not items[i].feasible), None)
+    if tight is not None:
+        a, b = names(tight)
+        hhmm = items[tight].depart_from_prev_at.strftime("%H:%M")
+        return f"{base} 가장 빠듯한 구간: {a} → {b} — {hhmm}에는 나서야 해요."
+    a, b = names(leg_idxs[0])  # 실현 불가 구간이 없으면 가장 먼저 나서는 구간만 안내
+    hhmm = items[leg_idxs[0]].depart_from_prev_at.strftime("%H:%M")
+    return f"{base} 가장 먼저 {a} → {b} 구간은 {hhmm}에 나서세요."
+
+
+def slot_briefing(slots: list[AvailableSlot], duration_minutes: int) -> str | None:
+    """찾은 빈 시간 안내. 슬롯 없으면 None(기존 message가 사유를 담당)."""
+    if not slots:
+        return None
+    first = slots[0]
+    text = (
+        f"{first.start.strftime('%H:%M')}~{first.end.strftime('%H:%M')} 사이가 비어 있어요. "
+        f"이동 시간을 감안해도 {duration_minutes}분 일정은 충분해요."
+    )
+    if len(slots) > 1:
+        text += f" (외 {len(slots) - 1}개 후보)"
+    return text
+
+
+def weather_briefing(place_name: str, weather: WeatherInfo) -> str:
+    """장소·시각 예보 한 문장 + 특이 날씨 조언. 하늘/기온 미상이면 생략형."""
+    date_part, _, time_part = weather.fcst_time.partition(" ")
+    md = f"{int(date_part[4:6])}/{int(date_part[6:8])}"
+    hh = int(time_part[:2])
+    sky = _SKY_LABELS.get(weather.sky) if weather.sky is not None else None
+    temp = _fmt_temp(weather.temp) if weather.temp is not None else None
+    head = f"{place_name} {md} {hh}시 기준"
+    if sky and temp is not None:
+        text = f"{head} {sky}, {temp}도예요."
+    elif temp is not None:
+        text = f"{head} 기온 {temp}도예요."
+    elif sky:
+        text = f"{head} 하늘은 {sky} 상태예요."
+    else:
+        text = f"{head} 예보를 확인했어요."
+    advice = _weather_advice(weather)
+    if advice:
+        text += f" {advice}"
+    return text

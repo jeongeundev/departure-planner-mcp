@@ -275,3 +275,23 @@ MCP stdio 라이브 검증 중 날씨 관련 버그 2건을 관찰. ⓐ `get_wea
 재시도 1회는 순수 upside(ADR-011 갱신). 회귀 테스트 2건(kma_client `numOfRows=1000` 요청 검증 +
 service 핫패스가 429 1회 후 200에서 weather 생존) RED→GREEN, 142 tests green·ruff green.
 브랜치 `fix/weather-horizon-429`.
+
+## 2026-07-03 — 비서 브리핑 필드 + calendar_suggestion (ADR-017)
+
+PlayMCP AI 채팅 실측에서 호스트 LLM이 구조화 필드는 "데이터 시트"로 나열하고 서버가 준 한국어
+문장(note·timing_summary)은 거의 그대로 인용하는 걸 관찰 — 응답이 지도앱 시트처럼 발화돼 "일정
+비서" 정체성이 안 살았다. 이 인용 성향을 역이용해, 서버가 **비서 문장을 직접** 제공하기로 했다.
+순수 함수 4종(`engine/briefing.py`: departure/itinerary/slot/weather_briefing)으로 조립하고
+응답에 `briefing` 필드로 실었다. 원칙은 timing_summary와 동일 — **기존 필드 값 그대로, 재계산
+금지**. 톤은 존댓말·2~3문장·**조사-중립**(동적 장소명 뒤에 은/는/이/가/으로가 붙는 문형을 피해
+"{이름} 도착 기준"·"{A} → {B} 구간"으로만; 이름별 조사 분기 버그를 원천 차단). "빠듯함" 같은
+새 지표는 만들지 않고 기존 `feasible`(겹침/과거=실현 불가)만 근거로 강조, 아니면 가장 먼저 나서는
+구간만 안내. 날씨 조언은 `forecast`의 NOTABLE_* 상수를 재사용해 강수형태·폭염·한파를 분류(가치
+있을 때만). 함께 **`calendar_suggestion`**(title·start=추천출발·end=도착·location·memo=path_summary/
+timing_summary)을 plan_departure에 실어, 세션에 캘린더 도구가 있으면 호스트가 등록을 제안할
+**재료**를 준다 — **서버는 등록하지 않는다**(무상태·읽기전용, ADR-012의 소스/엔진 분리를 출력
+방향으로 연장). 서버 `instructions`와 도구 description에 "briefing 우선 인용 → 상세, 캘린더 도구
+있으면 등록 제안"을 명시(plan_departure는 1016→1020자로 압축해 편입, "kakao"·특정 캘린더 제품명
+금지). 스키마 확장(하위호환)이라 PlayMCP 재등록 불필요, KC 재배포만 필요. briefing 4함수 exact
+-string 테스트(전날 접두·headway·심야·강수/폭염·조사-중립) + 모델/서비스/서버 회귀 추가, RED→GREEN,
+179 tests green·ruff green. 브랜치 `feat/briefing-calendar`.

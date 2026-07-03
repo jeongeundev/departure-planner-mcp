@@ -32,6 +32,15 @@ from app.services.odsay_client import OdsayClient
 
 # 서버·도구 식별자 (PlayMCP: "kakao" 금지, 도구명 [A-Za-z0-9_-] 고유).
 SERVER_NAME = "Eonjenaga"
+# 서버 수준 사용 안내(ADR-017) — 호스트 LLM에게 "일정 비서" 프레이밍 + briefing 우선 인용 +
+# 캘린더 도구가 있으면 등록 제안을 유도. "kakao"·특정 캘린더 제품명 금지(일반화된 표현만).
+SERVER_INSTRUCTIONS = (
+    "언제나가(Eonjenaga) is a scheduling assistant, not a route finder. Frame answers around the "
+    "user's appointments and day plan. Begin with each tool's `briefing` text nearly verbatim, "
+    "then add the structured details. If a calendar tool is available in this session, offer to "
+    "register the `calendar_suggestion` (from plan_departure) or a found free slot as an event or "
+    "reminder. Never invent times or places the tools did not return."
+)
 EXPECTED_TOOL_NAMES = {
     "search_place",
     "plan_departure",
@@ -52,32 +61,33 @@ _SEARCH_DESC = (
 _PLAN_DESC = (
     "Answer 'when do I leave so I am NOT late for ONE appointment?' using 언제나가(Eonjenaga). "
     "From origin, destination, and arrival time it reverse-calculates the recommended departure "
-    "plus alternatives. Each route has labels (fastest/fewest_transfers/least_walking), a "
-    "path_summary of stations/lines, travel time, transfers, fare, a buffer (base + "
-    "headway wait), a timing_summary (departure = arrival - travel - buffer), feasibility, and "
-    "night/low-frequency warnings. Show the recommended route's path_summary in one line, and "
-    "EACH alternative in one line with its labels; expand only if asked. weather (destination at "
-    "arrival, info only) is filled ONLY for notable conditions — mention if present, else skip. "
-    "Use when the user asks what time to leave to reach one place on time. Do NOT use it to plan "
-    "a whole day (use review_schedule), find free time (find_available_slot), or for weather "
-    "alone (get_weather). arrive_by is KST; buffer_minutes overrides the base margin. "
-    "Timetable-based estimates. Routing powered by ODsay."
+    "plus alternatives. Lead with the `briefing` sentence, then details: each route has labels "
+    "(fastest/fewest_transfers/least_walking), a path_summary of stations/lines, travel time, "
+    "transfers, fare, a buffer (base + headway wait), a timing_summary, feasibility, and "
+    "night/low-frequency warnings. Show the recommended path_summary and EACH alternative in one "
+    "line with labels; expand if asked. weather (arrival, info only) is filled ONLY for notable "
+    "conditions — mention if present, else skip. If a calendar tool exists, offer calendar_suggestion "
+    "as an event. Use when the user asks what time to leave to reach one place. Do NOT use to plan a "
+    "whole day (review_schedule), find free time (find_available_slot), or for weather alone "
+    "(get_weather). arrive_by is KST; buffer_minutes overrides base. Timetable-based estimates. "
+    "Routing powered by ODsay."
 )
 _WEATHER_DESC = (
     "Get the short-term forecast for a place at a specific time using 언제나가(Eonjenaga): "
-    "precipitation probability/type, sky, and temperature. Resolves the place name "
-    "first; if ambiguous, returns candidates instead of guessing. Returns no weather "
-    "when the time is outside the ~3-day forecast horizon (no fabrication). at_time is "
-    "KST. Call this when the user asks about weather at a place/time on its own. Do NOT "
-    "call for departure planning (plan_departure already includes arrival weather) or "
-    "place lookup (search_place). Source: Korea Meteorological Administration."
+    "precipitation probability/type, sky, and temperature. Lead with the briefing sentence, "
+    "then details. Resolves the place name first; if ambiguous, returns candidates instead of "
+    "guessing. Returns no weather when the time is outside the ~3-day forecast horizon (no "
+    "fabrication). at_time is KST. Call this when the user asks about weather at a place/time on "
+    "its own. Do NOT call for departure planning (plan_departure already includes arrival weather) "
+    "or place lookup (search_place). Source: Korea Meteorological Administration."
 )
 _REVIEW_DESC = (
     "Turn a whole DAY of multiple events into an executable plan — the schedule-assistant intent "
     "— using 언제나가(Eonjenaga). Given the day's events (each {title, place, start, end?}) and "
     "optional start_from (e.g. home), it builds a timeline: for each event when to leave the "
     "previous location, the transit route, and conflict flags (must leave before the previous "
-    "event ends) or already-past departures. Events come from the host — the user's words now, a "
+    "event ends) or already-past departures. Lead with the briefing sentence, then the timeline. "
+    "Events come from the host — the user's words now, a "
     "connected calendar later. If none are given it returns status=need_events so you can ask the "
     "user or fetch from their calendar. Use this for 'organize/plan my day', several stops, or "
     "travel across multiple appointments. Do NOT use it for a single trip (use plan_departure) or "
@@ -88,6 +98,7 @@ _SLOT_DESC = (
     "existing events, using 언제나가(Eonjenaga). Given existing events ({title, place, start, end?}) plus "
     "a new place and duration_minutes, it returns the time ranges where you could be at that place "
     "— arriving after the previous event (plus travel and buffer) and leaving in time for the next. "
+    "Lead with the briefing sentence, then the windows. "
     "If no events are given it returns status=need_events. Call this when the user asks when they "
     "can squeeze in a meeting, or where there is free time at a place between commitments. Do NOT "
     "call to plan a fixed trip (plan_departure) or to organize a whole day (review_schedule). "
@@ -103,6 +114,7 @@ def build_server(service: TripService) -> FastMCP:
     """
     server = FastMCP(
         name=SERVER_NAME,
+        instructions=SERVER_INSTRUCTIONS,
         stateless_http=True,
         host=os.environ.get("HOST", "127.0.0.1"),
         port=int(os.environ.get("PORT", "8000")),

@@ -414,6 +414,31 @@ async def test_plan_router_error_propagates():
         await svc.plan_departure("신정역", "신도림역", ARRIVE)
 
 
+async def test_plan_fills_briefing_and_calendar_suggestion():
+    # 추천 경로가 있으면 비서 문장 + 캘린더 재료를 채운다(ADR-017). 값은 기존 필드에서 파생.
+    svc = _service(
+        geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
+        router=FakeRouter([SUBWAY]),
+    )
+    plan = await svc.plan_departure("신정역", "신도림역", ARRIVE)
+    assert plan.briefing is not None
+    assert "신도림역 도착 기준" in plan.briefing and "권해요" in plan.briefing
+    cs = plan.calendar_suggestion
+    assert cs is not None
+    assert cs.title == "이동: 신정역 → 신도림역"
+    assert cs.start == plan.recommended.recommended_departure  # 추천 출발과 동일(재계산 없음)
+    assert cs.end == plan.arrive_by
+    assert cs.location == "신도림역"
+    assert plan.recommended.timing_summary in cs.memo
+
+
+async def test_plan_unresolved_has_no_briefing():
+    # 추천 경로가 없으면(미해결) 비서 문장·캘린더 재료를 채우지 않는다.
+    svc = _service(geocoder=FakeGeocoder({"신도림역": [SINDORIM]}), router=FakeRouter([SUBWAY]))
+    plan = await svc.plan_departure("없는역", "신도림역", ARRIVE)
+    assert plan.briefing is None and plan.calendar_suggestion is None
+
+
 async def test_plan_buffer_override():
     svc = _service(
         geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
@@ -435,6 +460,7 @@ async def test_get_weather_resolved():
     assert res.place is not None and res.weather is not None
     assert res.weather.precip_prob == 30
     assert res.weather_status == WeatherStatus.AVAILABLE
+    assert res.briefing is not None and "신도림역" in res.briefing
 
 
 async def test_get_weather_keeps_unremarkable():
@@ -500,9 +526,21 @@ async def test_review_schedule_builds_timeline():
     assert plan.items[1].leg.recommended_departure == plan.items[1].depart_from_prev_at
 
 
+async def test_review_schedule_fills_briefing():
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
+    plan = await svc.review_schedule(events, start_from="집")
+    assert plan.briefing is not None and "2건 일정" in plan.briefing
+
+
 async def test_review_schedule_no_events_need_events():
     plan = await _service().review_schedule(None)
     assert plan.status == "need_events" and plan.items == []
+    assert plan.briefing is None  # need_events면 message가 담당, 비서 문장 없음
 
 
 async def test_review_schedule_unresolved_place():
@@ -536,6 +574,13 @@ async def test_find_slot_between_events():
     # start = 11:30 + 19 + 8 = 11:57 ; end = 17:00 − 19 − 8 = 16:33
     assert res.slots[0].start == datetime(2026, 6, 30, 11, 57)
     assert res.slots[0].end == datetime(2026, 6, 30, 16, 33)
+    assert res.briefing is not None and "비어 있어요" in res.briefing
+
+
+async def test_find_slot_no_slots_has_no_briefing():
+    # 슬롯이 없으면 비서 문장을 채우지 않는다(기존 message가 사유를 담당).
+    res = await _service().find_available_slot("신림역", 60, events=None)
+    assert res.briefing is None
 
 
 async def test_find_slot_no_events_need_events():
