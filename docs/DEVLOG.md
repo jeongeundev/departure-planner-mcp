@@ -295,3 +295,27 @@ timing_summary)을 plan_departure에 실어, 세션에 캘린더 도구가 있�
 금지). 스키마 확장(하위호환)이라 PlayMCP 재등록 불필요, KC 재배포만 필요. briefing 4함수 exact
 -string 테스트(전날 접두·headway·심야·강수/폭염·조사-중립) + 모델/서비스/서버 회귀 추가, RED→GREEN,
 179 tests green·ruff green. 브랜치 `feat/briefing-calendar`.
+
+## 2026-07-04 — PlayMCP R1 실측(캘린더 MCP 연동) → 발견 15~18 + 개입 4종
+
+톡캘린더 MCP와 우리 서버를 PlayMCP AI 채팅 한 도구함에 넣고 baseline(R1)을 실측했다(상세
+기록·판정 기준은 `docs/RESEARCH-talkcalendar.md`). **발견 15**: GetEvent 응답은 렌더된 마크다운
+텍스트(제목·기간·반복·AllDay)뿐 — location을 넣어 등록한 일정조차 **장소가 응답에 없다**(REST
+API엔 있음, MCP 래퍼가 축약). 호스트는 대신 **일정 제목에서 place를 추출**해 review_schedule에
+넘긴다("강남역 미팅"→"강남역"). 본선 직접 API 연동의 실증 근거. **발견 16**: 새 채팅에서 "일정
+정리/브리핑" 발화는 캘린더 도구가 선점하고 우리 도구에 도달하지 않는다 — "언제 출발" 계열
+후속 발화에서만 체이닝 성립(도달 시 시각·end 매핑은 정확, 숫자 왜곡 없음). **발견 17**: 장소
+없는 일정("친구 약속")에 호스트가 **place를 날조**("친구 약속 장소"·"친구")하고, 우리는
+unresolved 처리했으나 `message=null`이라 **왜 빠졌는지 침묵** — 호스트도 "출발 시간 정보가
+없습니다"로만 발화. **발견 18**: 쓰기 연동에서 호스트가 출발 일정을 스스로 구성하다
+**startAt=endAt(길이 0)** 으로 만들어 CreateEvent가 오류 — calendar_suggestion(start=출발,
+end=도착)의 가치를 실증.
+
+개입(R2, 브랜치 `feat/r1-interventions`): ⓐ review_schedule/find_available_slot에 **unresolved
+안내 message**(왜 빠졌는지 + 정확한 역명·주소를 주면 재계산) — 발견 17의 침묵 해소. ⓑ **역 승격
+폴백**(ADR-018) — 제목 추출 place("신도림")가 SW8 후보 단일 군집이면 "신도림역"으로 승격.
+ⓒ description/instructions — 한국어 트리거(일정 정리·브리핑) 병기, 캘린더→events 체이닝 유도,
+place 날조 금지("omit place when unknown — never invent one"). ⓓ **자기완결 display 블록**
+(ADR-019) — 예선 기준을 "단독 사용 완결 브리핑"으로 재설정하며 서버가 📅 브리핑 블록 전체를
+만들어 verbatim 출력 유도. briefing/calendar_suggestion(ADR-017, main 기머지)은 재배포에 동반
+탑재된다. R2 재실측은 단독 시나리오(자연어 일정 나열) 중심으로 진행 예정.

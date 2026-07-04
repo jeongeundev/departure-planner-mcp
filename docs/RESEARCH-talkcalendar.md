@@ -35,24 +35,24 @@ PlayMCP에 공개된 카카오 톡캘린더 MCP의 도구 카드 요지(입력 �
 
 | ScheduleEvent 필드 | 타입 | GetEvent 응답 필드(추정) | 매핑 규칙 | 상태 |
 |---|---|---|---|---|
-| `title` | `str \| None` | `title`(summary) | 그대로 | ⚠️ 응답 필드명 미확인 |
-| `place` | `str \| None` | `location`(?) | location 문자열(역명/주소) 그대로. **없으면 `None`**(장소 없는 시간 블록) | ⚠️ **응답 포함 여부·포맷 1순위 실측** |
-| `start` | `datetime` (필수) | `startAt` / `start.dateTime` | ISO → KST `datetime` | ⚠️ 포맷·타임존 미확인 |
-| `end` | `datetime \| None` | `endAt` / `end.dateTime` | ISO → KST, **없으면 `None`** | ⚠️ 포맷·타임존 미확인 |
+| `title` | `str \| None` | `title`(summary) | 그대로 | ✅ 실측(7/4): 응답은 **렌더된 마크다운 텍스트**(raw JSON 아님) — `### 일정: {제목}` |
+| `place` | `str \| None` | `location`(?) | location 문자열(역명/주소) 그대로. **없으면 `None`**(장소 없는 시간 블록) | ✅ 실측(7/4): **응답에 location 없음(확정)** — location을 넣어 등록한 일정도 응답에 장소 부재. **호스트가 일정 '제목'에서 place를 추출**("강남역 미팅"→"강남역") |
+| `start` | `datetime` (필수) | `startAt` / `start.dateTime` | ISO → KST `datetime` | ✅ 실측(7/4): `기간: 2026-07-05 13:00:00~2026-07-05 14:00:00`(naive KST, 오프셋 없음) + `All Day: false` |
+| `end` | `datetime \| None` | `endAt` / `end.dateTime` | ISO → KST, **없으면 `None`** | ✅ 실측(7/4): 기간에 항상 포함(CreateEvent 시 호스트가 endAt을 +1h로 자동 부여하는 것 관찰) |
 
-**실측으로 채울 칸**(⚠️): (1) `location`이 응답에 실리는가·**장소명/주소/좌표 중 무엇**인가, (2) 시간 필드의 **정확한 이름·ISO 포맷·타임존 표기**(KST 오프셋 명시 여부), (3) 종일(all-day) 일정의 시간 표현.
+**R1 실측 확정(2026-07-04)**: GetEvent는 제목·이벤트타입·반복·기간·AllDay만 반환하고 **location은 MCP 응답에서 누락**(REST API엔 있음 — MCP 래퍼가 축약). 따라서 예선 체인의 place 공급원은 **일정 제목**이다. 제목에 광역 지명만 있으면 매칭 실패("신도림 약속"→"신도림" unresolved), 장소가 아예 없으면 **호스트가 place를 날조**("친구 약속"→"친구", "친구 약속 장소")하는 것까지 관찰. → **본선 직접 API 연동(장소·좌표 확보)의 실증 근거.**
 - `place`가 **주소 문자열**이면 우리 지오코딩은 **주소 검색 폴백**으로 좌표 특정(DEVLOG 발견 2). **영문 location**은 `unresolved` 가능(DEVLOG 발견 9).
 - `end`가 응답에 없거나 호스트가 누락하면 `review_schedule`은 **시작 시각만으로 역산해 정상 동작**하나, `find_available_slot`은 `end`가 본질적으로 필요(DEVLOG 발견 12).
 
 ---
 
-## §3 실측 체크리스트
-- [ ] `GetEvent` 응답에 **location 포함 여부·포맷**(장소명 / 주소 / 좌표 중 무엇)
-- [ ] `GetEvent` 응답의 **시간 포맷·타임존**(ISO 8601? KST 오프셋 명시?)
-- [ ] `review_schedule`이 `events` 없이 호출됐을 때 `status=need_events` → **호스트가 이어서 `GetEvent`를 호출**하는가(체이닝 실동작)
-- [ ] **"내일 일정 브리핑해줘" 한 마디**로 `GetCurrentTime`→`GetEvent`→`review_schedule` 체인이 **자발적으로** 일어나는가
-- [ ] **두 MCP 동시 도구함 등록 시 도구 선택 혼선**(예: 우리 도구 대신 톡캘린더만 쓰거나, 반대로 톡캘린더를 안 읽고 우리만 부름)
-- [ ] `CreateEvent`의 **`location` object 실제 구조**(쓰기 데모 대비 — 시나리오 C)
+## §3 실측 체크리스트 (R1: 2026-07-04, PlayMCP AI 채팅)
+- [x] `GetEvent` 응답에 **location 포함 여부·포맷** → **미포함(확정).** 응답은 렌더 텍스트(제목·이벤트타입·반복·기간·AllDay만). location 입력한 일정도 누락.
+- [x] `GetEvent` 응답의 **시간 포맷·타임존** → `2026-07-05 13:00:00`(naive KST, 오프셋·TZ 표기 없음). CreateEvent 입력은 `2026-07-05T17:00:00`(ISO naive).
+- [ ] `status=need_events` → 호스트가 `GetEvent`로 이어가는가 → **미측정**(호스트가 항상 events를 채워 보내 need_events 경로에 도달 못 함).
+- [x] **"브리핑해줘/정리해줘" 한 마디** 체인 → **실패.** 새 채팅에서 둘 다 `GetEvent`만 호출되고 목록 나열로 종료. **"언제 출발"이 포함된 후속 발화에서만** `review_schedule` 도달(도달 시 4개 일정 시각·end까지 정확 매핑).
+- [x] **도구 선택 혼선** → 있음. 일정 조회 계열 발화는 톡캘린더가 선점(한국어 description 직행 매칭 추정). 우리 도구는 2턴째부터.
+- [x] `CreateEvent`의 **`location` object 구조** → `{"name": "판교역"}` (name 필드 확인).
 
 ---
 
@@ -83,7 +83,7 @@ PlayMCP에 공개된 카카오 톡캘린더 MCP의 도구 카드 요지(입력 �
 
 | 라운드 | 측정일 | 서버버전(digest) | 결과(pass/fail) | 관찰 메모(ⓐ~ⓔ 중 무엇이 발생) |
 |---|---|---|---|---|
-| R1 (main baseline) | | `b2e0412d…` | | |
+| R1 (main baseline) | 2026-07-04 | `b2e0412d…` | **fail(체이닝)** | "브리핑해줘"·새 채팅 "정리해줘" 모두 GetEvent만 → 우리 도구 미호출. "언제 출발" 후속 발화로만 도달. **도달 시 숫자 충실도는 양호**: ⓐ 없음(16:40→"오후 4시 40분" 정확) ⓒ 없음 ⓓ 없음(4개 전부 발화) · disclaimer 인용됨. 단 이동 정보가 일정 아래 평평하게 배치(ⓑ 경미) + **unresolved 침묵**(우리 `message=null` 탓 — 호스트 "출발 시간 정보가 없습니다"로만 발화). |
 | R2 (desc 유도 후) | | | | |
 | R3 (briefing 후, 조건부) | | | | |
 
@@ -95,7 +95,7 @@ PlayMCP에 공개된 카카오 톡캘린더 MCP의 도구 카드 요지(입력 �
 
 | 라운드 | 측정일 | 서버버전(digest) | 결과(pass/fail) | 관찰 메모 |
 |---|---|---|---|---|
-| R1 (main baseline) | | `b2e0412d…` | | |
+| R1 (main baseline) | 2026-07-04 | `b2e0412d…` | **fail(place 날조)** | location 없는 "친구 약속"에 호스트가 **가짜 place를 발명**해 전달 — 같은 세션 1회차 "친구 약속 장소", 새 채팅 2회차 "친구". 되묻기 없음. 우리 서버는 unresolved 처리(정상)했으나 message 부재로 안내 실종. |
 | R2 (desc 유도 후) | | | | |
 | R3 (briefing 후, 조건부) | | | | |
 
@@ -107,9 +107,16 @@ PlayMCP에 공개된 카카오 톡캘린더 MCP의 도구 카드 요지(입력 �
 
 | 라운드 | 측정일 | 서버버전(digest) | 결과(pass/fail) | 관찰 메모(재료 구성·확인 플로우) |
 |---|---|---|---|---|
-| R1 (main baseline) | | `b2e0412d…` | | |
+| R1 (main baseline) | 2026-07-04 | `b2e0412d…` | **fail(CreateEvent 오류)** | 호스트가 재료(제목 "판교역 회의 출발"·설명 "강남역에서 판교역 회의로 출발")는 스스로 구성했으나 **startAt=endAt(16:40~16:40, 길이 0)** 으로 만들어 `error while calling tool`. → **calendar_suggestion(start=출발, end=도착 구간)의 가치 실증** — R2에서 검증 예정. |
 | R2 (desc 유도 후) | | | | |
 | R3 (briefing 후, 조건부) | | | | |
+
+### R1 종합 판정 (2026-07-04): **fail → 개입 착수**
+실패 양상이 예상(숫자 왜곡)과 달리 **도구 선택·안내 부재·재료 구성**에 집중됨. 실측이 지목한 개입 4종을 R2로 배포:
+1. **unresolved 시 `message` 안내**(review_schedule) — "왜 빠졌는지 + 뭘 주면 되는지"를 호스트에게 재료로 제공.
+2. **역 승격 폴백**(matching) — 제목 추출 place("신도림")가 역 후보 단일 클러스터로 모이면 "신도림역"으로 승격(가정은 이름으로 노출, "시청"류 다지역은 되묻기 유지).
+3. **description/instructions 유도** — 한국어 트리거("일정 정리·브리핑") + 캘린더→events 체이닝 + place 날조 금지.
+4. **briefing/calendar_suggestion 동반 배포** — main에 이미 머지(ADR-017), 재배포 시 자동 포함. 시나리오 C의 길이 0 오류를 구간 재료로 해소하는지 R2에서 확인.
 
 ---
 
@@ -118,8 +125,8 @@ PlayMCP에 공개된 카카오 톡캘린더 MCP의 도구 카드 요지(입력 �
   - ⓐ **톡캘린더 REST**(`GET /v2/api/calendar/events` — 장소·좌표 포함 확인, **scope 권한 신청 필요**). 출처 <https://developers.kakao.com/docs/ko/talkcalendar/rest-api>
   - ⓑ **Google Calendar OAuth**(ADR-012에 `google_calendar_client.py`로 기예약, 무상태 해제 지점).
 - **보류 자산**
-  - **briefing / `calendar_suggestion` 필드** — `feat/briefing-calendar` 5cf7e91, **구현 완료·배포 보류**(개입 사다리 ② 재료).
-  - **display 타임라인** — **설계만**(개입 사다리 ③).
+  - **briefing / `calendar_suggestion` 필드** — main 머지됨(PR #19, 2026-07-04)·KC 배포는 보류였으나 **R1 fail 판정으로 R2 재배포에 동반 탑재 확정**(개입 사다리 ②).
+  - **display 타임라인** — **설계만**(개입 사다리 ③ — R2 결과가 나쁠 때만).
 
 ---
 

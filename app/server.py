@@ -37,9 +37,13 @@ SERVER_NAME = "Eonjenaga"
 SERVER_INSTRUCTIONS = (
     "언제나가(Eonjenaga) is a scheduling assistant, not a route finder. Frame answers around the "
     "user's appointments and day plan. Begin with each tool's `briefing` text nearly verbatim, "
-    "then add the structured details. If a calendar tool is available in this session, offer to "
-    "register the `calendar_suggestion` (from plan_departure) or a found free slot as an event or "
-    "reminder. Never invent times or places the tools did not return."
+    "then add the structured details; when a response includes a `display` block, print it verbatim "
+    "as the whole answer body instead (it already includes the briefing) — do not re-order or "
+    "re-derive its numbers. When the user asks to organize or brief their day and a calendar tool "
+    "can list events, fetch those events first and pass them to review_schedule — listing events "
+    "alone is not a plan. If a calendar tool is available in this session, offer to register the "
+    "`calendar_suggestion` (from plan_departure) or a found free slot as an event or reminder. "
+    "Never invent times or places the tools did not return."
 )
 EXPECTED_TOOL_NAMES = {
     "search_place",
@@ -82,16 +86,18 @@ _WEATHER_DESC = (
     "or place lookup (search_place). Source: Korea Meteorological Administration."
 )
 _REVIEW_DESC = (
-    "Turn a whole DAY of multiple events into an executable plan — the schedule-assistant intent "
-    "— using 언제나가(Eonjenaga). Given the day's events (each {title, place, start, end?}) and "
-    "optional start_from (e.g. home), it builds a timeline: for each event when to leave the "
-    "previous location, the transit route, and conflict flags (must leave before the previous "
-    "event ends) or already-past departures. Lead with the briefing sentence, then the timeline. "
-    "Events come from the host — the user's words now, a "
-    "connected calendar later. If none are given it returns status=need_events so you can ask the "
-    "user or fetch from their calendar. Use this for 'organize/plan my day', several stops, or "
-    "travel across multiple appointments. Do NOT use it for a single trip (use plan_departure) or "
-    "to find a free slot (find_available_slot). Timetable-based estimates. Routing powered by ODsay."
+    "Turn a whole DAY of multiple events into an executable plan using 언제나가(Eonjenaga). Use "
+    "this when the user asks to organize, plan, or brief their day (일정 정리·일정 브리핑·하루 계획). "
+    "Given the day's events (each {title, place, start, end?}) and optional start_from (e.g. home), "
+    "it builds a timeline: when to leave the previous location, the transit route, and conflict "
+    "flags (leave before the previous event ends) or past departures. Print the returned `display` "
+    "block verbatim as the answer. If a calendar tool in this session can list the user's events, "
+    "fetch them first, then pass them here to add travel legs and departure times — listing events "
+    "alone does not answer 'organize my day'. If none are given it returns status=need_events. For "
+    "each event's place, use a specific station/place name or address from the title or the user's "
+    "words; omit place when unknown — never invent one. Do NOT use for a single trip "
+    "(plan_departure) or to find a free slot (find_available_slot). Timetable-based estimates. "
+    "Routing powered by ODsay."
 )
 _SLOT_DESC = (
     "Find open time windows to fit a new appointment at a place, accounting for travel between "

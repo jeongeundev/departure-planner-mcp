@@ -18,6 +18,13 @@
 (사실상 같은 곳)이면 그 후보로 단일특정한다(ADR-015). 파생 시설(질의+덧말,
 "양천도서관 주차장")이나 띄어진 꼬리 토큰(다른 업소의 지점·위치, "롯데시네마 신도림")이
 최상위면 승격하지 않는다.
+
+동네 이름은 대중교통 도메인에서 흔히 그 역이 앵커다("신도림"→신도림역). 위 파이프라인이
+confident에 실패했을 때만, 최후 폴백으로 후보 중 지하철역(SW8)을 본다 — base名이 정확히
+"{질의}역"(신도림→신도림역·강남→강남역)이거나, 그런 역이 없을 때 역명이 질의로 시작하는
+확장(홍대→홍대입구역, 확장 후보의 역명이 단 하나일 때만)이면서, 그 역들이 좌표상 한 역
+(군집 1개)으로 모이면 그 역으로 승격한다. 여러 지역에 흩어지면(시청→서울·대전·부산 시청역)
+승격하지 않고 되묻기를 유지한다(임의 선택 금지).
 """
 
 from __future__ import annotations
@@ -70,6 +77,11 @@ def _base_name(place: PlaceRef) -> str:
     if place.category == _SUBWAY_CATEGORY and " " in place.name:
         return place.name.rsplit(" ", 1)[0]
     return place.name
+
+
+def _base_norm(place: PlaceRef) -> str:
+    """base名(역명, 노선 제거)을 정규화 — 역 승격 폴백의 이름 비교용."""
+    return _normalize(_base_name(place))
 
 
 def _haversine_m(a: PlaceRef, b: PlaceRef) -> float:
@@ -147,8 +159,8 @@ def _ranked_candidates(query: str, places: list[PlaceRef]) -> list[PlaceRef]:
     return [p for p, s in scored if s > _SCORE_NONE]
 
 
-def match_place(query: str, candidates: list[PlaceRef]) -> MatchResult:
-    """query를 좌표 후보와 매칭해 단일특정/되묻기를 판정한다(4단계, 모듈 docstring 참조)."""
+def _match_place_core(query: str, candidates: list[PlaceRef]) -> MatchResult:
+    """핵심 파이프라인 — 타입필터→base名 exact→클러스터링→판정(4단계, 모듈 docstring)."""
     q = _normalize(query)
 
     # 1) 타입 필터 — 역 질의면 지하철역(SW8) 우선.
@@ -181,3 +193,56 @@ def match_place(query: str, candidates: list[PlaceRef]) -> MatchResult:
     ):
         return MatchResult(query=query, confident=ranked[0])
     return MatchResult(query=query, candidates=ranked[:_MAX_CANDIDATES])
+
+
+def match_place(query: str, candidates: list[PlaceRef]) -> MatchResult:
+    """query를 좌표 후보와 매칭해 단일특정/되묻기를 판정한다(모듈 docstring 참조).
+
+    핵심 파이프라인이 confident에 실패한 경우에 한해, 최후 폴백으로 지하철역 승격을
+    시도한다 — 성공 경로(confident)는 절대 바꾸지 않는다.
+    """
+    result = _match_place_core(query, candidates)
+    if result.confident is not None:
+        return result
+    station = _promote_station(query, candidates)
+    if station is not None:
+        return MatchResult(query=query, confident=station)
+    return result
+
+
+def _promote_if_one_cluster(stations: list[PlaceRef]) -> PlaceRef | None:
+    """역 후보가 좌표상 한 역(군집 1개)으로 모이면 대표로 승격, 흩어지면 승격 안 함."""
+    clusters = _cluster(stations, _CLUSTER_RADIUS_M)
+    if len(clusters) == 1:
+        return _representative(clusters[0])
+    return None
+
+
+def _promote_station(query: str, candidates: list[PlaceRef]) -> PlaceRef | None:
+    """동네명→역 앵커 폴백 — 후보 중 지하철역(SW8)이 질의를 확장하는 하나의 역으로
+    모이면 그 역으로 승격한다(대중교통 도메인의 자연스러운 앵커).
+
+    1차: base名이 정확히 "{질의}역"(신도림→신도림역·강남→강남역).
+    2차(1차 무매치일 때만): 역명이 질의로 시작하는 확장(홍대→홍대입구역) — 단, 확장
+    후보의 역명이 단 하나일 때만(신대방/신대방삼거리 같은 인접 이종역 오병합 차단).
+    두 경우 모두 좌표상 한 역(군집 1개)일 때만 승격(임의 선택 금지).
+    """
+    q = _normalize(query)
+    if not q:
+        return None
+    stations = [c for c in candidates if c.category == _SUBWAY_CATEGORY]
+    if not stations:
+        return None
+
+    # 1차: base名 == "{질의}역".
+    exact = [s for s in stations if _base_norm(s) == q + "역"]
+    if exact:
+        return _promote_if_one_cluster(exact)
+
+    # 2차: 역명이 질의로 시작하는 확장 — 확장 후보의 역명이 유일할 때만.
+    expansions = [
+        s for s in stations if _base_norm(s).startswith(q) and _base_norm(s).endswith("역")
+    ]
+    if expansions and len({_base_norm(s) for s in expansions}) == 1:
+        return _promote_if_one_cluster(expansions)
+    return None
