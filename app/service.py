@@ -30,6 +30,7 @@ from app.engine.briefing import (
     weather_briefing,
 )
 from app.engine.buffer import BufferPolicy, compute_buffer
+from app.engine.display import itinerary_display
 from app.engine.forecast import Forecast, base_date_time, is_notable_weather, pick_forecast
 from app.engine.geo import dfs_xy_conv
 from app.engine.itinerary import (
@@ -57,6 +58,7 @@ from app.models import (
     ItineraryItem,
     PlaceRef,
     PlaceResult,
+    ROUTE_DISCLAIMER,
     RouteMode,
     RouteOption,
     ScheduleEvent,
@@ -321,10 +323,25 @@ class TripService:
         unresolved = [e.place for e, ref in zip(ordered, refs) if e.place and ref is None]
         if start_from and resolved.get(start_from) is None:
             unresolved.append(start_from)
+        # 좌표를 특정 못 한 장소는 이동 계산에서 조용히 빠진다 → 왜 빠졌는지·무엇을 하면 되는지
+        # message로 안내(R1: 호스트가 일정 제목에서 추출한 place가 지오코딩 실패하는 최빈 케이스).
+        message = (
+            "다음 장소는 위치를 특정하지 못해 이동 계산에서 제외했어요: "
+            f"{', '.join(unresolved)}. 정확한 역명이나 주소를 알려주시면 이동까지 다시 계산해드릴게요."
+            if unresolved
+            else None
+        )
         return Itinerary(
             items=items,
             unresolved=unresolved,
+            message=message,
             briefing=itinerary_briefing(items, start_from_name=start_from),
+            display=itinerary_display(
+                items,
+                start_from_name=start_from,
+                unresolved=unresolved,
+                disclaimer=ROUTE_DISCLAIMER,
+            ),
         )
 
     async def find_available_slot(
@@ -387,6 +404,16 @@ class TripService:
             notes.append("각 일정이 언제 끝나는지(종료 시각) 알려주시면 그 사이 빈 시간을 찾아드릴게요.")
         if any(e.place is None for e in ordered):
             notes.append("장소가 지정되지 않은 일정이 있어, 그 앞뒤 구간은 빈 시간 계산에서 제외했어요.")
+        # 장소 문자열은 있으나 좌표를 특정 못 한 일정은 앞뒤 구간이 조용히 빠진다 → 이유·조치 안내
+        # (R1 발견 1: 제목에서 추출된 place가 지오코딩 실패. place=None과 별개 케이스).
+        unresolved_places = list(
+            dict.fromkeys(e.place for e in ordered if e.place and resolved.get(e.place) is None)
+        )
+        if unresolved_places:
+            notes.append(
+                "다음 장소는 위치를 특정하지 못해 그 앞뒤 구간을 빈 시간 계산에서 제외했어요: "
+                f"{', '.join(unresolved_places)}. 정확한 역명이나 주소를 알려주시면 다시 계산해드릴게요."
+            )
         message = " ".join(notes) or None
         return SlotResult(
             place=new_ref,

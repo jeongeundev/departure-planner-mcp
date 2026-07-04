@@ -95,6 +95,39 @@ def test_plan_description_leads_with_briefing_and_offers_calendar():
     assert "briefing" in _PLAN_DESC and "calendar_suggestion" in _PLAN_DESC
 
 
+def test_review_description_guides_trigger_chaining_and_no_invented_place():
+    # review_schedule 설명(R1 발견 2): 한국어 트리거 병기 + 캘린더 체이닝 + place 날조 금지.
+    from app.server import _REVIEW_DESC
+
+    assert len(_REVIEW_DESC) <= 1024
+    assert "일정 정리" in _REVIEW_DESC and "일정 브리핑" in _REVIEW_DESC  # 한국어 트리거 병기
+    assert "calendar tool" in _REVIEW_DESC  # 캘린더에서 먼저 가져와 넘기라는 체이닝
+    assert "never invent" in _REVIEW_DESC  # place 날조 금지
+
+
+def test_server_instructions_guide_calendar_chaining():
+    # 서버 안내: 하루 정리/브리핑 요청 시 캘린더 도구에서 일정을 먼저 가져와 review_schedule에 넘기라는 취지.
+    assert "review_schedule" in SERVER_INSTRUCTIONS
+    assert "calendar tool" in SERVER_INSTRUCTIONS
+
+
+def test_server_instructions_print_display_verbatim():
+    # 서버 안내: display 블록이 있으면 briefing 대신 그대로(verbatim) 출력하라 — 리드 문장 중복 방지.
+    assert "display" in SERVER_INSTRUCTIONS and "verbatim" in SERVER_INSTRUCTIONS
+    assert "whole answer body instead" in SERVER_INSTRUCTIONS
+    assert "already includes the briefing" in SERVER_INSTRUCTIONS
+
+
+def test_review_description_prints_display_verbatim():
+    # review_schedule 설명: 반환된 display 블록을 그대로 출력하라고 안내 + 1024 가드 + "kakao" 부재.
+    from app.server import _REVIEW_DESC
+
+    assert len(_REVIEW_DESC) <= 1024
+    assert "kakao" not in _REVIEW_DESC.lower()
+    assert "`display`" in _REVIEW_DESC and "verbatim" in _REVIEW_DESC
+    assert "Lead with the briefing sentence" not in _REVIEW_DESC  # 구 문구 교체 확인
+
+
 class _EchoService:
     """도구 글루가 서비스로 인자를 제대로 넘기는지 검증용(쿼리 echo)."""
 

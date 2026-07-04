@@ -188,6 +188,8 @@ class Itinerary(BaseModel):
     message: str | None = None
     # 호스트 LLM이 거의 그대로 인용할 비서 문장(ADR-017). 이동 구간 있을 때만, need_events면 None.
     briefing: str | None = None
+    # 호스트가 그대로 출력할 완제품 브리핑 블록(마크다운, ADR-019). need_events면 None.
+    display: str | None = None
     disclaimer: str = ROUTE_DISCLAIMER
 
 

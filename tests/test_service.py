@@ -537,10 +537,27 @@ async def test_review_schedule_fills_briefing():
     assert plan.briefing is not None and "2건 일정" in plan.briefing
 
 
+async def test_review_schedule_fills_display():
+    # 정상 응답엔 호스트가 그대로 출력할 완제품 display 블록이 채워진다(ADR-017).
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
+    plan = await svc.review_schedule(events, start_from="집")
+    assert plan.display is not None
+    assert plan.display.startswith("📅 일정 브리핑")
+    # 헤더는 일정 제목 우선("신림 미팅"), 여행 라인 A→B는 장소명("신림역") — 리드 문장에서 확인.
+    assert "1. 13:00 신림 미팅" in plan.display and "✅ 오늘 핵심" in plan.display
+    assert "집 → 신림역" in plan.display
+
+
 async def test_review_schedule_no_events_need_events():
     plan = await _service().review_schedule(None)
     assert plan.status == "need_events" and plan.items == []
     assert plan.briefing is None  # need_events면 message가 담당, 비서 문장 없음
+    assert plan.display is None  # need_events면 완제품 블록도 없음
 
 
 async def test_review_schedule_unresolved_place():
@@ -549,6 +566,33 @@ async def test_review_schedule_unresolved_place():
     plan = await svc.review_schedule(events, start_from="없는집")
     assert "없는역" in plan.unresolved and "없는집" in plan.unresolved
     assert plan.items[0].leg is None  # 해소 못 한 장소는 구간 없음
+
+
+async def test_review_schedule_unresolved_fills_message():
+    # 정상(status=ok) 응답이라도 특정 못 한 장소가 있으면 왜 빠졌는지 message로 안내(R1 발견 1).
+    # 호스트가 일정 제목에서 "신도림"·"친구" 같은 place를 넘겨 지오코딩 실패하는 최빈 케이스.
+    events = [
+        ScheduleEvent(title="신도림 약속", place="신도림", start=datetime(2026, 6, 30, 13, 0)),
+        ScheduleEvent(title="친구 약속", place="친구", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
+    plan = await svc.review_schedule(events)
+    assert plan.status == "ok"
+    assert "신도림" in plan.unresolved and "친구" in plan.unresolved
+    assert plan.message is not None
+    assert "신도림" in plan.message and "친구" in plan.message
+
+
+async def test_review_schedule_all_resolved_no_message():
+    # 특정 실패가 없으면 기존대로 message=None(불필요한 안내 없음).
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
+    plan = await svc.review_schedule(events, start_from="집")
+    assert plan.unresolved == [] and plan.message is None
 
 
 async def test_review_schedule_geocode_memoized():
@@ -639,6 +683,21 @@ async def test_find_slot_missing_end_notes_limitation():
     res = await svc.find_available_slot("강남역", 60, events=events)
     assert res.slots == []
     assert res.message and "종료" in res.message  # 침묵하지 않고 이유를 안내
+
+
+async def test_find_slot_unresolved_event_place_notes_limitation():
+    # 일정에 장소 문자열은 있으나 좌표를 특정 못 하면 그 앞뒤 구간이 조용히 빠진다 →
+    # 침묵 대신 이유를 message로 안내(R1 발견 1의 find_available_slot 대응).
+    events = [
+        ScheduleEvent(title="강남", place="강남역",
+                      start=datetime(2026, 6, 30, 11, 0), end=datetime(2026, 6, 30, 11, 30)),
+        ScheduleEvent(title="친구 약속", place="친구",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 13, 30)),
+        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
+    res = await svc.find_available_slot("신림역", 60, events=events)
+    assert res.message and "친구" in res.message
 
 
 class CoordAwareRouter:
