@@ -95,6 +95,8 @@ class WeatherResult(BaseModel):
     weather: WeatherInfo | None = None
     # weather=None의 사유. 조회 자체를 안 한 경우(장소 미특정)만 None.
     weather_status: WeatherStatus | None = None
+    # 호스트 LLM이 거의 그대로 인용할 비서 문장(ADR-017). weather 있을 때만 채움, 없으면 None.
+    briefing: str | None = None
     disclaimer: str = DISCLAIMER
 
 
@@ -118,6 +120,20 @@ class RouteOption(BaseModel):
     note: str | None = None  # 심야·저빈도 경고 등
 
 
+class CalendarSuggestion(BaseModel):
+    """호스트가 세션에 있는 캘린더 도구로 일정/알림 등록을 제안할 수 있는 재료.
+
+    서버가 직접 등록하지 않는다(무상태·읽기전용) — 캘린더 등록은 호스트와 캘린더 도구의
+    몫이다(ADR-012 소스/엔진 분리의 연장, ADR-017). 필드는 캘린더 이벤트에 매핑되게 명명.
+    """
+
+    title: str
+    start: KstDateTime
+    end: KstDateTime
+    location: str | None = None
+    memo: str
+
+
 class DeparturePlan(BaseModel):
     """plan_departure 응답. recommended(최소시간) + 큐레이션 대안 + 날씨 안내."""
 
@@ -129,6 +145,10 @@ class DeparturePlan(BaseModel):
     weather: WeatherInfo | None = None
     # 도착지 날씨=None의 사유. 조회 자체를 안 한 경우(장소 미특정)만 None.
     weather_status: WeatherStatus | None = None
+    # 호스트 LLM이 거의 그대로 인용할 비서 문장(ADR-017). recommended 있을 때만 채움.
+    briefing: str | None = None
+    # 호스트가 캘린더 도구로 등록을 제안할 재료(서버는 등록 안 함). recommended 있을 때만.
+    calendar_suggestion: CalendarSuggestion | None = None
     unresolved: list[str] = Field(default_factory=list)  # 좌표 특정 못 한 장소 query
     disclaimer: str = ROUTE_DISCLAIMER
 
@@ -166,6 +186,8 @@ class Itinerary(BaseModel):
     unresolved: list[str] = Field(default_factory=list)
     status: str = "ok"  # ok | need_events
     message: str | None = None
+    # 호스트 LLM이 거의 그대로 인용할 비서 문장(ADR-017). 이동 구간 있을 때만, need_events면 None.
+    briefing: str | None = None
     disclaimer: str = ROUTE_DISCLAIMER
 
 
@@ -184,4 +206,6 @@ class SlotResult(BaseModel):
     unresolved: list[str] = Field(default_factory=list)
     status: str = "ok"  # ok | need_events
     message: str | None = None
+    # 호스트 LLM이 거의 그대로 인용할 비서 문장(ADR-017). 슬롯 있을 때만, 없으면 message가 담당.
+    briefing: str | None = None
     disclaimer: str = ROUTE_DISCLAIMER

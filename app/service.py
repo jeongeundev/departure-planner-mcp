@@ -23,6 +23,12 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from app.engine.briefing import (
+    departure_briefing,
+    itinerary_briefing,
+    slot_briefing,
+    weather_briefing,
+)
 from app.engine.buffer import BufferPolicy, compute_buffer
 from app.engine.forecast import Forecast, base_date_time, is_notable_weather, pick_forecast
 from app.engine.geo import dfs_xy_conv
@@ -45,6 +51,7 @@ from app.engine.schedule import (
 from app.matching import MatchResult, match_place
 from app.models import (
     AvailableSlot,
+    CalendarSuggestion,
     DeparturePlan,
     Itinerary,
     ItineraryItem,
@@ -211,6 +218,25 @@ class TripService:
                 recommended = option
             else:
                 alternatives.append(option)
+        # 비서 문장·캘린더 재료는 추천 경로가 있을 때만(없으면 구조화 필드가 사유를 설명, ADR-017).
+        briefing: str | None = None
+        calendar: CalendarSuggestion | None = None
+        if recommended is not None:
+            briefing = departure_briefing(
+                destination_name=dest_ref.name,
+                arrive_by=arrive,
+                recommended=recommended,
+                weather=weather,
+            )
+            calendar = CalendarSuggestion(
+                title=f"이동: {origin_ref.name} → {dest_ref.name}",
+                start=recommended.recommended_departure,
+                end=arrive,
+                location=dest_ref.name,
+                memo=" / ".join(
+                    p for p in (recommended.path_summary, recommended.timing_summary) if p
+                ),
+            )
         return DeparturePlan(
             arrive_by=arrive,
             origin=origin_ref,
@@ -219,6 +245,8 @@ class TripService:
             alternatives=alternatives,
             weather=weather,
             weather_status=weather_status,
+            briefing=briefing,
+            calendar_suggestion=calendar,
         )
 
     async def get_weather(self, place: str, at_time: datetime) -> WeatherResult:
@@ -231,7 +259,10 @@ class TripService:
             match.confident, _as_naive_kst(at_time), timeout=_STANDALONE_WEATHER_TIMEOUT
         )
         return WeatherResult(
-            place=match.confident, weather=weather, weather_status=weather_status
+            place=match.confident,
+            weather=weather,
+            weather_status=weather_status,
+            briefing=weather_briefing(match.confident.name, weather) if weather else None,
         )
 
     async def review_schedule(
@@ -290,7 +321,11 @@ class TripService:
         unresolved = [e.place for e, ref in zip(ordered, refs) if e.place and ref is None]
         if start_from and resolved.get(start_from) is None:
             unresolved.append(start_from)
-        return Itinerary(items=items, unresolved=unresolved)
+        return Itinerary(
+            items=items,
+            unresolved=unresolved,
+            briefing=itinerary_briefing(items, start_from_name=start_from),
+        )
 
     async def find_available_slot(
         self,
@@ -353,7 +388,12 @@ class TripService:
         if any(e.place is None for e in ordered):
             notes.append("장소가 지정되지 않은 일정이 있어, 그 앞뒤 구간은 빈 시간 계산에서 제외했어요.")
         message = " ".join(notes) or None
-        return SlotResult(place=new_ref, slots=slots, message=message)
+        return SlotResult(
+            place=new_ref,
+            slots=slots,
+            message=message,
+            briefing=slot_briefing(slots, duration_minutes),
+        )
 
     async def _leg_route(
         self, frm: PlaceRef | None, to: PlaceRef | None, arrive_by: datetime

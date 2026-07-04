@@ -18,7 +18,13 @@ from app.models import (
     SlotResult,
     WeatherResult,
 )
-from app.server import EXPECTED_TOOL_NAMES, SERVER_NAME, build_server, create_service
+from app.server import (
+    EXPECTED_TOOL_NAMES,
+    SERVER_INSTRUCTIONS,
+    SERVER_NAME,
+    build_server,
+    create_service,
+)
 from app.service import TripService
 
 
@@ -72,6 +78,21 @@ async def test_descriptions_bounded_and_branded():
 def test_server_is_stateless():
     # PlayMCP는 무상태 요구.
     assert _server().settings.stateless_http is True
+
+
+def test_server_instructions_frame_assistant_without_kakao():
+    # 서버 수준 안내(ADR-017): 비서 프레이밍 + briefing 우선. "kakao"·특정 캘린더 제품명 금지.
+    server = _server()
+    assert server.instructions == SERVER_INSTRUCTIONS
+    assert "kakao" not in SERVER_INSTRUCTIONS.lower()
+    assert "briefing" in SERVER_INSTRUCTIONS and "calendar_suggestion" in SERVER_INSTRUCTIONS
+
+
+def test_plan_description_leads_with_briefing_and_offers_calendar():
+    # plan_departure 설명이 briefing 우선 인용 + calendar_suggestion 제안을 유도해야 한다.
+    from app.server import _PLAN_DESC
+
+    assert "briefing" in _PLAN_DESC and "calendar_suggestion" in _PLAN_DESC
 
 
 class _EchoService:
