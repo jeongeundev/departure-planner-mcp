@@ -5,11 +5,15 @@ review_schedule 응답의 구조화 필드를 호스트 LLM이 재조립하다 �
 (ADR-017 연장). briefing.py는 '이모지 없는 문장' 계약이라 이모지를 쓰는 display는 별도 모듈로
 분리한다(리드 문장만 briefing.itinerary_briefing을 재사용 — 엔진→엔진 import).
 
-타임라인 계약: 각 구간은 '출발 행(🚶) → 이벤트 행(📍)' 순의 단일 섹션으로 이어지고, 이벤트
-행의 시각이 도착 목표를 담당한다(별도 '예상 도착' 행 없음). 모든 수치·시각은 호출부가 넘긴
-기존 필드 값을 그대로 쓰고 여기서 재계산하지 않는다. 러시아워·배차 간격 판정은 정보성 안내일
-뿐 버퍼·출발시각 산식에는 전혀 영향을 주지 않는다(ADR-007 — 분 가산·시각 계산 금지). 조사-
-중립(동적 이름 뒤 은/는/이/가 금지)은 briefing 규칙을 계승한다.
+타임라인 계약: 각 구간은 '출발 행(🚶) → (경로 상세) → 이벤트 행(📍)' 순의 단일 섹션으로
+이어지고, 이벤트 행의 시각이 도착 목표를 담당한다(별도 '예상 도착' 행 없음). 출발 행은
+'출발지 → 도착지'를 항상 표기하고(첫 구간은 start_from, 중간 구간은 직전 도착지), 경로 상세가
+있으면 '  - 경로: …' 하위 줄로 붙인다. 요약은 '⏰ 출발 시각' 섹션으로 구간별 출발 시각을 낸다
+(display v3 — R4 피드백). 모든 수치·시각은 호출부가 넘긴 기존 필드 값을 그대로 쓰고 여기서
+재계산하지 않는다. 러시아워·배차 간격 판정은 정보성 안내일 뿐 버퍼·출발시각 산식에는 전혀
+영향을 주지 않는다(ADR-007 — 분 가산·시각 계산 금지). ODsay 출처 표기는 참고 마지막 불릿
+끝 괄호로 축약한다(단독 푸터 줄 없음). 조사-중립(동적 이름 뒤 은/는/이/가 금지)은 briefing
+규칙을 계승한다.
 """
 
 from __future__ import annotations
@@ -85,16 +89,22 @@ def _event_row(item: ItineraryItem) -> str:
     return row
 
 
-def _departure_row(item: ItineraryItem, origin: str | None) -> str:
-    """출발 행 — '- HH:MM 🚶 출발(origin?) → 목적지 (수단 N분 · 여유 M분)'.
+def _leg_origin(items: list[ItineraryItem], i: int, start_from_name: str | None) -> str:
+    """구간 i의 출발지 이름 — 첫 구간은 start_from(없으면 '출발지'), 중간은 직전 도착지."""
+    return (start_from_name or "출발지") if i == 0 else _item_name(items[i - 1])
 
-    구분자는 정확히 ' · '(공백+가운뎃점+공백), 괄호 앞 공백 1개. origin은 첫 구간에만.
+
+def _departure_row(items: list[ItineraryItem], i: int, start_from_name: str | None) -> str:
+    """출발 행 — '- HH:MM 🚶 출발지 → 도착지 (수단 N분 · 여유 M분)'. 출발지는 항상 표기.
+
+    구분자는 정확히 ' · '(공백+가운뎃점+공백), 괄호 앞 공백 1개.
     """
+    item = items[i]
     leg = item.leg
     dep = _hhmm(item.depart_from_prev_at, item.arrive_by)
-    origin_part = f"({origin})" if origin else ""
+    origin = _leg_origin(items, i, start_from_name)
     return (
-        f"- {dep} 🚶 출발{origin_part} → {_item_name(item)} "
+        f"- {dep} 🚶 {origin} → {_item_name(item)} "
         f"({_mode_label(leg.mode)} {leg.total_time_min}분 · 여유 {leg.buffer_min}분)"
     )
 
@@ -115,35 +125,32 @@ def _advisory_bullets(items: list[ItineraryItem], leg_idxs: list[int]) -> list[s
     return bullets
 
 
-def _highlights(
+def _departure_summary(
     items: list[ItineraryItem],
     leg_idxs: list[int],
     start_from_name: str | None,
     unresolved: tuple[str, ...] | list[str],
 ) -> list[str]:
-    """'오늘 핵심' 불릿 — 전부 기존 필드 파생(날조 금지). 근거 없으면 항목 생략."""
+    """'⏰ 출발 시각' 불릿 — 구간별 출발 시각·구간(이동 정보 없이) + 빠듯/미특정 경고.
+
+    전부 기존 필드 파생(날조 금지). 출발 리스트·빠듯·미특정 중 하나라도 있어야 섹션이 렌더된다.
+    """
 
     def names(i: int) -> tuple[str, str]:
-        prev = (start_from_name or "출발지") if i == 0 else _item_name(items[i - 1])
-        return prev, _item_name(items[i])
+        return _leg_origin(items, i, start_from_name), _item_name(items[i])
 
     bullets: list[str] = []
-    # 최장 이동 구간 — 구간이 2개 이상일 때만(비교 대상이 있어야 '가장 길다'가 성립).
-    longest = None
-    if len(leg_idxs) >= 2:
-        longest = max(leg_idxs, key=lambda i: items[i].leg.total_time_min)
-        a, b = names(longest)
-        bullets.append(f"{a} → {b} 이동({items[longest].leg.total_time_min}분)이 가장 길어요.")
-    # 실현 불가(빠듯) 구간이 있으면 최우선 경고. 없으면 최장 구간(≥2)의 출발 시각을 안내 —
-    # 최장 구간 불릿과 짝이라 문맥이 자연스럽다. 구간 1개면 리드 문장이 이미 첫 출발을 말해 생략.
+    # 구간별 출발 시각·구간만(수단·여유 등 이동 정보는 타임라인이 담당 — 요약은 짧게).
+    for i in leg_idxs:
+        a, b = names(i)
+        dep = _hhmm(items[i].depart_from_prev_at, items[i].arrive_by)
+        bullets.append(f"{dep} {a} → {b}")
+    # 실현 불가(빠듯) 구간은 별도 경고로 재차 강조(첫 구간이 빠듯할 수도 있어 요약과 별개).
     tight = next((i for i in leg_idxs if not items[i].feasible), None)
     if tight is not None:
         a, b = names(tight)
         hhmm = items[tight].depart_from_prev_at.strftime("%H:%M")
         bullets.append(f"{a} → {b} 구간이 빠듯해요 — {hhmm}에는 나서야 해요.")
-    elif longest is not None:
-        hhmm = items[longest].depart_from_prev_at.strftime("%H:%M")
-        bullets.append(f"{hhmm} 전에는 이동을 시작해야 해요.")
     if unresolved:
         # 사실만 말하면 사용자가 "왜 빠졌지"에서 멈춘다(R3 실측) — 회복 경로를 함께 안내.
         bullets.append(
@@ -177,11 +184,14 @@ def itinerary_display(
     if lead:  # 이동 구간이 없으면 None → 생략
         sections.append(lead)
 
-    # 타임라인 단일 섹션: 각 구간은 출발 행 → (경고) → 이벤트 행 순. 비단조여도 재정렬 금지.
+    # 타임라인 단일 섹션: 각 구간은 출발 행 → (경로 상세) → (경고) → 이벤트 행 순. 재정렬 금지.
     rows: list[str] = []
     for i, it in enumerate(items):
         if i in leg_idxs:
-            rows.append(_departure_row(it, origin=start_from_name if i == 0 else None))
+            rows.append(_departure_row(items, i, start_from_name))
+            path_summary = getattr(it.leg, "path_summary", None)
+            if path_summary:  # 어떻게 가는지 — 승하차역·노선 요약을 하위 줄로(R4 피드백)
+                rows.append(f"  - 경로: {path_summary}")
             seen: set[str] = set()  # leg.note==item.note 중복 승계 방지
             for note in (it.leg.note, it.note):
                 if note and note not in seen:
@@ -190,14 +200,14 @@ def itinerary_display(
         rows.append(_event_row(it))
     sections.append("\n".join(rows))
 
-    highlights = _highlights(items, leg_idxs, start_from_name, unresolved)
-    if highlights:
-        sections.append("✅ 오늘 핵심\n" + "\n".join(f"- {b}" for b in highlights))
+    summary = _departure_summary(items, leg_idxs, start_from_name, unresolved)
+    if summary:
+        sections.append("⏰ 출발 시각\n" + "\n".join(f"- {b}" for b in summary))
     if start_from_name is None:  # 출발지 미제공이면 첫 구간 계산 유도
         sections.append("💡 출발지를 알려주시면 첫 일정까지의 이동도 계산해 드려요.")
 
     notes = _advisory_bullets(items, leg_idxs) + [disclaimer]  # 조건부 먼저, 정적 disclaimer 마지막
+    if attribution:  # ODsay ToS 출처 표기 — 마지막 불릿 끝 괄호로 축약(단독 푸터 줄 없음)
+        notes[-1] = f"{notes[-1]} ({attribution})"
     sections.append("⚠️ 참고\n" + "\n".join(f"- {b}" for b in notes))
-    if attribution:  # ODsay ToS 출처 표기 — 맨 끝 단독 푸터 한 줄
-        sections.append(attribution)
     return "\n\n".join(sections)
