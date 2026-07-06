@@ -93,7 +93,7 @@
 4. **모호한 장소 되묻기** → `search_place`: "시청역이 어디야?" → 단일특정 안 되고 후보 여러 개(전국 시청역) 되물음(ADR-009).
 5. **날씨 단독 조회** → `get_weather`: "오늘 저녁 7시 강남역 날씨 어때?" → 단기예보 슬롯(강수확률·기온), 지평 밖이면 확인 불가(날조 금지).
 
-### 본선 로드맵 — 일정 비서 티어 2 (ADR-024, 심사 제출 후 착수)
+### 확장 로드맵 — Calendar-backed Schedule Assistant (티어 2, ADR-024)
 - [ ] 톡캘린더 REST **scope 권한 신청**(승인 지연 리스크 — 선행 필수)
 - [ ] `CalendarClient` 인터페이스 + 1차 구현체 `KakaoTalkCalendarClient`(조회 — 티어 1 읽기 조언)
 - [ ] `CalendarSource`로 `need_events` 자리 채움(기존 5개 tool 계약 불변·익명 모드 보존)
