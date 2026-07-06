@@ -5,20 +5,29 @@ review_schedule 응답의 구조화 필드를 호스트 LLM이 재조립하다 �
 (ADR-017 연장). briefing.py는 '이모지 없는 문장' 계약이라 이모지를 쓰는 display는 별도 모듈로
 분리한다(리드 문장만 briefing.itinerary_briefing을 재사용 — 엔진→엔진 import).
 
-모든 수치·시각은 호출부가 넘긴 기존 필드 값을 그대로 쓰고 여기서 재계산하지 않는다(예상
-도착만 arrive_by − buffer_min 산술 파생 = 출발+이동시간과 동치). 조사-중립(동적 이름 뒤
-은/는/이/가 금지)은 briefing 규칙을 계승한다.
+타임라인 계약: 각 구간은 '출발 행(🚶) → 이벤트 행(📍)' 순의 단일 섹션으로 이어지고, 이벤트
+행의 시각이 도착 목표를 담당한다(별도 '예상 도착' 행 없음). 모든 수치·시각은 호출부가 넘긴
+기존 필드 값을 그대로 쓰고 여기서 재계산하지 않는다. 러시아워·배차 간격 판정은 정보성 안내일
+뿐 버퍼·출발시각 산식에는 전혀 영향을 주지 않는다(ADR-007 — 분 가산·시각 계산 금지). 조사-
+중립(동적 이름 뒤 은/는/이/가 금지)은 briefing 규칙을 계승한다.
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, time
 from typing import TYPE_CHECKING
 
 from app.engine.briefing import _item_name, itinerary_briefing
+from app.engine.buffer import BufferPolicy
 
 if TYPE_CHECKING:  # 타입 힌트만 — 엔진은 Pydantic 모델을 런타임 의존하지 않는다(덕타이핑).
     from app.models import ItineraryItem
+
+_MODE_LABELS = {"subway": "지하철", "bus": "버스", "mixed": "대중교통"}
+# 수도권 출근/퇴근 첨두 시간대 — 정보성 판정(분 가산 없음).
+_RUSH_WINDOWS = ((time(7, 0), time(9, 0)), (time(17, 30), time(19, 30)))
+# leg당 배차대기 상한(ADR-014)과 동일 임계값을 배차 경고 기준으로도 재사용(단일 출처).
+_LONG_HEADWAY_MIN = BufferPolicy().headway_cap_min
 
 
 def _hhmm(dt: datetime, ref: datetime) -> str:
@@ -40,23 +49,70 @@ def _header_label(item: ItineraryItem) -> str:
     return "일정"
 
 
-def _event_block(n: int, item: ItineraryItem) -> str:
-    """이벤트 1건 블록 — 번호·도착시각·라벨 + (이동 있으면) 출발·도착·이동·여유·경고 하위 줄."""
-    arrive = item.arrive_by
-    lines = [f"{n}. {arrive.strftime('%H:%M')} {_header_label(item)}"]
+def _mode_label(mode) -> str:
+    """RouteMode → 한글 라벨. RouteMode는 (str, Enum)이라 멤버 해시가 str 키와 어긋나므로
+    반드시 .value로 조회한다(Enum 멤버를 str 키 dict에 그대로 넣으면 miss)."""
+    return _MODE_LABELS.get(getattr(mode, "value", mode), "이동")
+
+
+def _overlaps_rush_hour(depart: datetime, arrive: datetime) -> bool:
+    """주중(월–금)이고 [depart, arrive]가 러시아워 창과 겹치면 True(정보성 판정, 분 가산 없음).
+
+    자정 넘김 대비 depart/arrive 양 날짜를 각각 검사하고 주말 날짜는 건너뛴다. 겹침 판정은
+    (depart < 창끝 and arrive > 창시작) — 경계 정시 접촉(도착=창시작·출발=창끝)은 미겹침.
+    """
+    for d in {depart.date(), arrive.date()}:
+        if d.weekday() >= 5:  # 주말 날짜는 skip
+            continue
+        for win_start, win_end in _RUSH_WINDOWS:
+            start = datetime.combine(d, win_start)
+            end = datetime.combine(d, win_end)
+            if depart < end and arrive > start:
+                return True
+    return False
+
+
+def _event_row(item: ItineraryItem) -> str:
+    """이벤트 행 — '- HH:MM 📍 라벨' + (place.name이 라벨과 다를 때만) ' — 장소명'.
+
+    라벨=장소명일 땐 접미를 생략해 '신림역 — 신림역' 중복을 막는다.
+    """
+    label = _header_label(item)
+    row = f"- {item.arrive_by:%H:%M} 📍 {label}"
+    place = item.place
+    if place is not None and place.name and place.name != label:
+        row += f" — {place.name}"
+    return row
+
+
+def _departure_row(item: ItineraryItem, origin: str | None) -> str:
+    """출발 행 — '- HH:MM 🚶 출발(origin?) → 목적지 (수단 N분 · 여유 M분)'.
+
+    구분자는 정확히 ' · '(공백+가운뎃점+공백), 괄호 앞 공백 1개. origin은 첫 구간에만.
+    """
     leg = item.leg
-    if leg is not None and item.depart_from_prev_at is not None:
-        eta = arrive - timedelta(minutes=leg.buffer_min)  # 출발+이동시간과 동치
-        lines += [
-            f"- 출발: {_hhmm(item.depart_from_prev_at, arrive)}",
-            f"- 예상 도착: {_hhmm(eta, arrive)}",
-            f"- 이동 시간: {leg.total_time_min}분",
-            f"- 여유 시간: {leg.buffer_min}분",
-        ]
-        for note in (leg.note, item.note):  # 심야/배차·과거·겹침 경고 승계(동일 문구 dedupe)
-            if note and f"- ⚠️ {note}" not in lines:
-                lines.append(f"- ⚠️ {note}")
-    return "\n".join(lines)
+    dep = _hhmm(item.depart_from_prev_at, item.arrive_by)
+    origin_part = f"({origin})" if origin else ""
+    return (
+        f"- {dep} 🚶 출발{origin_part} → {_item_name(item)} "
+        f"({_mode_label(leg.mode)} {leg.total_time_min}분 · 여유 {leg.buffer_min}분)"
+    )
+
+
+def _advisory_bullets(items: list[ItineraryItem], leg_idxs: list[int]) -> list[str]:
+    """정보성 참고 불릿 — 러시아워/배차 간격은 bool 판정만(분 가산·시각 계산 금지, ADR-007)."""
+    bullets: list[str] = []
+    if any(
+        _overlaps_rush_hour(items[i].depart_from_prev_at, items[i].arrive_by)
+        for i in leg_idxs
+    ):
+        bullets.append("출퇴근 혼잡 시간대 이동이 있어요. 여유를 더 두세요.")
+    if any(
+        max(getattr(items[i].leg, "transit_intervals", ()) or (), default=0) >= _LONG_HEADWAY_MIN
+        for i in leg_idxs
+    ):
+        bullets.append("배차 간격이 긴 노선이 있어 대기가 길 수 있어요.")
+    return bullets
 
 
 def _highlights(
@@ -99,11 +155,12 @@ def itinerary_display(
     start_from_name: str | None = None,
     unresolved: tuple[str, ...] | list[str] = (),
     disclaimer: str,
+    attribution: str | None = None,
 ) -> str | None:
     """하루 타임라인을 호스트가 그대로 출력할 완제품 블록으로. items가 비면 None.
 
-    이동 구간이 하나도 없어도 이벤트 블록만으로 생성한다(일정 나열 가치는 있음). disclaimer는
-    순수성 유지를 위해 인자로 받는다(모델 상수를 엔진이 import하지 않음).
+    이동 구간이 하나도 없어도 이벤트 행만으로 생성한다(일정 나열 가치는 있음). disclaimer·
+    attribution은 순수성 유지를 위해 인자로 받는다(모델 상수를 엔진이 import하지 않음).
     """
     if not items:
         return None
@@ -115,9 +172,28 @@ def itinerary_display(
     lead = itinerary_briefing(items, start_from_name=start_from_name)
     if lead:  # 이동 구간이 없으면 None → 생략
         sections.append(lead)
-    sections += [_event_block(n, it) for n, it in enumerate(items, start=1)]
+
+    # 타임라인 단일 섹션: 각 구간은 출발 행 → (경고) → 이벤트 행 순. 비단조여도 재정렬 금지.
+    rows: list[str] = []
+    for i, it in enumerate(items):
+        if i in leg_idxs:
+            rows.append(_departure_row(it, origin=start_from_name if i == 0 else None))
+            seen: set[str] = set()  # leg.note==item.note 중복 승계 방지
+            for note in (it.leg.note, it.note):
+                if note and note not in seen:
+                    seen.add(note)
+                    rows.append(f"  - ⚠️ {note}")
+        rows.append(_event_row(it))
+    sections.append("\n".join(rows))
+
     highlights = _highlights(items, leg_idxs, start_from_name, unresolved)
     if highlights:
         sections.append("✅ 오늘 핵심\n" + "\n".join(f"- {b}" for b in highlights))
-    sections.append(f"⚠️ 참고\n{disclaimer}")
+    if start_from_name is None:  # 출발지 미제공이면 첫 구간 계산 유도
+        sections.append("💡 출발지를 알려주시면 첫 일정까지의 이동도 계산해 드려요.")
+
+    notes = _advisory_bullets(items, leg_idxs) + [disclaimer]  # 조건부 먼저, 정적 disclaimer 마지막
+    sections.append("⚠️ 참고\n" + "\n".join(f"- {b}" for b in notes))
+    if attribution:  # ODsay ToS 출처 표기 — 맨 끝 단독 푸터 한 줄
+        sections.append(attribution)
     return "\n\n".join(sections)

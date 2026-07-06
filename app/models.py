@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, PlainSerializer, WithJsonSchema
 
 DISCLAIMER = "시간표 기반 참고치이며 실시간 교통·연착·막차에 따라 다를 수 있으니 여유를 두세요."
 ROUTE_DISCLAIMER = DISCLAIMER + " 경로 정보 powered by ODsay."
+ODSAY_ATTRIBUTION = "powered by ODsay"  # ODsay ToS 출처 표기 의무 — display 블록 푸터용.
 
 _KST_TZ = timezone(timedelta(hours=9))
 
@@ -118,6 +119,8 @@ class RouteOption(BaseModel):
     timing_summary: str | None = None  # 역산 한 줄 "21:00 도착 - 이동 19분 - 여유 5분 = 20:36 출발"
     feasible: bool = True
     note: str | None = None  # 심야·저빈도 경고 등
+    # 대중교통 leg별 배차간격(분, ODsay intervalTime 유래) — 조언 근거용(버퍼 계산엔 미사용).
+    transit_intervals: tuple[int, ...] = ()
 
 
 class CalendarSuggestion(BaseModel):
