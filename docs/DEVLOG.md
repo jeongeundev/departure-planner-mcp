@@ -319,3 +319,56 @@ place 날조 금지("omit place when unknown — never invent one"). ⓓ **자�
 (ADR-019) — 예선 기준을 "단독 사용 완결 브리핑"으로 재설정하며 서버가 📅 브리핑 블록 전체를
 만들어 verbatim 출력 유도. briefing/calendar_suggestion(ADR-017, main 기머지)은 재배포에 동반
 탑재된다. R2 재실측은 단독 시나리오(자연어 일정 나열) 중심으로 진행 예정.
+
+## 2026-07-06 — PlayMCP R2 실측(재배포 후) → 피드백 3건 → 개입(ADR-020·021)
+
+R1 개입을 실은 이미지를 재배포(digest f1fbb24e)하고, PlayMCP 호스트에서 데모 프롬프트 2번
+("내일 일정 정리해줘 — 오전 10시 신도림 약속, 오후 1시 강남역 미팅, 오후 5시 판교역 회의")을
+라이브로 돌렸다. **R1 개입 기준 3종은 모두 통과** — ① review_schedule 한 방 호출로 완결,
+② display 블록 거의 verbatim 출력, ③ 제목 추출 place "신도림"이 신도림역(SW8)으로 승격(ADR-018
+폴백 작동, unresolved 0). 여기까지는 성공. 다만 **표현·완결성에서 피드백 3건**이 나왔고,
+방향은 사용자 AskUserQuestion(타임라인 vs 표 vs 현행 개선 / 푸터 강등 vs 제거 / 비차단 vs 차단)으로
+좁혔다.
+
+**관찰 1 — 출발 시각이 하위 불릿에 숨는다.** ADR-019 display는 이벤트별 **번호 블록**이라,
+정작 사용자가 제일 궁금한 "지금 언제 나가야 하나"인 출발 시각이 각 블록 안쪽 불릿에 파묻혔다
+("감이 안 잡힌다"). → 번호 블록을 **시간순 타임라인**으로 재설계(`engine/display.py` 재작성,
+ADR-020). 각 구간을 `- HH:MM 🚶 출발 …` 행 + (⚠️note) + `- HH:MM 📍 이벤트 …` 행으로 이어
+붙여 **출발 시각을 최상위 행**으로 끌어올리고, 별도 "예상 도착" 행은 제거했다(이벤트 행 시각이
+도착 목표를 겸함).
+
+**관찰 2 — "⚠️ 참고"가 정적이다.** disclaimer 한 줄뿐이라 러시아워·긴 배차 같은 **그날 실제
+조건**을 반영하지 못했다. → 참고를 **조건부 정보성 조언 불릿 + 정적 disclaimer**로 확장:
+러시아워(주중 07:00–09:00·17:30–19:30 창과 leg 구간 [출발, 도착] 겹침)·긴 배차(leg의
+`max(transit_intervals)` ≥ `BufferPolicy().headway_cap_min`(15분))일 때만 "여유를 더 두세요"·
+"대기가 길 수 있어요"를 붙인다. 근거 운반을 위해 `RouteOption.transit_intervals`(ODsay
+`intervalTime` 유래)를 응답까지 스레딩했다. **핵심 제약: 판정은 bool 정보성뿐 — 버퍼·출발시각
+산식은 전혀 건드리지 않는다**(ADR-007 정신). ADR-014가 배차 note를 itinerary에서 껐던 건
+"버퍼에 안 넣은 위험만 경고하는 불일치" 방지였는데, 여기선 산식을 안 바꾸고 **정보로만** 안내해
+그 원칙과 충돌하지 않는다 — day-level 조언에 한해 의도적으로 완화한 것.
+
+**관찰 3 — ODsay 표기가 본문을 어지럽힌다.** "경로 정보 powered by ODsay"가 곳곳에 끼어 브리핑
+발화를 산만하게 했다. ODsay ToS상 출처 표기는 **의무**라 제거는 못 하지만, 사용자 결정대로
+**강등**을 골랐다 — 본문에서 빼고 display 맨 끝 단독 푸터 한 줄("powered by ODsay",
+`ODSAY_ATTRIBUTION` 상수)로 내렸다. 구조화 `disclaimer` 필드·상수는 계약 유지를 위해 불변.
+
+**관찰 4 — 출발지 없으면 첫 구간이 조용히 사라진다.** 하루 일정에 집→첫 일정 출발지가 없으면
+그 구간 이동 계산이 침묵으로 빠졌다(R1 발견 17의 unresolved 침묵과 같은 계열). **왜 차단이
+아니라 넛지인가**: start_from은 없어도 **이벤트 간(첫 일정 이후) 계산은 정상 성립**한다
+(events가 아예 없어야 계산 불가인 need_events와 다른 점). 차단형 `need_start_from` status는
+왕복을 1회 늘리고 부분 타임라인을 통째로 버려 '한 방 완결 브리핑' 기준과 충돌 → 기각. 대신
+**물어보되 막지 않는 넛지**(ADR-021): `_REVIEW_DESC` 재작성 + `SERVER_INSTRUCTIONS` 한 문장 +
+`start_from` inputSchema description으로 호스트가 출발지를 먼저 묻게 유도하고, 그래도 없이 오면
+정상 응답 + message·display에 "출발지를 알려주시면 첫 일정까지의 이동도 계산해 드려요."(💡 줄)를
+실어 침묵을 해소했다.
+
+**함정 3가지.** ⓐ `RouteMode`가 `(str, Enum)`이라 멤버를 그대로 str 키 dict(`_MODE_LABELS`)에
+넣으면 해시가 어긋나 **miss** — `getattr(mode, "value", mode)`로 `.value` 조회하도록 고정.
+ⓑ `_REVIEW_DESC`가 1,024자 한도에 걸려, 출발지 선질문 문장을 넣으면서 다른 표현을 압축해
+**1,019자**로 재작성(넘으면 PlayMCP "정보 불러오기" 실패). ⓒ 러시아워 비교에서 `datetime.combine`
+naive datetime과 비교하는데, `KstDateTime`이 **내부적으로 naive KST 규약**(직렬화 시에만 +09:00,
+ADR/PROGRESS 참조)이라 tz-aware↔naive 비교 예외 없이 안전했다.
+
+스키마 확장(하위호환)이라 PlayMCP 재등록 불필요, KC 재배포만으로 반영. R3 실측은 새 타임라인의
+verbatim 렌더링(⚠️ note 불릿 들여쓰기 생존)·참고 불릿 조건 노출·호스트의 출발지 선질문 여부를
+확인할 예정. 브랜치 `feat/r2-interventions`.
