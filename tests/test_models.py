@@ -54,6 +54,17 @@ def test_defaults_are_safe_empty():
     assert plan.unresolved == []
 
 
+def test_route_option_transit_intervals_default_and_json():
+    # 배차간격은 조언 근거용(버퍼 미사용). 기본은 빈 튜플, JSON 직렬화는 list.
+    r = RouteOption(mode=RouteMode.SUBWAY, total_time_min=19, walk_min=3, transfer_count=0)
+    assert r.transit_intervals == ()
+    r2 = RouteOption(
+        mode=RouteMode.BUS, total_time_min=25, walk_min=5, transfer_count=1,
+        transit_intervals=(8, 12),
+    )
+    assert r2.model_dump(mode="json")["transit_intervals"] == [8, 12]
+
+
 def test_route_option_serializes():
     r = RouteOption(
         mode=RouteMode.SUBWAY,

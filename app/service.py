@@ -53,12 +53,13 @@ from app.matching import MatchResult, match_place
 from app.models import (
     AvailableSlot,
     CalendarSuggestion,
+    DISCLAIMER,
     DeparturePlan,
     Itinerary,
     ItineraryItem,
+    ODSAY_ATTRIBUTION,
     PlaceRef,
     PlaceResult,
-    ROUTE_DISCLAIMER,
     RouteMode,
     RouteOption,
     ScheduleEvent,
@@ -325,12 +326,18 @@ class TripService:
             unresolved.append(start_from)
         # 좌표를 특정 못 한 장소는 이동 계산에서 조용히 빠진다 → 왜 빠졌는지·무엇을 하면 되는지
         # message로 안내(R1: 호스트가 일정 제목에서 추출한 place가 지오코딩 실패하는 최빈 케이스).
-        message = (
-            "다음 장소는 위치를 특정하지 못해 이동 계산에서 제외했어요: "
-            f"{', '.join(unresolved)}. 정확한 역명이나 주소를 알려주시면 이동까지 다시 계산해드릴게요."
-            if unresolved
-            else None
-        )
+        # start_from 미제공이면 첫 일정까지의 첫 구간이 조용히 빠진다 → 비차단 넛지로 유도
+        # (R2: 하루 일정에 첫 구간이 조용히 빠지는 문제 — ADR-021). display의 넛지 조건
+        # (start_from_name is None)과 일치하도록 service가 넘기는 값 기준으로 맞춘다.
+        parts = []
+        if unresolved:
+            parts.append(
+                "다음 장소는 위치를 특정하지 못해 이동 계산에서 제외했어요: "
+                f"{', '.join(unresolved)}. 정확한 역명이나 주소를 알려주시면 이동까지 다시 계산해드릴게요."
+            )
+        if start_from is None:
+            parts.append("출발지(start_from)를 알려주시면 첫 일정까지의 이동도 계산해 드려요.")
+        message = " ".join(parts) or None
         return Itinerary(
             items=items,
             unresolved=unresolved,
@@ -340,7 +347,8 @@ class TripService:
                 items,
                 start_from_name=start_from,
                 unresolved=unresolved,
-                disclaimer=ROUTE_DISCLAIMER,
+                disclaimer=DISCLAIMER,
+                attribution=ODSAY_ATTRIBUTION,
             ),
         )
 
@@ -559,6 +567,7 @@ def _to_option(
             night_departure=_is_night_time(ranked.departure),
             include_headway=True,  # 배차대기 버퍼를 적용한 경로라 배차 안내도 함께
         ),
+        transit_intervals=route.transit_intervals,
     )
 
 
@@ -587,6 +596,7 @@ def _leg_option(route: RouteInput, timing: LegResult, policy: BufferPolicy | Non
         last_station=route.last_station,
         feasible=timing.feasible,
         note=_route_note(route),
+        transit_intervals=route.transit_intervals,
     )
 
 

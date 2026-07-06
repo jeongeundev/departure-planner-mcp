@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from app.engine.schedule import RouteInput
-from app.models import PlaceRef, ScheduleEvent, WeatherStatus
+from app.models import ROUTE_DISCLAIMER, PlaceRef, ScheduleEvent, WeatherStatus
 from app.service import TripService
 from app.services.kma_client import KmaApiError, KmaClient
 from app.services.odsay_client import OdsayApiError
@@ -383,6 +383,7 @@ async def test_plan_surfaces_interval_headway():
     assert rec.buffer_breakdown.get("headway") == 15
     assert rec.buffer_min == 5 + 15
     assert "배차" in (rec.note or "")
+    assert rec.transit_intervals == (15,)  # _to_option이 라우터 배차간격을 응답에 노출
 
 
 async def test_plan_warns_when_interval_over_cap():
@@ -548,9 +549,89 @@ async def test_review_schedule_fills_display():
     plan = await svc.review_schedule(events, start_from="집")
     assert plan.display is not None
     assert plan.display.startswith("📅 일정 브리핑")
-    # 헤더는 일정 제목 우선("신림 미팅"), 여행 라인 A→B는 장소명("신림역") — 리드 문장에서 확인.
-    assert "1. 13:00 신림 미팅" in plan.display and "✅ 오늘 핵심" in plan.display
+    # 타임라인 이벤트 행: 제목 우선("신림 미팅") + place.name이 다르면 접미(" — 신림역").
+    assert "- 13:00 📍 신림 미팅 — 신림역" in plan.display and "✅ 오늘 핵심" in plan.display
     assert "집 → 신림역" in plan.display
+
+
+async def test_review_schedule_nudges_without_start_from():
+    # start_from 미제공이면 첫 구간이 조용히 빠진다 → 비차단 넛지(message + display, ADR-021).
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
+    plan = await svc.review_schedule(events)
+    assert plan.message is not None and "출발지" in plan.message
+    assert plan.display is not None
+    assert "💡" in plan.display and "출발지" in plan.display
+
+
+async def test_review_schedule_no_nudge_with_start_from():
+    # start_from을 주면 첫 구간이 계산되므로 넛지를 넣지 않는다(message None, display에 💡 부재).
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
+    plan = await svc.review_schedule(events, start_from="집")
+    assert plan.message is None  # 넛지도 unresolved 안내도 없음
+    assert plan.display is not None and "💡" not in plan.display
+
+
+async def test_review_schedule_display_attribution_footer():
+    # ODsay ToS 출처 표기는 display 맨 끝 단독 푸터로, 본문 참고 불릿엔 넣지 않는다.
+    # 필드 disclaimer(ROUTE_DISCLAIMER)는 기존 계약 유지 — display 주입 교체가 필드를 건드리지 않음.
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
+    plan = await svc.review_schedule(events, start_from="집")
+    assert plan.display is not None
+    assert plan.display.endswith("powered by ODsay")
+    assert "경로 정보 powered by ODsay" not in plan.display  # 본문(⚠️ 참고)엔 부재
+    assert plan.disclaimer == ROUTE_DISCLAIMER  # 응답 필드 불변 가드
+
+
+def _headway_route():
+    """배차간격이 긴(20분) 지하철 구간 — SUBWAY와 동일 시간·환승이라 출발시각은 불변."""
+    return RouteInput(
+        mode="subway", total_time_min=19, walk_min=5, transfer_count=1,
+        first_station="신정", last_station="신도림", transit_intervals=(20,),
+    )
+
+
+async def test_review_schedule_headway_advisory():
+    # 라우터가 준 배차간격이 leg 상한(15분)을 넘으면 display 참고에 배차 안내 불릿을 넣는다.
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([_headway_route()]))
+    plan = await svc.review_schedule(events, start_from="집")
+    assert plan.display is not None and "배차 간격" in plan.display
+    # 대조: 배차간격 없는 경로면 안내 부재.
+    svc2 = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
+    plan2 = await svc2.review_schedule(events, start_from="집")
+    assert plan2.display is not None and "배차 간격" not in plan2.display
+
+
+async def test_review_schedule_leg_exposes_intervals():
+    # _leg_option이 라우터 배차간격을 각 구간 leg에 스레딩한다(display 조언·호스트 노출 근거).
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([_headway_route()]))
+    plan = await svc.review_schedule(events, start_from="집")
+    legs = [it.leg for it in plan.items if it.leg is not None]
+    assert legs and all(leg.transit_intervals == (20,) for leg in legs)
 
 
 async def test_review_schedule_no_events_need_events():

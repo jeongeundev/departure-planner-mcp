@@ -101,8 +101,19 @@ def test_review_description_guides_trigger_chaining_and_no_invented_place():
 
     assert len(_REVIEW_DESC) <= 1024
     assert "일정 정리" in _REVIEW_DESC and "일정 브리핑" in _REVIEW_DESC  # 한국어 트리거 병기
+    assert "하루 계획" in _REVIEW_DESC  # 한국어 트리거 병기
     assert "calendar tool" in _REVIEW_DESC  # 캘린더에서 먼저 가져와 넘기라는 체이닝
     assert "never invent" in _REVIEW_DESC  # place 날조 금지
+
+
+def test_review_description_asks_for_start_from():
+    # ADR-021: 호출 전 출발지를 묻고 start_from으로 넘기라는 유도 + 미제공 시 첫 구간 생략 안내.
+    from app.server import _REVIEW_DESC
+
+    assert "start_from" in _REVIEW_DESC
+    assert "ask" in _REVIEW_DESC.lower()  # 사용자에게 출발지를 물어보라는 유도
+    assert "first event" in _REVIEW_DESC  # 미제공 시 첫 일정까지의 이동 구간이 빠진다는 안내
+    assert len(_REVIEW_DESC) <= 1024  # PlayMCP 1,024자 한도 유지
 
 
 def test_server_instructions_guide_calendar_chaining():
@@ -126,6 +137,24 @@ def test_review_description_prints_display_verbatim():
     assert "kakao" not in _REVIEW_DESC.lower()
     assert "`display`" in _REVIEW_DESC and "verbatim" in _REVIEW_DESC
     assert "Lead with the briefing sentence" not in _REVIEW_DESC  # 구 문구 교체 확인
+
+
+async def test_review_start_from_param_has_description():
+    # ADR-021: start_from 파라미터에 inputSchema description이 붙어 호스트 LLM이 출발지를
+    # 물어 넘기도록 유도해야 한다(FastMCP가 Field description을 property로 반영).
+    tools = await _server().list_tools()
+    review = next(t for t in tools if t.name == "review_schedule")
+    props = review.inputSchema["properties"]
+    assert "start_from" in props
+    desc = props["start_from"].get("description", "")
+    assert "depart" in desc.lower()  # 출발지(departs from) 관련 안내가 담겼는지
+    assert "first event" in desc  # 미제공 시 첫 구간 잠금 해제 안내
+
+
+def test_server_instructions_ask_start_from():
+    # 서버 안내: 하루 정리 시 출발지가 대화에 없으면 먼저 묻고 start_from으로 넘기라는 문장 추가.
+    assert "start_from" in SERVER_INSTRUCTIONS
+    assert "departure point" in SERVER_INSTRUCTIONS
 
 
 class _EchoService:
