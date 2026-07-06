@@ -14,10 +14,10 @@
 2. 환경: `.venv` 없으면 `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"`.
 3. API 키 3종(`.env`, gitignore) — 아래 "핵심 컨텍스트" 참고. 자동로드 없음 → API 명령 앞 `set -a; source .env; set +a`.
 4. 상태 확인: `.venv/bin/pytest -q && .venv/bin/ruff check .`
-5. **다음 세션 = 확장 로드맵 Phase A 착수**(`DeparturePlanner` 추출, 동작 변화 0). 아래 "확장 로드맵"을 **TDD(테스트 먼저)** 로, Phase마다 gate 통과 → 커밋 → **STOP·승인 대기**(다음 Phase 자동 진행 금지).
+5. **다음 = 확장 로드맵 Phase B 착수**(`TimelineItem[]` + `CalendarSource` seam, additive). Phase A(`DeparturePlanner` 추출) 완료. 아래 "확장 로드맵"을 **TDD(테스트 먼저)** 로, Phase마다 gate 통과 → 커밋 → **STOP·승인 대기**(다음 Phase 자동 진행 금지).
 
 ## 현재 상태 (스냅샷)
-- **읽기 5도구 구현·배포 완료**: `search_place`·`plan_departure`·`get_weather`·`review_schedule`·`find_available_slot`. 232 tests green, ruff clean.
+- **읽기 5도구 구현·배포 완료**: `search_place`·`plan_departure`·`get_weather`·`review_schedule`·`find_available_slot`. 241 tests green, ruff clean.
 - **배포 파이프라인 가동 중** — ghcr(private, 키 baked) → KC(Kakao Cloud) digest 지정 재배포 → 공개 Endpoint. 절차는 `docs/DEPLOY.md`.
 - **핫패스 SLA**: 실측 ~0.5–0.7s(p99 3s 여유), 라이브 검증 반복 완료.
 - 상세 문제 해결 서사(발견 1~20, R1~R4 실측 라운드, display v1→v3 반복)는 `docs/DEVLOG.md` 참조 — 이 파일은 그 결과만 요약한다.
@@ -36,10 +36,10 @@
 
 **[병행 트랙]** 톡캘린더 REST **scope 권한 신청** — Phase A 착수와 **동시 제출**(외부 승인 지연이 최장 리드타임, Phase C 진입 블로커).
 
-### Phase A — `DeparturePlanner` 추출 (behavior-preserving, ADR-025 ⓗ) `refactor/departure-planner`
-- [ ] 변경범위: 신규 `app/planner.py`(이동 계산 공통 레이어) + `TripService` 위임 전환. 엔진 순수함수(rank_routes/build_itinerary/find_slots)·기존 tool 계약은 불변. `_to_option`/`_leg_option` 중복은 통합 않고 이사만(과잉 추상화 금지).
-- [ ] gate: **동작 변화 0** — 기존 232 tests **무수정** 통과(+신규 test_planner) · ruff clean · 5도구 스키마 diff 0.
-- [ ] 커밋: `refactor(planner):` 추출 → `refactor(service):` 위임 배선 → `docs:` 코드 맵 반영.
+### Phase A — `DeparturePlanner` 추출 (behavior-preserving, ADR-025 ⓗ) ✅ 완료 `refactor/departure-planner`
+- [x] 변경범위: 신규 `app/planner.py`(이동 계산 공통 레이어) + `TripService` 위임 전환. 엔진 순수함수(rank_routes/build_itinerary/find_slots)·기존 tool 계약은 불변. `_to_option`/`_leg_option` 중복은 통합 않고 이사만(과잉 추상화 금지).
+- [x] gate: **동작 변화 0** — 기존 232 tests **무수정** 통과(+신규 test_planner 9 = 241) · ruff clean · 5도구 스키마 diff 0.
+- [x] 커밋: `refactor(planner):`(a8873b0) 추출 → `refactor(service):`(53f41c8) 위임 배선 → `docs:`(29d03d0) 코드 맵 반영.
 
 ### Phase B — `TimelineItem[]` + `CalendarSource` seam (additive) `feat/timeline-calendar-seam`
 - [ ] 변경범위: `TimelineItem` 모델 + `Itinerary.timeline` 필드 **추가**(`itinerary_display` 렌더러·포맷 불변, ADR-025 ⓕ). `CalendarSource`(읽기 Protocol `fetch_events`) + `ManualCalendarSource`(events 인자 어댑터). `TripService(calendar_source=None)` keyword 주입, `need_events` 자리 폴백(기존 계약·익명 모드 보존). `CalendarWriter`는 여기서 정의 안 함(Phase D).
