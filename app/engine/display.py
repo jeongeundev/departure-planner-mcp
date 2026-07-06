@@ -145,7 +145,11 @@ def _highlights(
         hhmm = items[longest].depart_from_prev_at.strftime("%H:%M")
         bullets.append(f"{hhmm} 전에는 이동을 시작해야 해요.")
     if unresolved:
-        bullets.append(f"위치 미특정으로 이동 계산에서 제외: {', '.join(unresolved)}")
+        # 사실만 말하면 사용자가 "왜 빠졌지"에서 멈춘다(R3 실측) — 회복 경로를 함께 안내.
+        bullets.append(
+            f"위치 미특정으로 이동 계산에서 제외: {', '.join(unresolved)}"
+            " — 정확한 역명·주소를 알려주시면 다시 계산해요."
+        )
     return bullets
 
 

@@ -123,7 +123,12 @@ def test_unresolved_line_present():
     out = itinerary_display(
         items, start_from_name="집", unresolved=["신도림", "친구"], disclaimer=DISCLAIMER
     )
-    assert "- 위치 미특정으로 이동 계산에서 제외: 신도림, 친구" in out
+    # 사실 + 회복 유도(정확한 이름을 주면 재계산)를 한 불릿에 — R3 실측: 사실만 말하면
+    # 사용자가 "왜 빠졌지"에서 멈춘다.
+    assert (
+        "- 위치 미특정으로 이동 계산에서 제외: 신도림, 친구"
+        " — 정확한 역명·주소를 알려주시면 다시 계산해요." in out
+    )
 
 
 def test_leg_and_item_notes_carried():
