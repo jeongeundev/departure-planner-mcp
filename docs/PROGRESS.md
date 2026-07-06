@@ -14,7 +14,7 @@
 2. 환경: `.venv` 없으면 `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"`.
 3. API 키 3종(`.env`, gitignore) — 아래 "핵심 컨텍스트" 참고. 자동로드 없음 → API 명령 앞 `set -a; source .env; set +a`.
 4. 상태 확인: `.venv/bin/pytest -q && .venv/bin/ruff check .`
-5. **다음 = 확장 로드맵 Phase B 착수**(`TimelineItem[]` + `CalendarSource` seam, additive). Phase A(`DeparturePlanner` 추출) 완료. 아래 "확장 로드맵"을 **TDD(테스트 먼저)** 로, Phase마다 gate 통과 → 커밋 → **STOP·승인 대기**(다음 Phase 자동 진행 금지).
+5. **다음 = 확장 로드맵 Phase C** — 단, **진입 게이트(OAuth 스모크, docs 커밋만·코드 착수 금지)** 통과가 선행. Phase A(`DeparturePlanner` 추출)·B(`TimelineItem[]`+`CalendarSource` seam) 완료. 아래 "확장 로드맵"을 **TDD(테스트 먼저)** 로, Phase마다 gate 통과 → 커밋 → **STOP·승인 대기**(다음 Phase 자동 진행 금지).
 
 ## 현재 상태 (스냅샷)
 - **읽기 5도구 구현·배포 완료**: `search_place`·`plan_departure`·`get_weather`·`review_schedule`·`find_available_slot`. 241 tests green, ruff clean.
@@ -41,10 +41,10 @@
 - [x] gate: **동작 변화 0** — 기존 232 tests **무수정** 통과(+신규 test_planner 9 = 241) · ruff clean · 5도구 스키마 diff 0.
 - [x] 커밋: `refactor(planner):`(a8873b0) 추출 → `refactor(service):`(53f41c8) 위임 배선 → `docs:`(29d03d0) 코드 맵 반영.
 
-### Phase B — `TimelineItem[]` + `CalendarSource` seam (additive) `feat/timeline-calendar-seam`
-- [ ] 변경범위: `TimelineItem` 모델 + `Itinerary.timeline` 필드 **추가**(`itinerary_display` 렌더러·포맷 불변, ADR-025 ⓕ). `CalendarSource`(읽기 Protocol `fetch_events`) + `ManualCalendarSource`(events 인자 어댑터). `TripService(calendar_source=None)` keyword 주입, `need_events` 자리 폴백(기존 계약·익명 모드 보존). `CalendarWriter`는 여기서 정의 안 함(Phase D).
-- [ ] gate: 기존 전체 무수정 통과(특히 display 스냅샷) · 응답 diff=`timeline` 필드 추가뿐 · ruff clean.
-- [ ] 커밋: `feat(review):` TimelineItem → `feat(calendar):` CalendarSource seam.
+### Phase B — `TimelineItem[]` + `CalendarSource` seam (additive) ✅ 완료 `feat/timeline-calendar-seam`
+- [x] 변경범위: `TimelineItem` 모델 + `Itinerary.timeline` 필드 **추가**(`itinerary_display` 렌더러·포맷 불변, ADR-025 ⓕ). `CalendarSource`(읽기 Protocol `fetch_events`) + `ManualCalendarSource`(events 인자 어댑터). `TripService(calendar_source=None)` keyword 주입, `need_events` 자리 폴백(기존 계약·익명 모드 보존). `CalendarWriter`는 여기서 정의 안 함(Phase D).
+- [x] gate: 기존 전체 무수정 통과(특히 display 스냅샷) · 응답 diff=`timeline` 필드 추가뿐(inputSchema·server.py 불변) · ruff clean(총 250 tests).
+- [x] 커밋: `feat(review):`(a8b4e3d) TimelineItem → `feat(calendar):`(f2f4d5e) CalendarSource seam.
 
 ### Phase C — [진입 게이트: OAuth 스모크] → 캘린더 실연동 (티어 1) `feat/talk-calendar-read`
 - [ ] **진입 게이트(코드 아님·docs 커밋만)**: OAuth 토큰 획득 → `talk_calendar` scope 확인 → calendar list 조회 → events location·UTC포맷 실측 → **PlayMCP→서버 토큰 전달 방식** 실측 → 서브캘린더 API·description 반환 범위 실측 → unlink 콜백 지원 확인 → `stateless_http`+auth 미들웨어 공존 확인. **통과 전 구현 착수 금지.**
@@ -82,7 +82,7 @@
 - **plan_departure의 위상**: legacy 아님 — Calendar-backed 구조에서도 핵심 이동 계산 엔진(ADR-024 ⓖ).
 
 ## 잔여 운영 항목
-- [ ] ODsay 허용 IP 추가 등록 — 현재 `210.109.82.101` 등록·인증 통과, `210.109.54.0/24` 추가분은 ODsay에 문의 중.
+- [x] ODsay 허용 IP — **추가 등록 불필요**(ODsay 회신 확인). 현재 `210.109.82.101` 등록·인증 통과 상태로 충분.
 - [x] API 키 3종 발급·`.env` 반영(ODsay·카카오 로컬·기상청 단기예보).
 - [x] ghcr PAT(`write:packages`)·KC 콘솔 등록.
 
