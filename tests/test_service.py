@@ -603,6 +603,55 @@ async def test_review_schedule_builds_timeline():
     assert plan.items[0].leg.path_summary == "신정 -[수도권 2호선]- 신도림"
 
 
+async def test_review_schedule_timeline_flattens_travel_and_schedule():
+    # TimelineItem[]은 이동·일정을 시간순으로 펼친 평면 표현(ADR-025 ⓕ). items는 '일정+직전이동'을
+    # 한 칸에 묶지만 timeline은 [travel, schedule, travel, schedule]로 편다.
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
+    plan = await svc.review_schedule(events, start_from="집")
+    assert [t.kind.value for t in plan.timeline] == ["travel", "schedule", "travel", "schedule"]
+    # 첫 이동: 집(12:33 출발) → 신림역(13:00 도착), 경로 상세·실현가능성 포함
+    tv0 = plan.timeline[0]
+    assert tv0.start == datetime(2026, 6, 30, 12, 33) and tv0.end == datetime(2026, 6, 30, 13, 0)
+    assert tv0.origin is not None and tv0.origin.name == "집"
+    assert tv0.place is not None and tv0.place.name == "신림역"
+    assert tv0.leg is not None and tv0.leg.path_summary == "신정 -[수도권 2호선]- 신도림"
+    assert tv0.feasible is True
+    # 첫 일정: 13:00~14:00 신림 미팅, 이동 필드 없음
+    sc0 = plan.timeline[1]
+    assert sc0.title == "신림 미팅" and sc0.place.name == "신림역"
+    assert sc0.start == datetime(2026, 6, 30, 13, 0) and sc0.end == datetime(2026, 6, 30, 14, 0)
+    assert sc0.leg is None and sc0.origin is None
+    # 둘째 이동: 신림역 → 판교역, 16:33 출발
+    tv1 = plan.timeline[2]
+    assert tv1.origin.name == "신림역" and tv1.place.name == "판교역"
+    assert tv1.start == datetime(2026, 6, 30, 16, 33)
+    # 마지막 일정: 종료 미상 → end None
+    assert plan.timeline[3].title == "판교 미팅" and plan.timeline[3].end is None
+
+
+async def test_review_schedule_timeline_omits_travel_without_leg():
+    # start_from 미제공 → 첫 구간 이동이 없다 → 타임라인은 [schedule, travel, schedule].
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
+    plan = await svc.review_schedule(events)
+    assert [t.kind.value for t in plan.timeline] == ["schedule", "travel", "schedule"]
+
+
+async def test_review_schedule_need_events_empty_timeline():
+    # need_events면 타임라인도 비어 있다(기존 계약 보존).
+    plan = await _service().review_schedule(None)
+    assert plan.status == "need_events" and plan.timeline == []
+
+
 async def test_review_schedule_fills_briefing():
     events = [
         ScheduleEvent(title="신림 미팅", place="신림역",

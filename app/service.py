@@ -52,6 +52,8 @@ from app.models import (
     PlaceResult,
     ScheduleEvent,
     SlotResult,
+    TimelineItem,
+    TimelineKind,
     WeatherInfo,
     WeatherResult,
     WeatherStatus,
@@ -295,6 +297,33 @@ class TripService:
             )
             for e, ref, ch, t in zip(ordered, refs, chosen, timings)
         ]
+        # 이동·일정을 시간순으로 펼친 평면 뷰(ADR-025 ⓕ). items가 '일정+직전이동'을 한 칸에
+        # 묶는 반면 timeline은 [이동, 일정]로 편다 — 이동은 leg 있을 때만(첫 구간·시간블록은 생략).
+        # 타이밍/충돌 note는 이동에 귀속(경로 경고는 leg.note로 이미 노출). display 렌더러는 불변.
+        timeline: list[TimelineItem] = []
+        for e, ref, frm, item in zip(ordered, refs, froms, items):
+            if item.leg is not None:
+                timeline.append(
+                    TimelineItem(
+                        kind=TimelineKind.TRAVEL,
+                        start=item.depart_from_prev_at,
+                        end=item.arrive_by,
+                        origin=frm,
+                        place=ref,
+                        leg=item.leg,
+                        feasible=item.feasible,
+                        note=item.note,
+                    )
+                )
+            timeline.append(
+                TimelineItem(
+                    kind=TimelineKind.SCHEDULE,
+                    start=item.arrive_by,
+                    end=_as_naive_kst(e.end) if e.end else None,
+                    title=e.title,
+                    place=ref,
+                )
+            )
         unresolved = [e.place for e, ref in zip(ordered, refs) if e.place and ref is None]
         if start_from and resolved.get(start_from) is None:
             unresolved.append(start_from)
@@ -314,6 +343,7 @@ class TripService:
         message = " ".join(parts) or None
         return Itinerary(
             items=items,
+            timeline=timeline,
             unresolved=unresolved,
             message=message,
             briefing=itinerary_briefing(items, start_from_name=start_from),

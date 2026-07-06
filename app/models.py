@@ -182,10 +182,38 @@ class ItineraryItem(BaseModel):
     note: str | None = None  # 과거·일정 겹침 경고
 
 
+class TimelineKind(str, Enum):
+    """TimelineItem 종류 — 일정(약속) vs 이동(구간)."""
+
+    SCHEDULE = "schedule"
+    TRAVEL = "travel"
+
+
+class TimelineItem(BaseModel):
+    """review_schedule 타임라인의 한 칸 — 일정(schedule) 또는 이동(travel), 시간순 병합.
+
+    ItineraryItem이 '일정 + 직전 이동'을 한 칸에 묶는 반면, TimelineItem[]은 이동과 일정을
+    시간순으로 펼친 평면 표현이다(ADR-025 ⓕ) — LLM·자동화가 문자열 파싱 없이 소비한다.
+    `itinerary_display` 렌더러는 그대로 존속하며, 이 모델은 대체가 아닌 추가 데이터 계층이다.
+    """
+
+    kind: TimelineKind
+    start: KstDateTime  # travel=출발시각 / schedule=일정 시작(도착 목표)
+    end: KstDateTime | None = None  # travel=도착시각 / schedule=일정 종료(있으면)
+    title: str | None = None  # schedule 제목(없으면 None). travel은 origin·place로 표현
+    origin: PlaceRef | None = None  # travel 출발지 (schedule=None)
+    place: PlaceRef | None = None  # travel 도착지 / schedule 장소
+    leg: RouteOption | None = None  # travel 경로 상세(mode·시간·여유·note). schedule=None
+    feasible: bool = True  # travel: 제때 출발 가능 여부
+    note: str | None = None  # 과거·겹침·경로 경고
+
+
 class Itinerary(BaseModel):
     """review_schedule 응답. status=need_events면 호스트가 일정을 채워 재호출."""
 
     items: list[ItineraryItem] = Field(default_factory=list)
+    # 이동·일정을 시간순으로 펼친 평면 표현(ADR-025 ⓕ). items 파생 뷰 — display 렌더러는 존속.
+    timeline: list[TimelineItem] = Field(default_factory=list)
     unresolved: list[str] = Field(default_factory=list)
     status: str = "ok"  # ok | need_events
     message: str | None = None
