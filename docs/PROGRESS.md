@@ -70,7 +70,8 @@
   - [x] **ODsay 표기 푸터 강등**: "경로 정보 powered by ODsay"를 본문에서 빼고 display 맨 끝 단독 푸터 "powered by ODsay"(모델 `ODSAY_ATTRIBUTION`, ToS 유지). 구조화 `disclaimer` 필드·상수 불변.
   - [x] **start_from 비차단 넛지**(ADR-021): `_REVIEW_DESC` 재작성(1,019자)·`SERVER_INSTRUCTIONS` 한 문장·`start_from` Annotated/Field inputSchema description으로 출발지 선질문 유도 + 없이 오면 정상 응답 + message·display에 "출발지를 알려주시면…" 넛지(💡 줄). 차단형 `need_start_from`은 기각(부분 가치 상실).
   - 스키마 확장(하위호환) → PlayMCP 재등록 불필요, **KC 재배포만** 필요.
-- [ ] **재배포 → R3 실측** — R2 개입 반영 이미지 KC 재배포 후 라이브: ⓐ 새 **시간순 타임라인이 verbatim 렌더링**되는지(들여쓰기 ⚠️ note 불릿 생존 — 호스트 마크다운 재래핑 주의) ⓑ 러시아워·배차 참고 불릿이 조건 충족 시 노출되는지 ⓒ **호스트가 출발지를 먼저 묻는지**(start_from 넛지 작동). 통과 시 심사 요청 직행.
+- [x] **KC 재배포 + 라이브 검증 PASS(2026-07-06, PR #23 머지 반영)** — `scripts/deploy_build.sh` 빌드 → push 전 로컬 컨테이너 게이트(§1.5: search_place 401 아님·새 display 서빙) → ghcr push `ghcr.io/jeongeundev/eonjenaga@sha256:62a9e5b55469f8cf2e22e78928a3625a0656b5b0d7bcd5161e462238368991c6` → KC digest 지정 재배포. 공개 Endpoint 검증: tools/list 새 desc(1,019자·"ask the user where they start from"·start_from inputSchema description) · `review_schedule` **시간순 타임라인 display**(신도림/강남/판교 — 출발시각 12:27·16:40으로 R2 실측과 동일=산식 불변) + 💡 넛지(message 병행) + "powered by ODsay" 푸터 + `transit_intervals` 노출([5]·[8]분 — 15분 임계 미만이라 배차 불릿 없음, 정상). (구 digest `f1fbb24e…` 대체)
+- [ ] **R3 실측(PlayMCP AI 채팅)** — ⓐ 새 **시간순 타임라인이 verbatim 렌더링**되는지(들여쓰기 ⚠️ note 불릿 생존 — 호스트 마크다운 재래핑 주의) ⓑ 러시아워·배차 참고 불릿이 조건 충족 시 노출되는지(러시아워 걸린 일정으로 별도 시나리오) ⓒ **호스트가 출발지를 먼저 묻는지**(start_from 넛지 작동 — "집"만 답하면 지오코딩 실패 → 안내 문구로 회복하는지도 관찰). 통과 시 심사 요청 직행.
 - [ ] PlayMCP 콘솔 "새 MCP 서버 등록" → Endpoint URL 입력 → **"정보 불러오기" 성공** 확인.
 - [ ] **"임시 등록"** (⚠️ 이 단계에서 "등록 및 심사요청" 누르지 말 것) → "도구함에 추가".
 - [ ] **PlayMCP AI 채팅으로 충분히 테스트** → 통과 후에만 **"심사 요청"**(통상 1~2일·최대 7일, 반려 1회 여유).
