@@ -54,6 +54,30 @@ async def test_sends_kakaoak_header_and_query():
     assert seen["query"] == "신도림역"
 
 
+async def test_omits_category_group_code_by_default():
+    # 기본(미지정) 호출은 기존 요청과 동일해야 한다 — category_group_code 쿼리 부재.
+    seen = {}
+
+    async def handler(request):
+        seen["params"] = dict(request.url.params)
+        return httpx.Response(200, json=FIXTURE)
+
+    await _client(handler).search_keyword("강남")
+    assert "category_group_code" not in seen["params"]
+
+
+async def test_sends_category_group_code_when_given():
+    # SW8 재질의(동네명→역 승격 재료 공급)는 category_group_code를 쿼리로 전달한다.
+    seen = {}
+
+    async def handler(request):
+        seen["params"] = dict(request.url.params)
+        return httpx.Response(200, json=FIXTURE)
+
+    await _client(handler).search_keyword("강남", category_group_code="SW8")
+    assert seen["params"].get("category_group_code") == "SW8"
+
+
 async def test_search_address_maps_to_placeref():
     # 정식 주소 문자열 → 주소 검색 엔드포인트, road_address.building_name을 이름으로.
     async def handler(request):

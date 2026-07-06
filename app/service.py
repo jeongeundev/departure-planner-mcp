@@ -49,7 +49,7 @@ from app.engine.schedule import (
     recommend,
     timing_summary,
 )
-from app.matching import MatchResult, match_place
+from app.matching import SUBWAY_CATEGORY, MatchResult, match_place
 from app.models import (
     AvailableSlot,
     CalendarSuggestion,
@@ -89,7 +89,9 @@ _STANDALONE_WEATHER_TIMEOUT = httpx.Timeout(4.0, connect=1.0)
 class Geocoder(Protocol):
     """장소명 → 좌표 후보(카카오 로컬). 키워드 검색 주력 + 주소 검색 폴백."""
 
-    async def search_keyword(self, query: str, *, size: int = 15) -> list[PlaceRef]: ...
+    async def search_keyword(
+        self, query: str, *, size: int = 15, category_group_code: str | None = None
+    ) -> list[PlaceRef]: ...
 
     async def search_address(self, query: str, *, size: int = 10) -> list[PlaceRef]: ...
 
@@ -475,6 +477,16 @@ class TripService:
                 result = MatchResult(query=query, confident=addr[0])  # 주소 단일 특정
             elif addr:
                 result = MatchResult(query=query, candidates=addr)  # 여러 곳 → 되묻기
+        if result.confident is None:
+            # 동네·지역명("강남","판교")은 키워드 상위에 역이 안 잡혀 역 승격 폴백(ADR-018)이
+            # 재료 부족으로 굶는다(R3 실측) → SW8 카테고리 재질의 1회로 재료를 공급하고,
+            # 판정(base exact→군집→단일일 때만)은 기존 match_place를 그대로 재사용(ADR-022).
+            stations = await self._geocoder.search_keyword(
+                query, category_group_code=SUBWAY_CATEGORY
+            )
+            promoted = match_place(query, stations).confident
+            if promoted is not None:  # 승격 성공 시에만 교체 — 실패면 원 질의 되묻기 유지
+                result = MatchResult(query=query, confident=promoted)
         self._geocode_cache[query] = result
         return result
 

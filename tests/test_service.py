@@ -54,13 +54,18 @@ ARRIVE = datetime(2026, 6, 29, 21, 0)
 
 
 class FakeGeocoder:
-    def __init__(self, mapping, address_mapping=None):
+    def __init__(self, mapping, address_mapping=None, sw8_mapping=None):
         self.mapping = mapping
         self.address_mapping = address_mapping or {}
+        self.sw8_mapping = sw8_mapping or {}  # SW8 카테고리 재질의 응답
         self.calls = {}  # query → 호출 횟수(메모이즈 검증)
         self.address_calls = {}  # 주소 폴백 호출 횟수
+        self.sw8_calls = {}  # SW8 재질의 호출 횟수
 
-    async def search_keyword(self, query, *, size=15):
+    async def search_keyword(self, query, *, size=15, category_group_code=None):
+        if category_group_code is not None:  # SW8 재질의는 별도 풀·카운터
+            self.sw8_calls[query] = self.sw8_calls.get(query, 0) + 1
+            return self.sw8_mapping.get(query, [])
         self.calls[query] = self.calls.get(query, 0) + 1
         return self.mapping.get(query, [])
 
@@ -162,6 +167,75 @@ async def test_search_place_blank_query_skips_geocoding():
     res = await _service(geocoder=geo).search_place("   ")
     assert res.resolved is None and res.candidates == []
     assert geo.calls == {} and geo.address_calls == {}  # 지오코딩 호출 안 함
+
+
+# --- 동네·지역명 → SW8 카테고리 재질의 역 승격 (ADR-022) ---
+# "강남"·"판교" 등 동네명은 키워드 상위에 역이 안 잡혀(비역 후보) 역 승격 폴백(ADR-018)이
+# 재료 부족으로 굶는다 → SW8 재질의 1회로 재료 공급, 판정은 기존 match_place 재사용.
+GANGNAM_2 = PlaceRef(name="강남역 2호선", x=127.0276, y=37.4979, category="SW8")
+GANGNAM_SB = PlaceRef(name="강남역 신분당선", x=127.0281, y=37.4981, category="SW8")
+GANGNAM_STORE1 = PlaceRef(name="강남 카지노", x=127.020, y=37.500)  # 비역 후보(category None)
+GANGNAM_STORE2 = PlaceRef(name="강남 스퀘어", x=127.030, y=37.510)
+CITYHALL_SEOUL = PlaceRef(name="시청역", x=126.9779, y=37.5664, category="SW8")
+CITYHALL_BUSAN = PlaceRef(name="시청역", x=129.0750, y=35.1800, category="SW8")  # 원거리 군집
+CITYHALL_DAEJEON = PlaceRef(name="시청역", x=127.3850, y=36.3500, category="SW8")
+CITYHALL_PLAZA = PlaceRef(name="시청플라자", x=126.978, y=37.566)  # 비역 원 질의 후보
+CITYHALL_STORE = PlaceRef(name="시청부동산", x=126.979, y=37.567)
+
+
+async def test_match_promotes_area_to_station_via_sw8_requery():
+    # 키워드 "강남" 상위엔 역이 없어(비역 후보) 승격 폴백이 굶는다 → SW8 재질의로 강남역
+    # 후보(2호선·신분당선, ~같은 좌표)를 공급받아 base exact·단일 군집이면 강남역 승격.
+    geo = FakeGeocoder(
+        {"강남": [GANGNAM_STORE1, GANGNAM_STORE2]},
+        sw8_mapping={"강남": [GANGNAM_2, GANGNAM_SB]},
+    )
+    res = await _service(geocoder=geo).search_place("강남")
+    assert res.resolved is not None and res.resolved.name == "강남역"
+    assert geo.sw8_calls.get("강남") == 1
+
+
+async def test_match_keeps_asking_when_stations_scatter():
+    # SW8 재질의가 전국 '시청역'(서울/부산/대전, 원거리 3군집)이면 임의 선택 금지 →
+    # 승격 안 하고 원 질의 candidates(비역 후보)를 그대로 유지(재질의 후보로 안 덮음).
+    geo = FakeGeocoder(
+        {"시청": [CITYHALL_PLAZA, CITYHALL_STORE]},
+        sw8_mapping={"시청": [CITYHALL_SEOUL, CITYHALL_BUSAN, CITYHALL_DAEJEON]},
+    )
+    res = await _service(geocoder=geo).search_place("시청")
+    assert res.resolved is None
+    assert {c.name for c in res.candidates} == {"시청플라자", "시청부동산"}
+
+
+async def test_no_requery_when_confident():
+    # 키워드에서 바로 단일특정되면 SW8 재질의를 아예 하지 않는다(콜 로그로 검증).
+    geo = FakeGeocoder({"신도림역": [SINDORIM]}, sw8_mapping={"신도림역": [GANGNAM_2]})
+    res = await _service(geocoder=geo).search_place("신도림역")
+    assert res.resolved is not None and res.resolved.name == "신도림역"
+    assert geo.sw8_calls == {}
+
+
+async def test_no_requery_after_address_single():
+    # 키워드 실패(후보 0) → 주소 폴백 단일 특정 → SW8 재질의 안 함.
+    addr = "서울특별시 중구 세종대로 110"
+    geo = FakeGeocoder(
+        {addr: []}, address_mapping={addr: [CITYHALL]}, sw8_mapping={addr: [GANGNAM_2]}
+    )
+    res = await _service(geocoder=geo).search_place(addr)
+    assert res.resolved is not None and res.resolved.name == "서울특별시청"
+    assert geo.sw8_calls == {}
+
+
+async def test_requery_memoized():
+    # 같은 query 2회 resolve → keyword·SW8 각 1회(프로세스 캐시 히트).
+    geo = FakeGeocoder(
+        {"강남": [GANGNAM_STORE1, GANGNAM_STORE2]},
+        sw8_mapping={"강남": [GANGNAM_2, GANGNAM_SB]},
+    )
+    svc = _service(geocoder=geo)
+    await svc.search_place("강남")
+    await svc.search_place("강남")  # 두 번째는 프로세스 캐시 히트
+    assert geo.calls["강남"] == 1 and geo.sw8_calls["강남"] == 1
 
 
 # --- plan_departure ---
