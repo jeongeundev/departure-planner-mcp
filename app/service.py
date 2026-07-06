@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import date, datetime
 from typing import Callable, Protocol
 from zoneinfo import ZoneInfo
 
@@ -103,6 +103,31 @@ class WeatherSource(Protocol):
     ) -> list[dict]: ...
 
 
+class CalendarSource(Protocol):
+    """일정 이벤트 공급 포트(읽기, ADR-025 ⓑ). events 인자 미제공 시 이 소스가 채운다.
+
+    구현체: `ManualCalendarSource`(고정 events 어댑터) / (Phase C)`KakaoTalkCalendarSource`
+    (톡캘린더 REST). travel block은 `fetch_events`에서 기본 제외(되먹임 방지, ADR-025 ⓓ) —
+    구현체 책임이다. 쓰기(`CalendarWriter`)는 별도 Protocol로 Phase D에서 정의한다.
+    """
+
+    async def fetch_events(self, day: date | None = None) -> list[ScheduleEvent]: ...
+
+
+class ManualCalendarSource:
+    """명시적으로 넘긴 일정 리스트를 CalendarSource로 감싸는 어댑터(수동·익명 모드).
+
+    day는 무시하고 보관한 events를 그대로 돌려준다 — '호스트가 events 인자로 준 일정'과
+    '소스가 공급한 일정'을 동일 엔진에 태우는 이음매(ADR-012/025)의 최소 구현이다.
+    """
+
+    def __init__(self, events: list[ScheduleEvent]) -> None:
+        self._events = events
+
+    async def fetch_events(self, day: date | None = None) -> list[ScheduleEvent]:
+        return self._events
+
+
 def _now_kst() -> datetime:
     """현재 시각을 KST naive로(엔진 규약: naive=KST)."""
     return datetime.now(KST).replace(tzinfo=None)
@@ -126,12 +151,16 @@ class TripService:
         weather: WeatherSource,
         clock: Callable[[], datetime] = _now_kst,
         weather_budget_s: float = _HOTPATH_WEATHER_BUDGET_S,
+        calendar_source: CalendarSource | None = None,
     ) -> None:
         self._geocoder = geocoder
         self._router = router
         self._weather = weather
         self._clock = clock
         self._weather_budget_s = weather_budget_s
+        # 일정 이벤트 소스(ADR-025 ⓑ). None이면 events 인자만 쓰는 익명 모드(기존 계약). 주입되면
+        # events 미제공 시 이 소스가 채운다 — Phase C에서 KakaoTalkCalendarSource로 실연동.
+        self._calendar_source = calendar_source
         # 이동 계산/route option 조립은 공통 레이어에 위임(ADR-025 ⓗ) — router·시계를 공유한다.
         # 날씨 병렬·격리(return_exceptions)는 이동 계산이 아니라 여기(TripService) 몫으로 남긴다.
         self._planner = DeparturePlanner(router=router, clock=clock)
@@ -256,6 +285,7 @@ class TripService:
         ⓐ익명: 사용자가 말한 일정 ⓑ호스트 캘린더MCP ⓒ(본선)서버 OAuth — 소스 무관, 동일 처리.
         (확장점: 인증 세션이면 CalendarSource가 events를 채워 동일 엔진에 주입 — ADR-012.)
         """
+        events = await self._events_or_fetch(events)
         if not events:
             return Itinerary(
                 status="need_events",
@@ -368,6 +398,7 @@ class TripService:
         각 인접 일정 빈틈마다 직전 장소→place·place→다음 장소 이동을 역산해 가능한 창을 구한다.
         events 없으면 need_events. place 특정 실패면 unresolved.
         """
+        events = await self._events_or_fetch(events)
         if not events:
             return SlotResult(
                 status="need_events",
@@ -436,6 +467,20 @@ class TripService:
             message=message,
             briefing=slot_briefing(slots, duration_minutes),
         )
+
+    async def _events_or_fetch(
+        self, events: list[ScheduleEvent] | None
+    ) -> list[ScheduleEvent] | None:
+        """events 미제공 시 주입된 CalendarSource가 채운다(없으면 그대로 → 호출부가 need_events).
+
+        events 인자가 있으면 그대로 우선(익명·수동 모드 100% 보존). 소스는 events가 비었고
+        calendar_source가 주입됐을 때만 조회한다(ADR-025 ⓑ/ⓔ dual source).
+        """
+        if events:
+            return events
+        if self._calendar_source is not None:
+            return await self._calendar_source.fetch_events()
+        return events
 
     async def _match_place(self, query: str) -> MatchResult:
         """geocoder 검색 + 매칭 — 단일특정/후보 판정을 한 곳에서. query 단위 메모이즈.

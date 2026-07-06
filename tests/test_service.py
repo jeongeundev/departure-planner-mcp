@@ -14,7 +14,7 @@ import pytest
 
 from app.engine.schedule import RouteInput
 from app.models import ROUTE_DISCLAIMER, PlaceRef, ScheduleEvent, WeatherStatus
-from app.service import TripService
+from app.service import ManualCalendarSource, TripService
 from app.services.kma_client import KmaApiError, KmaClient
 from app.services.odsay_client import OdsayApiError
 
@@ -98,13 +98,14 @@ class FakeWeather:
         return self.items
 
 
-def _service(*, geocoder=None, router=None, weather=None, weather_budget_s=None):
+def _service(*, geocoder=None, router=None, weather=None, weather_budget_s=None, calendar_source=None):
     kwargs = {} if weather_budget_s is None else {"weather_budget_s": weather_budget_s}
     return TripService(
         geocoder=geocoder or FakeGeocoder({}),
         router=router or FakeRouter([]),
         weather=weather or FakeWeather(),
         clock=lambda: CLOCK,
+        calendar_source=calendar_source,
         **kwargs,
     )
 
@@ -932,3 +933,56 @@ async def test_find_slot_when_place_equals_event_location():
     # in=강남→강남 0분(버퍼 base 5) → start 11:30+0+5 ; out=강남→판교 19분·환승1(버퍼 8) → end 17:00−19−8
     assert res.slots[0].start == datetime(2026, 6, 30, 11, 35)
     assert res.slots[0].end == datetime(2026, 6, 30, 16, 33)
+
+
+# --- CalendarSource seam (ADR-025 ⓑ) — events 인자 미제공 시 주입된 소스가 채운다 ---
+async def test_manual_calendar_source_returns_events():
+    events = [ScheduleEvent(title="A", place="신림역", start=datetime(2026, 6, 30, 13, 0))]
+    src = ManualCalendarSource(events)
+    assert await src.fetch_events() == events
+    assert await src.fetch_events(day=None) == events  # day는 무시하는 어댑터
+
+
+async def test_review_schedule_uses_calendar_source_when_no_events():
+    # events 미제공이어도 주입된 CalendarSource가 채우면 need_events 대신 타임라인을 낸다.
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(
+        geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]),
+        calendar_source=ManualCalendarSource(events),
+    )
+    plan = await svc.review_schedule(None, start_from="집")
+    assert plan.status == "ok" and len(plan.items) == 2
+    assert [t.kind.value for t in plan.timeline] == ["travel", "schedule", "travel", "schedule"]
+
+
+async def test_review_schedule_explicit_events_take_precedence_over_source():
+    # events를 명시하면 소스는 조회하지 않는다(events 인자 우선 — 익명 모드 보존).
+    passed = [ScheduleEvent(title="신림 미팅", place="신림역", start=datetime(2026, 6, 30, 13, 0))]
+    src_events = [ScheduleEvent(title="딴 일정", place="강남역", start=datetime(2026, 6, 30, 15, 0))]
+    svc = _service(
+        geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]),
+        calendar_source=ManualCalendarSource(src_events),
+    )
+    plan = await svc.review_schedule(passed, start_from="집")
+    titles = [it.title for it in plan.items]
+    assert titles == ["신림 미팅"] and "딴 일정" not in titles
+
+
+async def test_find_slot_uses_calendar_source_when_no_events():
+    # find_available_slot도 동일 dual source — events 미제공 시 소스에서 채워 계산한다.
+    events = [
+        ScheduleEvent(title="신림", place="신림역",
+                      start=datetime(2026, 6, 30, 10, 0), end=datetime(2026, 6, 30, 11, 0)),
+        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(
+        geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]),
+        calendar_source=ManualCalendarSource(events),
+    )
+    res = await svc.find_available_slot("강남역", 60, events=None)
+    assert res.status == "ok"  # need_events가 아니라 실제 계산
+    assert res.place is not None and res.place.name == "강남역"
