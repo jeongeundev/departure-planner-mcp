@@ -599,6 +599,8 @@ async def test_review_schedule_builds_timeline():
     assert plan.items[1].depart_from_prev_at == datetime(2026, 6, 30, 16, 33)
     assert plan.items[0].leg is not None and plan.items[0].feasible is True
     assert plan.items[1].leg.recommended_departure == plan.items[1].depart_from_prev_at
+    # 경로 상세(path_summary)를 각 구간 leg에 스레딩한다(display '  - 경로: …' 하위 줄 근거).
+    assert plan.items[0].leg.path_summary == "신정 -[수도권 2호선]- 신도림"
 
 
 async def test_review_schedule_fills_briefing():
@@ -624,8 +626,10 @@ async def test_review_schedule_fills_display():
     assert plan.display is not None
     assert plan.display.startswith("📅 일정 브리핑")
     # 타임라인 이벤트 행: 제목 우선("신림 미팅") + place.name이 다르면 접미(" — 신림역").
-    assert "- 13:00 📍 신림 미팅 — 신림역" in plan.display and "✅ 오늘 핵심" in plan.display
+    assert "- 13:00 📍 신림 미팅 — 신림역" in plan.display and "⏰ 출발 시각" in plan.display
     assert "집 → 신림역" in plan.display
+    # 경로 상세가 SUBWAY.path_summary로 타임라인 하위 줄에 노출.
+    assert "  - 경로: 신정 -[수도권 2호선]- 신도림" in plan.display
 
 
 async def test_review_schedule_nudges_without_start_from():
@@ -656,7 +660,7 @@ async def test_review_schedule_no_nudge_with_start_from():
 
 
 async def test_review_schedule_display_attribution_footer():
-    # ODsay ToS 출처 표기는 display 맨 끝 단독 푸터로, 본문 참고 불릿엔 넣지 않는다.
+    # ODsay ToS 출처 표기는 display 참고 마지막 불릿 끝 괄호로, 단독 푸터 줄은 없다.
     # 필드 disclaimer(ROUTE_DISCLAIMER)는 기존 계약 유지 — display 주입 교체가 필드를 건드리지 않음.
     events = [
         ScheduleEvent(title="신림 미팅", place="신림역",
@@ -666,7 +670,8 @@ async def test_review_schedule_display_attribution_footer():
     svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
     plan = await svc.review_schedule(events, start_from="집")
     assert plan.display is not None
-    assert plan.display.endswith("powered by ODsay")
+    assert plan.display.endswith("(powered by ODsay)")
+    assert "\n\npowered by ODsay" not in plan.display  # 단독 푸터 줄 부재
     assert "경로 정보 powered by ODsay" not in plan.display  # 본문(⚠️ 참고)엔 부재
     assert plan.disclaimer == ROUTE_DISCLAIMER  # 응답 필드 불변 가드
 

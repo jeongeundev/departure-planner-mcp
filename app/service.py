@@ -606,6 +606,7 @@ def _leg_option(route: RouteInput, timing: LegResult, policy: BufferPolicy | Non
         payment=route.payment,
         first_station=route.first_station,
         last_station=route.last_station,
+        path_summary=route.path_summary,
         feasible=timing.feasible,
         note=_route_note(route),
         transit_intervals=route.transit_intervals,
