@@ -57,7 +57,8 @@
 - `engine/geo.py`(위경도→격자 LCC DFS)·`forecast.py`(base_time 선택·예보슬롯)·`buffer.py`(버퍼=base+배차대기, ADR-014)·`schedule.py`(역산·경로 큐레이션·후보순위)·`itinerary.py`(일정 체이닝·빈틈 — build_itinerary·find_slots) — 순수 로직, 외부 의존 0, 집중 테스트 대상.
 - `services/kakao_client.py`(지오코딩)·`odsay_client.py`(경로+정류장검색)·`kma_client.py`(단기예보) — 외부 호출 격리(httpx). (목표: `CalendarSource`/`CalendarWriter` 구현체 `KakaoTalkCalendarSource` 추가 — 톡캘린더 UTC ISO timestamp를 이 경계에서 내부 규약으로 변환, ADR-024/025)
 - `matching.py` — 장소명→좌표 단일특정(ADR-009: 타입필터→base名 exact→좌표 클러스터링→판정 + ADR-015: 수식어 붙은 공식 명칭 폴백 suffix 승격).
-- `service.py` `TripService` — 지오코딩→경로→날씨→역산/타임라인/빈틈 오케스트레이션(FastMCP 무의존, 지오코딩 메모이즈, 다구간 병렬). 목표: 이동 계산 공통 레이어 `DeparturePlanner`로 추출(ADR-025 ⓗ). `server.py` — FastMCP 글루(도구 5개, 목표 7개).
+- `planner.py` `DeparturePlanner` — 이동 계산 공통 레이어(`plan_routes`·`leg_route`·`gap_travels`·`leg_option`), router·시계 주입. `plan_departure`·`review_schedule`·`find_available_slot`이 공유(ADR-025 ⓗ). MCP tool끼리 직접 호출 금지 — 공유 지점은 이 레이어.
+- `service.py` `TripService` — 지오코딩→경로→날씨→역산/타임라인/빈틈 오케스트레이션(FastMCP 무의존, 지오코딩 메모이즈, 다구간 병렬). 이동 계산은 `DeparturePlanner`에 위임, **날씨 병렬·격리(`asyncio.gather` return_exceptions)는 여기 잔존**. `server.py` — FastMCP 글루(도구 5개, 목표 7개).
 - `models.py` — Pydantic(PlaceRef·RouteOption·DeparturePlan·ScheduleEvent·Itinerary·SlotResult…), 전부 `disclaimer` 포함. 목표: `TimelineItem`(ADR-025 ⓕ)·UserStore 프로필 모델 추가.
 
 ## 개발 프로세스

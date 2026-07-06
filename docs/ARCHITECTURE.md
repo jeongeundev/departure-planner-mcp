@@ -5,10 +5,10 @@
 ## 구조 (5계층)
 ```
 server.py (FastMCP 글루)             도구 7개 등록·annotations·transport 분기 (구현됨: 5개 / 목표: +2개 쓰기)
-  └─ DeparturePlanner (목표)         이동 계산 공통 레이어 — plan_departure·review_schedule·
-       │                             find_available_slot이 공유(MCP tool끼리 직접 호출 금지, ADR-025 ⓗ)
-       │                             (구현됨: TripService 내부에 사실상 공유 — _leg_route가 curate_routes를,
-       │                              build_itinerary가 reverse_departure·compute_buffer를 재사용)
+  └─ DeparturePlanner (구현됨)       이동 계산 공통 레이어 app/planner.py — plan_departure·review_schedule·
+       │                             find_available_slot이 공유(MCP tool끼리 직접 호출 금지, ADR-025 ⓗ).
+       │                             TripService가 router·시계를 주입해 위임(plan_routes·leg_route·
+       │                             gap_travels·leg_option). 날씨 병렬·격리는 TripService에 잔존.
        ├─ services/*_client.py       외부 API 격리 (httpx, 재시도, 매핑)
        │    └─ CalendarSource / CalendarWriter (목표, ADR-025 ⓑ)
        │         읽기 Protocol: fetch_events(day) -> list[ScheduleEvent]
@@ -67,7 +67,7 @@ server.py (FastMCP 글루)             도구 7개 등록·annotations·transpor
 
 ### 읽기 (구현됨, 응답 확장은 목표)
 - `search_place(query) -> PlaceResult{query, resolved?, candidates[], disclaimer}`
-- `plan_departure(origin, destination, arrive_by, buffer_minutes?) -> DeparturePlan{origin?, destination?, arrive_by, recommended?, alternatives[], weather?, unresolved[], disclaimer}` — **단일 이동 계산 core**. legacy 아님: `review_schedule`·`find_available_slot`이 동일 계산 코어를 재사용(DeparturePlanner, 목표).
+- `plan_departure(origin, destination, arrive_by, buffer_minutes?) -> DeparturePlan{origin?, destination?, arrive_by, recommended?, alternatives[], weather?, unresolved[], disclaimer}` — **단일 이동 계산 core**. legacy 아님: `review_schedule`·`find_available_slot`이 동일 계산 코어를 재사용(DeparturePlanner, 구현됨: app/planner.py).
   - `RouteOption{mode(subway|bus|mixed), total_time_min, walk_min, recommended_departure?, buffer_min, buffer_breakdown, transfer_count, payment?, first_station?, last_station?, feasible, note?(심야·저빈도 경고)}`
   - `WeatherInfo{fcst_time, precip_prob?, precip_type?, sky?, temp?, source}`
 - `get_weather(place, at_time) -> WeatherResult{place?, candidates[], weather?, disclaimer}`
@@ -91,4 +91,4 @@ server.py (FastMCP 글루)             도구 7개 등록·annotations·transpor
 - **UserStore**: 유일한 persistent state = ① OAuth 토큰 ② opt-in 프로필(home location·기본 buffer·선호 교통수단, PII 포함 → 명시 동의로만 저장, 조회·삭제 수단 제공). 프로필의 home location이 있으면 `start_from` 기본값, 없으면 매 요청 입력(ADR-021 넛지 불변).
 - **응답 구조화 — TimelineItem**: `review_schedule`의 구조화 응답에 schedule item과 travel item을 시간순 병합한 `TimelineItem[]`을 추가한다. 파이프라인: `TimelineItem[] → itinerary_display(renderer) → LLM/user response` — **`itinerary_display`는 렌더러로 존속**(ADR-019/020/023 display 포맷은 supersede 안 됨), `TimelineItem[]`은 그 입력 데이터 모델로 추가된다.
 - **시간대 변환**: 톡캘린더 UTC ISO timestamp → `KakaoTalkCalendarSource`(client 경계)에서 변환 → 기존 내부 시간 규약(naive KST, 아래 "좌표·시간 규약" 및 ADR-006)에 진입. **내부 규약 자체는 바뀌지 않는다** — 클라이언트 경계 변환 원칙을 톡캘린더 UTC에도 그대로 적용. tz-aware 내부 마이그레이션은 이번 범위 밖(`docs/PROGRESS.md` future consideration).
-- **이동 계산 공통 레이어**: `plan_departure`·`review_schedule`·`find_available_slot`이 `DeparturePlanner`(목표, 명명된 서비스 레이어)를 공유 — MCP tool끼리 서로 호출하지 않는다.
+- **이동 계산 공통 레이어**: `plan_departure`·`review_schedule`·`find_available_slot`이 `DeparturePlanner`(구현됨, `app/planner.py` — 명명된 서비스 레이어)를 공유 — MCP tool끼리 서로 호출하지 않는다.
