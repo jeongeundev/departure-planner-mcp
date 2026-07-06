@@ -14,7 +14,7 @@
 2. 환경: `.venv` 없으면 `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"`.
 3. API 키 3종(`.env`, gitignore) — 아래 "핵심 컨텍스트" 참고. 자동로드 없음 → API 명령 앞 `set -a; source .env; set +a`.
 4. 상태 확인: `.venv/bin/pytest -q && .venv/bin/ruff check .`
-5. 아래 "확장 로드맵"부터 **TDD(테스트 먼저)** 로.
+5. **다음 세션 = 확장 로드맵 Phase A 착수**(`DeparturePlanner` 추출, 동작 변화 0). 아래 "확장 로드맵"을 **TDD(테스트 먼저)** 로, Phase마다 gate 통과 → 커밋 → **STOP·승인 대기**(다음 Phase 자동 진행 금지).
 
 ## 현재 상태 (스냅샷)
 - **읽기 5도구 구현·배포 완료**: `search_place`·`plan_departure`·`get_weather`·`review_schedule`·`find_available_slot`. 232 tests green, ruff clean.
@@ -31,14 +31,42 @@
 5. **날씨 단독 조회** → `get_weather`: "오늘 저녁 7시 강남역 날씨 어때?" → 단기예보 슬롯(강수확률·기온), 지평 밖이면 확인 불가(날조 금지).
 
 ## 확장 로드맵 — Calendar-backed Schedule Assistant (ADR-024/025)
-- [ ] 톡캘린더 REST **scope 권한 신청**(승인 지연 리스크 — 선행 필수)
-- [ ] `CalendarSource`(읽기 Protocol: `fetch_events`) / `CalendarWriter`(쓰기 Protocol: `create_event`·`upsert_travel_blocks`) 정의 + 구현체 `KakaoTalkCalendarSource`(톡캘린더 REST, 두 Protocol 모두 구현). `ManualCalendarSource`는 읽기만.
-- [ ] `CalendarSource`로 `need_events` 자리 채움(기존 5개 tool 계약 불변·익명 모드 보존). travel block은 `fetch_events`에서 기본 제외(되먹임 방지).
-- [ ] 쓰기 도구 2개 신설: `create_calendar_event`(일반 user event) / `sync_travel_blocks`(이동 일정 멱등 upsert, `created_by:eonjenaga-mcp`·`type:travel_block` metadata, reminders). 둘 다 사용자 명시 요청 후에만 실행.
-- [ ] `UserStore` 설계 — persistent state를 OAuth 토큰 + opt-in 프로필(home location·기본 buffer·선호 교통수단)로 확장. 동의·조회·삭제 경로 필요. `DEPLOY.md` "세션/DB 없음" 전제는 이 도입에 맞춰 재검토.
-- [ ] 이동 계산 공통 레이어 `DeparturePlanner` 추출(`plan_departure`·`review_schedule`·`find_available_slot` 공유, MCP tool 간 직접 호출 금지).
-- [ ] `review_schedule` 응답에 `TimelineItem[]` 추가(`itinerary_display`는 렌더러로 존속 — 대체 아님).
-- [ ] 미결 결정: 출발지(집) 처리는 UserStore 프로필로 해소(home location 있으면 `start_from` 기본값) — 세부 UX는 구현 단계에서 확정.
+
+> Phase별 진행. **각 Phase = `main`에서 딴 피처 브랜치 1개 → gate 통과 → conventional commit → STOP·승인 대기**(다음 Phase 자동 진행 금지). 세부 계획은 세션 계획서(`~/.claude/plans/calendar-backed-schedule-assistant-*.md`), 근거는 ADR-024/025.
+
+**[병행 트랙]** 톡캘린더 REST **scope 권한 신청** — Phase A 착수와 **동시 제출**(외부 승인 지연이 최장 리드타임, Phase C 진입 블로커).
+
+### Phase A — `DeparturePlanner` 추출 (behavior-preserving, ADR-025 ⓗ) `refactor/departure-planner`
+- [ ] 변경범위: 신규 `app/planner.py`(이동 계산 공통 레이어) + `TripService` 위임 전환. 엔진 순수함수(rank_routes/build_itinerary/find_slots)·기존 tool 계약은 불변. `_to_option`/`_leg_option` 중복은 통합 않고 이사만(과잉 추상화 금지).
+- [ ] gate: **동작 변화 0** — 기존 232 tests **무수정** 통과(+신규 test_planner) · ruff clean · 5도구 스키마 diff 0.
+- [ ] 커밋: `refactor(planner):` 추출 → `refactor(service):` 위임 배선 → `docs:` 코드 맵 반영.
+
+### Phase B — `TimelineItem[]` + `CalendarSource` seam (additive) `feat/timeline-calendar-seam`
+- [ ] 변경범위: `TimelineItem` 모델 + `Itinerary.timeline` 필드 **추가**(`itinerary_display` 렌더러·포맷 불변, ADR-025 ⓕ). `CalendarSource`(읽기 Protocol `fetch_events`) + `ManualCalendarSource`(events 인자 어댑터). `TripService(calendar_source=None)` keyword 주입, `need_events` 자리 폴백(기존 계약·익명 모드 보존). `CalendarWriter`는 여기서 정의 안 함(Phase D).
+- [ ] gate: 기존 전체 무수정 통과(특히 display 스냅샷) · 응답 diff=`timeline` 필드 추가뿐 · ruff clean.
+- [ ] 커밋: `feat(review):` TimelineItem → `feat(calendar):` CalendarSource seam.
+
+### Phase C — [진입 게이트: OAuth 스모크] → 캘린더 실연동 (티어 1) `feat/talk-calendar-read`
+- [ ] **진입 게이트(코드 아님·docs 커밋만)**: OAuth 토큰 획득 → `talk_calendar` scope 확인 → calendar list 조회 → events location·UTC포맷 실측 → **PlayMCP→서버 토큰 전달 방식** 실측 → 서브캘린더 API·description 반환 범위 실측 → unlink 콜백 지원 확인 → `stateless_http`+auth 미들웨어 공존 확인. **통과 전 구현 착수 금지.**
+- [ ] 변경범위: `app/services/talk_calendar_client.py`(`KakaoTalkCalendarClient` — REST 조회, **UTC ISO→naive KST 변환은 이 경계에서**, ADR-025 ⓖ) + `KakaoTalkCalendarSource`(CalendarSource, travel block 기본 제외) + `app/store.py`(`UserStore` Protocol + 구현 + `UserProfile`) + server.py auth 배선 + `review_schedule` optional `day` 파라미터(익명 모드 100% 보존).
+- [ ] gate: 전체 pytest(기존 무수정)·ruff · **라이브** 실토큰 E2E(이벤트 자동 공급→타임라인)·무토큰 익명 모드 회귀 없음.
+- [ ] 커밋: `feat(services):` client → `feat(store):` UserStore → `feat(auth):` 실연동.
+
+### Phase D — 쓰기 2도구 (티어 2) `feat/calendar-write-tools`
+- [ ] 변경범위: `CalendarWriter` Protocol + `KakaoTalkCalendarSource` 쓰기 구현 + 쓰기 도구 2개 신설 — `create_calendar_event`(일반 user event, `idempotentHint=false`) / `sync_travel_blocks`(이동 일정 멱등 upsert, `idempotentHint=true`, 사용자 명시 요청 후에만). server.py annotations 분기(`_write_kwargs`), `EXPECTED_TOOL_NAMES` 7개.
+- [ ] gate: 전체 pytest(**의도적 갱신** test_server: `len==7`·annotations 읽기5/쓰기2 분리)·ruff · **라이브**(테스트 계정/전용 캘린더): 생성→재실행 중복 0→fetch 제외 확인 · PlayMCP 재등록 심사.
+- [ ] 커밋: `feat(calendar):` writer/client → `feat(server):` create_calendar_event → `feat(server):` sync_travel_blocks.
+
+### 확정 결정 (2026-07-06 사용자 확정)
+- **UserStore 백엔드 = Phase C 스모크 후 확정** — 지금은 Protocol + InMemory만. 스모크에서 "PlayMCP가 토큰을 매 요청 전달·갱신"이 확인되면 토큰 저장 불필요 → 프로필 전용으로 축소.
+- **at-rest 암호화 = 백엔드 결정과 함께**(Phase C 스모크 후 동시 확정).
+- **삭제 경로 = 카카오 unlink 콜백**(연결 해제 시 해당 사용자 데이터 자동 삭제, 도구 수 7개 불변 — 콜백 수신 지원 여부는 스모크 확인 항목).
+- **Travel block 식별 = 전용 서브캘린더 + description 태그 병행**(서브캘린더 소속=1차 식별, 태그=보조 — 일괄 조회·삭제 용이, `fetch_events` 되먹임 방지도 캘린더 id로 자연 해결). 서브캘린더 생성 API·scope는 Phase C 스모크에서 실측 후 최종 확정.
+- **출발지(집) 처리** = UserStore 프로필 home location 있으면 `start_from` 기본값, 없으면 기존 넛지(ADR-021) 유지.
+
+### 미결 이월
+- `sync_travel_blocks`의 **update vs skip 멱등 세부 기준**(동일 leg 재계산 시) — Phase D 착수 승인 시 질의.
+- **UserStore 백엔드·암호화** — Phase C 진입 게이트(OAuth 스모크) 통과 후 확정.
 
 **future consideration (이번 범위 밖)**: 내부 시간 규약을 naive KST에서 tz-aware(Asia/Seoul)로 전환하는 마이그레이션. 현재는 톡캘린더 UTC ISO timestamp를 `KakaoTalkCalendarSource` 경계에서 기존 naive KST 규약으로 변환하는 방식을 유지한다(ADR-025 ⓖ).
 
