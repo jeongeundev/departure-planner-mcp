@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import os
 from datetime import datetime
+from typing import Annotated
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
+from pydantic import Field
 
 from app.models import (
     DeparturePlan,
@@ -41,7 +43,9 @@ SERVER_INSTRUCTIONS = (
     "as the whole answer body instead (it already includes the briefing) — do not re-order or "
     "re-derive its numbers. When the user asks to organize or brief their day and a calendar tool "
     "can list events, fetch those events first and pass them to review_schedule — listing events "
-    "alone is not a plan. If a calendar tool is available in this session, offer to register the "
+    "alone is not a plan. When organizing a whole day and the conversation does not say where the "
+    "user starts from, ask for the departure point first and pass it as start_from. If a calendar "
+    "tool is available in this session, offer to register the "
     "`calendar_suggestion` (from plan_departure) or a found free slot as an event or reminder. "
     "Never invent times or places the tools did not return."
 )
@@ -87,17 +91,17 @@ _WEATHER_DESC = (
 )
 _REVIEW_DESC = (
     "Turn a whole DAY of multiple events into an executable plan using 언제나가(Eonjenaga). Use "
-    "this when the user asks to organize, plan, or brief their day (일정 정리·일정 브리핑·하루 계획). "
-    "Given the day's events (each {title, place, start, end?}) and optional start_from (e.g. home), "
-    "it builds a timeline: when to leave the previous location, the transit route, and conflict "
-    "flags (leave before the previous event ends) or past departures. Print the returned `display` "
-    "block verbatim as the answer. If a calendar tool in this session can list the user's events, "
-    "fetch them first, then pass them here to add travel legs and departure times — listing events "
-    "alone does not answer 'organize my day'. If none are given it returns status=need_events. For "
-    "each event's place, use a specific station/place name or address from the title or the user's "
-    "words; omit place when unknown — never invent one. Do NOT use for a single trip "
-    "(plan_departure) or to find a free slot (find_available_slot). Timetable-based estimates. "
-    "Routing powered by ODsay."
+    "this when the user asks to organize or brief their day (일정 정리·일정 브리핑·하루 계획). "
+    "Before calling, ask the user where they start from and pass it as start_from (e.g. home) — "
+    "without it the travel leg to the first event is skipped. Given the events (each "
+    "{title, place, start, end?}) and start_from, it builds a timeline: when to leave each "
+    "location, the transit route, and conflict or past-departure flags. Print the returned "
+    "`display` block verbatim. If a calendar tool in this session can list the user's "
+    "events, fetch them first, then pass them here to add travel legs and departures — listing "
+    "events alone does not answer 'organize my day'. For each event's place, use a specific "
+    "station/place name or address from the title or the user's words; omit place when unknown — "
+    "never invent one. Do NOT use for a single trip (plan_departure) or to find a free slot "
+    "(find_available_slot). Timetable-based estimates. Routing powered by ODsay."
 )
 _SLOT_DESC = (
     "Find open time windows to fit a new appointment at a place, accounting for travel between "
@@ -162,7 +166,14 @@ def build_server(service: TripService) -> FastMCP:
     )
     async def review_schedule(
         events: list[ScheduleEvent] | None = None,
-        start_from: str | None = None,
+        start_from: Annotated[
+            str | None,
+            Field(description=(
+                "Where the user departs from before the first event "
+                "(station/place name or address, e.g. home). Ask the user if unknown "
+                "— adding it unlocks the travel leg to the first event."
+            )),
+        ] = None,
         buffer_minutes: int | None = None,
     ) -> Itinerary:
         return await service.review_schedule(events, start_from, buffer_minutes)
