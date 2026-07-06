@@ -1,0 +1,129 @@
+"""DeparturePlanner 이동 계산 레이어 테스트 (Phase A 추출 — behavior-preserving).
+
+service.py에 흩어져 있던 이동 계산/route option 조립 로직을 그대로 이사한 것이므로,
+plan_departure·review_schedule·find_available_slot이 공유하는 4개 진입점을 직접 검증한다:
+- plan_routes: 조회된 경로 후보 → 큐레이션·순위·추천/대안 조립
+- leg_route: frm→to 최소시간 대표 1개(없으면 None)
+- gap_travels: 빈틈 왕복(같은 좌표는 이동 0분으로 단락)
+- leg_option: 구간 RouteInput + 엔진 타이밍 → RouteOption
+"""
+
+from datetime import datetime
+
+from app.engine.itinerary import LegResult
+from app.engine.schedule import RouteInput, reverse_departure
+from app.models import PlaceRef, RouteMode
+from app.planner import DeparturePlanner
+
+CLOCK = datetime(2026, 6, 29, 20, 0)  # 고정 시계(KST naive)
+ARRIVE = datetime(2026, 6, 29, 21, 0)
+
+A = PlaceRef(name="A", x=126.80, y=37.50)
+B = PlaceRef(name="B", x=126.90, y=37.51)
+
+SUBWAY = RouteInput(
+    mode="subway", total_time_min=19, walk_min=5, transfer_count=1,
+    payment=1550, first_station="신정", last_station="신도림",
+    path_summary="신정 -[2호선]- 신도림",
+)
+BUS = RouteInput(
+    mode="bus", total_time_min=32, walk_min=12, transfer_count=0,
+    payment=1200, first_station="목동", last_station="신도림",
+)
+
+
+class FakeRouter:
+    def __init__(self, routes):
+        self.routes = routes
+        self.calls = 0
+
+    async def search_routes(self, sx, sy, ex, ey, *, search_path_type=0):
+        self.calls += 1
+        return self.routes
+
+
+def _planner(router=None, clock=CLOCK):
+    return DeparturePlanner(router=router or FakeRouter([]), clock=lambda: clock)
+
+
+# --- plan_routes: 큐레이션 → 순위 → 추천/대안 조립 ---
+def test_plan_routes_recommends_fastest_feasible():
+    recommended, alternatives = _planner().plan_routes([SUBWAY, BUS], ARRIVE, None)
+    assert recommended is not None
+    assert recommended.mode == RouteMode.SUBWAY  # 19분 = 최소시간 대표
+    assert recommended.feasible is True
+    assert "fastest" in recommended.labels
+    # 역산 일관성: 출발 = 도착 − 이동 − 버퍼
+    assert recommended.recommended_departure == reverse_departure(
+        ARRIVE, SUBWAY.total_time_min, recommended.buffer_min
+    )
+    assert recommended.timing_summary  # 한 줄 요약 존재
+    # 버스는 최소환승 대표로 대안에 남는다
+    assert len(alternatives) == 1
+    assert alternatives[0].mode == RouteMode.BUS
+    assert "fewest_transfers" in alternatives[0].labels
+
+
+def test_plan_routes_empty_returns_none():
+    recommended, alternatives = _planner().plan_routes([], ARRIVE, None)
+    assert recommended is None
+    assert alternatives == []
+
+
+def test_plan_routes_all_infeasible_recommends_none_keeps_alternatives():
+    # 도착 5분 전 시계 → 어떤 후보도 제때 출발 불가
+    late = datetime(2026, 6, 29, 20, 55)
+    recommended, alternatives = _planner(clock=late).plan_routes([SUBWAY, BUS], ARRIVE, None)
+    assert recommended is None
+    assert alternatives  # 사유(feasible=False)를 담아 그대로 노출
+    assert all(opt.feasible is False for opt in alternatives)
+
+
+# --- leg_route: 구간 대표 1개 ---
+async def test_leg_route_returns_fastest_representative():
+    router = FakeRouter([SUBWAY, BUS])
+    result = await _planner(router).leg_route(A, B, ARRIVE)
+    assert result == SUBWAY  # 최소시간 대표(라벨 미노출)
+    assert router.calls == 1
+
+
+async def test_leg_route_none_endpoint_skips_router():
+    router = FakeRouter([SUBWAY])
+    assert await _planner(router).leg_route(None, B, ARRIVE) is None
+    assert await _planner(router).leg_route(A, None, ARRIVE) is None
+    assert router.calls == 0  # 좌표 미상이면 외부 호출 없이 컷
+
+
+async def test_leg_route_no_routes_returns_none():
+    assert await _planner(FakeRouter([])).leg_route(A, B, ARRIVE) is None
+
+
+# --- gap_travels: 빈틈 왕복 (같은 좌표는 이동 0분으로 단락) ---
+async def test_gap_travels_both_legs_call_router():
+    router = FakeRouter([SUBWAY])
+    rin, rout = await _planner(router).gap_travels(A, B, A, ARRIVE)
+    assert rin == SUBWAY and rout == SUBWAY  # A→B, B→A 모두 경로 탐색
+    assert router.calls == 2
+
+
+async def test_gap_travels_same_coord_short_circuits_to_stay():
+    # 새 장소가 직전 장소와 같은 좌표 → 이동 0분(stay)으로 단락, 그 leg는 라우터 미호출
+    router = FakeRouter([SUBWAY])
+    same_as_a = PlaceRef(name="A2", x=A.x, y=A.y)
+    rin, rout = await _planner(router).gap_travels(A, same_as_a, B, ARRIVE)
+    assert rin is not None and rin.total_time_min == 0 and rin.mode == "stay"
+    assert rout == SUBWAY  # 새장소(=A좌표)→B 는 정상 경로
+    assert router.calls == 1
+
+
+# --- leg_option: 구간 RouteInput + 엔진 타이밍 → RouteOption ---
+def test_leg_option_uses_timing_for_departure_and_feasible():
+    depart = datetime(2026, 6, 29, 20, 30)
+    timing = LegResult(depart_at=depart, buffer_min=8, feasible=True, note=None)
+    opt = _planner().leg_option(SUBWAY, timing, None)
+    assert opt.mode == RouteMode.SUBWAY
+    assert opt.recommended_departure == depart
+    assert opt.buffer_min == 8  # 타이밍에서 그대로(재계산 아님)
+    assert opt.feasible is True
+    assert "base" in opt.buffer_breakdown
+    assert opt.transit_intervals == SUBWAY.transit_intervals
