@@ -43,7 +43,7 @@
 6. **이미 늦음**: 추천 출발시각이 과거 → "지금 나가도 빠듯/늦을 수 있음" 안내.
 7. **하루 브리핑** (`review_schedule`): "내일 일정 정리해줘 — 오전 10시 신림역, 오후 1시 강남역, 오후 5시 판교역" → 구간 이동 끼운 타임라인 + 구간별 출발시각.
 8. **빈 시간 찾기** (`find_available_slot`): 일정 사이 90분 약속 가능한 창.
-9. **캘린더 등록 제안** (`plan_departure`의 `calendar_suggestion`): 세션에 캘린더 도구가 있으면 호스트가 "출발" 이벤트 등록을 제안(서버는 등록하지 않음 — ADR-017).
+9. **캘린더 등록 제안 → 실행** (`plan_departure`의 `calendar_suggestion` 제안 + `create_calendar_event`/`sync_travel_blocks` 실행, 목표): 캘린더 연동 시 호스트가 등록을 제안하고, **사용자가 명시 승인한 뒤에만** 일반 일정은 `create_calendar_event`, 계산된 이동 일정은 `sync_travel_blocks`로 등록. `review_schedule` 등 읽기 도구는 스스로 쓰기를 실행하지 않는다(ADR-025).
 
 ## v1.1 (구현됨) — 일정 시간 최적화 매니저
 - **`review_schedule`·`find_available_slot`** — 하루 일정(장소·시각)을 받아 이동 끼운 타임라인·빈 시간 산출. 정체성이 "언제 출발" → **일정 위 시간 최적화**로 확장(ADR-012).
@@ -55,10 +55,10 @@
 - **정밀 시간대 역산**(첫차/막차·배차·급행) — ODsay `subwayPathSchedule`(시간표 기반 지하철 경로)로 **지하철부터 시간 인지 정확도 확보 = v1.1 헤드라인 업그레이드**. 버스 막차는 공공데이터 보충 검토.
 - **경로 선호 입력 파라미터**(`mode`=any/subway/bus → ODsay `SearchPathType`) — 기본 응답이 이미 모드 다양해 v1엔 과설계, 필요 시 v1.1.
 
-## 확장 로드맵 — Calendar-backed Schedule Assistant (ADR-024)
-기존 아키텍처(**Stateless Departure Assistant** — 무상태 `events` 인자, 티어 0)를 유지한 채, 캘린더를 직접 읽고(티어 1) 쓰는(티어 2) **Calendar-backed Schedule Assistant**로 확장한다. `plan_departure`는 이 구조에서도 **핵심 이동 계산 엔진** — `review_schedule`이 캘린더 일정을 가져와 일정 사이 이동을 이 엔진으로 계산한다.
+## 확장 로드맵 — Calendar-backed Schedule Assistant (ADR-024/025)
+기존 아키텍처(**Stateless Departure Assistant** — 무상태 `events` 인자, 티어 0)를 유지한 채, 캘린더를 직접 읽고(티어 1) 쓰는(티어 2) **Calendar-backed Schedule Assistant**로 확장한다. `plan_departure`는 이 구조에서도 **핵심 이동 계산 엔진** — `review_schedule`이 캘린더 일정을 가져와 일정 사이 이동을 이 엔진으로 계산한다(공통 레이어 `DeparturePlanner`, 목표).
 - **티어 정의(아키텍처 단계)**: 0 = 무상태 `events` 인자(구현 완료) / 1 = 캘린더 읽어서 조언(쓰기 없음, 리스크 낮음) / 2 = 출발 알림 write(사용자 트리거·동의).
-- **provider 독립 추상화** — 이벤트 공급 포트 `CalendarSource` / 외부 캘린더 API 계층 `CalendarClient` 인터페이스로 분리. **1차 구현체 = `KakaoTalkCalendarClient`**(톡캘린더 REST — 장소·좌표 포함을 실측 확인, scope 권한 신청 필요). Google Calendar 등은 미검증 후보 provider로만 둔다.
-- **무상태 해제는 토큰 스토어에 국한** — 상태는 OAuth 토큰 저장에만 도입한다. 기존 5개 tool 계약은 불변, `events` 옵션 유지로 익명 모드를 100% 보존한다.
-- **쓰기(티어 2)는 별도 tool 신설** — 기존 5개 읽기전용 tool은 그대로 두고, 쓰기 전용 tool을 신설한다. 되먹임(자기 이벤트 재소비) 방지 태깅 + 사용자 트리거·동의 필수.
-- **미결**: 출발지(집) 처리 — 캘린더엔 목적지만 있어 출발지를 어떻게 확보할지 미정(`RESEARCH-features.md:73`).
+- **읽기/쓰기 Protocol 분리** — 이벤트 공급 포트 `CalendarSource`(읽기) / `CalendarWriter`(쓰기)로 분리. **1차 구현체 = `KakaoTalkCalendarSource`**(톡캘린더 REST — 장소·좌표 포함을 실측 확인, scope 권한 신청 필요; 두 Protocol 모두 구현). `ManualCalendarSource`는 읽기만. Google Calendar 등은 미검증 후보 provider로만 둔다. talk_calendar는 단일 스코프(조회·생성·수정·삭제 포함) — 도구별 차이는 스코프가 아니라 수행 동작.
+- **무상태 해제는 UserStore에 국한** — persistent state는 ① OAuth 토큰 ② opt-in 프로필(home location·기본 buffer·선호 교통수단, 명시 동의로만 저장·조회/삭제 수단 제공)뿐. 경로·날씨·일정 내용은 계속 비저장. 기존 5개 읽기 tool 계약은 불변, `events` 옵션 유지로 익명 모드를 100% 보존한다.
+- **쓰기(티어 2)는 두 도구로 분리** — `create_calendar_event`(일반 user event 생성) / `sync_travel_blocks`(계산된 이동 일정만 멱등 upsert, `created_by:eonjenaga-mcp`·`type:travel_block` metadata로 되먹임 방지). 둘 다 사용자 명시 요청 후에만 실행 — 읽기 도구(review_schedule 등)는 분석만 하고 쓰기를 실행하지 않는다.
+- **출발지(집) 처리**: opt-in 프로필의 home location이 있으면 `start_from` 기본값으로 사용, 없으면 기존대로 매 요청 입력(캘린더엔 목적지만 있어 출발지는 이 프로필로 보강 — `RESEARCH-features.md:73`).
