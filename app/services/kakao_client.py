@@ -36,9 +36,18 @@ class KakaoClient:
         self._max_retries = max_retries
         self._retry_backoff = retry_backoff
 
-    async def search_keyword(self, query: str, *, size: int = 15) -> list[PlaceRef]:
-        """키워드(역명·장소)로 좌표 후보를 조회한다. 없으면 []."""
-        body = await self._get("/v2/local/search/keyword.json", query=query, size=size)
+    async def search_keyword(
+        self, query: str, *, size: int = 15, category_group_code: str | None = None
+    ) -> list[PlaceRef]:
+        """키워드(역명·장소)로 좌표 후보를 조회한다. 없으면 [].
+
+        category_group_code(예: SW8=지하철역)를 주면 그 카테고리로 좁혀 재질의한다(동네명→역
+        승격 재료 공급, ADR-022). None이면 미포함 — 기본 요청과 동일하다.
+        """
+        params: dict[str, object] = {"query": query, "size": size}
+        if category_group_code is not None:
+            params["category_group_code"] = category_group_code
+        body = await self._get("/v2/local/search/keyword.json", **params)
         return [_to_place(doc) for doc in body.get("documents") or []]
 
     async def search_address(self, query: str, *, size: int = 10) -> list[PlaceRef]:

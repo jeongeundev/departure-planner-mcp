@@ -41,7 +41,7 @@ _NORMALIZE_PAT = re.compile(r"[^0-9a-z가-힣]")
 # ("롯데시네마 신도림") 구분용.
 _NORMALIZE_KEEP_SPACE_PAT = re.compile(r"[^0-9a-z가-힣 ]")
 
-_SUBWAY_CATEGORY = "SW8"  # 카카오 지하철역 category_group_code
+SUBWAY_CATEGORY = "SW8"  # 카카오 지하철역 category_group_code
 # 동일역(호선별 분신) 판정 반경. 실측: 서울역 호선 분산 450m < 1km << 도시 간 동명역 30km+.
 _CLUSTER_RADIUS_M = 1000.0
 
@@ -74,7 +74,7 @@ def _normalize(text: str) -> str:
 
 def _base_name(place: PlaceRef) -> str:
     """지하철역(SW8)명 "{역명} {노선}"에서 노선 토큰을 떼어 역명만. 그 외는 원래 이름."""
-    if place.category == _SUBWAY_CATEGORY and " " in place.name:
+    if place.category == SUBWAY_CATEGORY and " " in place.name:
         return place.name.rsplit(" ", 1)[0]
     return place.name
 
@@ -166,7 +166,7 @@ def _match_place_core(query: str, candidates: list[PlaceRef]) -> MatchResult:
     # 1) 타입 필터 — 역 질의면 지하철역(SW8) 우선.
     pool = candidates
     if query.strip().endswith("역"):
-        stations = [c for c in candidates if c.category == _SUBWAY_CATEGORY]
+        stations = [c for c in candidates if c.category == SUBWAY_CATEGORY]
         if stations:
             pool = stations
 
@@ -230,7 +230,7 @@ def _promote_station(query: str, candidates: list[PlaceRef]) -> PlaceRef | None:
     q = _normalize(query)
     if not q:
         return None
-    stations = [c for c in candidates if c.category == _SUBWAY_CATEGORY]
+    stations = [c for c in candidates if c.category == SUBWAY_CATEGORY]
     if not stations:
         return None
 
