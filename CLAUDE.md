@@ -20,7 +20,7 @@
 - **로컬 DB 없음** — 경로·날씨는 본질적으로 라이브라 복제 불가(약손과 결정적 차이, ADR 참조). 지오코딩만 인메모리 메모이즈.
 
 ## 아키텍처 규칙
-- CRITICAL: **MCP는 무상태(stateless, no session).** 출발지·목적지·도착시각은 매 호출 시 인자로 받는다. 자연어("내일 2시") → 구조화 인자 추출은 **호스트 LLM의 몫**(PlayMCP 권장이자 핵심 설계).
+- CRITICAL: **MCP는 무상태(stateless, no session) — 예선 기준.** 출발지·목적지·도착시각은 매 호출 시 인자로 받는다. 자연어("내일 2시") → 구조화 인자 추출은 **호스트 LLM의 몫**(PlayMCP 권장이자 핵심 설계). (본선: 캘린더 연동 시 상태는 **OAuth 토큰 스토어에 국한** — 경로·날씨·일정 내용은 계속 비저장, ADR-024.)
 - CRITICAL: **근거 없으면 단정하지 않는다.** 장소를 좌표로 특정 못 하면 임의 선택 금지 → `unresolved`(확인 불가). 날씨가 예보 지평 밖이면 `None`(날조 금지). 도착 역산은 "추천"이지 보장이 아니다.
 - CRITICAL: **추천 출발시각은 "시간표 기반 참고치"** — ODsay는 시간 파라미터가 없어 실시간 교통·연착·미래 배차/막차/급행 미반영(평균값). 모든 응답에 디스클레이머. (v1.1: `subwayPathSchedule`로 지하철 시간 인지)
 - CRITICAL: **버퍼 = base(발권·승강장 등 현실 오차) + 배차대기(headway, ODsay `intervalTime` 기반 — 첫 승차=배차 전체·환승=절반·임계값10 미만 0·leg당 상한15; `plan_departure` 한정, 배차 정보 없으면 환승가산 폴백 — ADR-014).** 도보는 ODsay totalTime에 이미 포함(실측), **날씨는 가산하지 않고 정보로 안내만** — 걷기는 날씨에 둔감·대중교통은 시간표 기반이라 분 환산은 근거 없는 추측(ADR-007). 버퍼의 모든 분(分)은 설명 가능해야 한다.
@@ -42,7 +42,7 @@
 - **광고 노출 유도 금지.** (단, ODsay ToS상 "powered by ODsay" 표기 의무는 별도 — 응답/문서에 출처로 표기)
 
 ## 정체성 — 길찾기가 아니라 "일정 위 시간 최적화"
-도착 역산은 한 조각이고, 핵심은 **하루 일정을 받아 이동·여유까지 끼워 시간을 짜주는 것**(AI 일정 매니저). 캘린더는 우리가 직접 안 읽는다 — **이벤트 소스(익명 입력·호스트 캘린더MCP·본선 서버 OAuth)와 최적화 엔진을 분리**(ADR-012). 무상태·읽기전용 유지.
+도착 역산은 한 조각이고, 핵심은 **하루 일정을 받아 이동·여유까지 끼워 시간을 짜주는 것**(AI 일정 매니저). 캘린더는 우리가 직접 안 읽는다 — **이벤트 소스(익명 입력·호스트 캘린더MCP·본선 서버 OAuth)와 최적화 엔진을 분리**(ADR-012). 무상태·읽기전용 유지(예선). 본선 목표 = **티어 2**(캘린더 읽기 조언 + 사용자 트리거 쓰기 — 출발 일정 등록·알림). provider 독립 `CalendarSource`/`CalendarClient`, 1차 구현체 `KakaoTalkCalendarClient`(톡캘린더 REST 실측 검증). ADR-024.
 
 ## 도구 (5개, 전부 읽기전용)
 - `search_place(query)` — 장소/역명 → 좌표 후보 (모호성 해소, 단일특정은 ADR-009 4단계)
@@ -50,11 +50,11 @@
 - `get_weather(place, at_time)` — 특정 장소·시각 단기예보 (지평 밖이면 확인 불가)
 - `review_schedule(events?, start_from?, buffer_minutes?)` — **하루(여러 일정)를 실행 가능한 계획으로**: 구간 이동 끼운 타임라인 + 출발추천. 비서 확장.
 - `find_available_slot(place, duration_minutes, events?, buffer_minutes?)` — 기존 일정 사이 약속 가능 빈 시간대
-- `events` 옵션: 없으면 `status=need_events`로 호스트가 채워 재호출(듀얼모드). v1.2: `suggest_meeting_place`.
+- `events` 옵션: 없으면 `status=need_events`로 호스트가 채워 재호출(듀얼모드). v1.2: `suggest_meeting_place`. 본선(티어 2): 쓰기 tool은 **별도 신설**(기존 5개는 읽기전용 불변) — ADR-024.
 
 ## 코드 맵 (app/)
 - `engine/geo.py`(위경도→격자 LCC DFS)·`forecast.py`(base_time 선택·예보슬롯)·`buffer.py`(버퍼=base+배차대기, ADR-014)·`schedule.py`(역산·경로 큐레이션·후보순위)·`itinerary.py`(일정 체이닝·빈틈 — build_itinerary·find_slots) — 순수 로직, 외부 의존 0, 집중 테스트 대상.
-- `services/kakao_client.py`(지오코딩)·`odsay_client.py`(경로+정류장검색)·`kma_client.py`(단기예보) — 외부 호출 격리(httpx). (본선: `google_calendar_client.py` 추가 예정)
+- `services/kakao_client.py`(지오코딩)·`odsay_client.py`(경로+정류장검색)·`kma_client.py`(단기예보) — 외부 호출 격리(httpx). (본선: `CalendarClient` 구현체 — 1차 `KakaoTalkCalendarClient` — 추가 예정, ADR-024)
 - `matching.py` — 장소명→좌표 단일특정(ADR-009: 타입필터→base名 exact→좌표 클러스터링→판정 + ADR-015: 수식어 붙은 공식 명칭 폴백 suffix 승격).
 - `service.py` `TripService` — 지오코딩→경로→날씨→역산/타임라인/빈틈 오케스트레이션(FastMCP 무의존, 지오코딩 메모이즈, 다구간 병렬). `server.py` — FastMCP 글루(도구 5개).
 - `models.py` — Pydantic(PlaceRef·RouteOption·DeparturePlan·ScheduleEvent·Itinerary·SlotResult…), 전부 `disclaimer` 포함.

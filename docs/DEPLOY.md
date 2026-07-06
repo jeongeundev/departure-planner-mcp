@@ -81,4 +81,4 @@ npx -y @modelcontextprotocol/inspector --cli https://<kc-host>/mcp --transport h
 ## 7. 보안·운영 메모
 - 키가 구워진 이미지는 **private 전용**. 키 회전 시 **재빌드·재push** 필요.
 - 로컬 검증 이미지 정리: `docker rmi eonjenaga`.
-- 무상태라 스케일아웃 안전(세션/DB 없음). 핫패스 SLA: 실측 ~0.5–0.7s(p99 3s 여유).
+- 무상태라 스케일아웃 안전(세션/DB 없음). 핫패스 SLA: 실측 ~0.5–0.7s(p99 3s 여유). **본선**: OAuth 토큰 스토어 도입 시 이 전제 재검토(ADR-024).
