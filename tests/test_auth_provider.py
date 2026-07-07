@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -28,11 +29,26 @@ from pydantic import AnyUrl
 from app.auth.provider import CallbackError, KakaoOAuthProvider
 from app.auth.tokens import AccessTokenIssuer
 from app.services.kakao_oauth_client import KakaoOAuthClient
-from app.store import PENDING_STATE_TTL_SECONDS, SqliteUserStore
-from mcp.server.auth.provider import AuthorizationParams
+from app.store import (
+    PENDING_STATE_TTL_SECONDS,
+    AuthCode,
+    KakaoTokens,
+    SqliteUserStore,
+)
+from mcp.server.auth.provider import AuthorizationParams, TokenError
 
 _UTC = timezone.utc
 FIXED_NOW = datetime(2026, 7, 7, 12, 0, tzinfo=_UTC)
+
+
+def _fixed_clock() -> datetime:
+    return FIXED_NOW
+
+
+def _real_clock() -> datetime:
+    # PyJWT 검증은 실제 벽시계를 쓰므로, mint한 JWT를 verify하는 테스트는 실시간 clock으로
+    # 발급해야 iat가 미래가 되지 않는다(고정 시각 clock은 pending TTL 결정성 용도에 국한).
+    return datetime.now(_UTC)
 
 OUR_CLIENT_ID = "mcp-playmcp-client"
 PLAYMCP_REDIRECT = "https://playmcp.example/oauth/callback"
@@ -59,7 +75,7 @@ def _kakao(handler) -> KakaoOAuthClient:
 
 
 async def _provider(
-    tmp_path: Path, *, kakao: KakaoOAuthClient | None = None
+    tmp_path: Path, *, kakao: KakaoOAuthClient | None = None, clock=_fixed_clock
 ) -> KakaoOAuthProvider:
     from app.auth.crypto import TokenCipher
 
@@ -67,7 +83,7 @@ async def _provider(
         str(tmp_path / "userstore.db"), cipher=TokenCipher(TokenCipher.generate_key())
     )
     issuer = AccessTokenIssuer(
-        secret="test-secret",
+        secret="test-hs256-secret-at-least-32-bytes-long!!",
         audience="https://mcp.eonjenaga.example/mcp",
         issuer="https://mcp.eonjenaga.example",
         kid="k1",
@@ -83,7 +99,7 @@ async def _provider(
         callback_url=CALLBACK_URL,
         kakao_authorize_endpoint=KAKAO_AUTHORIZE,
         kakao_scopes=("talk_calendar",),
-        clock=lambda: FIXED_NOW,
+        clock=clock,
     )
 
 
@@ -303,5 +319,245 @@ async def test_callback_expired_state_raises(tmp_path: Path) -> None:
             await provider.resolve_kakao_callback(
                 {"code": "KAKAO-AUTH-CODE", "state": state}, now=later
             )
+    finally:
+        await provider._store.close()
+
+
+# --- /token: load(읽기) → exchange(원자적 consume + JWT) (C1-3b) --------------
+
+
+async def _seed_auth_code(provider: KakaoOAuthProvider, *, code: str = "our-code") -> None:
+    await provider._store.save_auth_code(
+        AuthCode.issue(
+            "778899",
+            code=code,
+            now=FIXED_NOW,
+            code_challenge="CHALLENGE-XYZ",
+            code_challenge_method="S256",
+            redirect_uri=PLAYMCP_REDIRECT,
+            resource="https://mcp.eonjenaga.example/mcp",
+            scopes=("talk_calendar",),
+        )
+    )
+
+
+async def test_load_authorization_code_maps_to_sdk_and_is_read_only(tmp_path: Path) -> None:
+    provider = await _provider(tmp_path)
+    try:
+        await _seed_auth_code(provider)
+        client = await provider.get_client(OUR_CLIENT_ID)
+        ac = await provider.load_authorization_code(client, "our-code")
+        assert ac is not None
+        assert ac.code == "our-code"
+        assert ac.client_id == OUR_CLIENT_ID  # 정적 단일 client 상수
+        assert ac.code_challenge == "CHALLENGE-XYZ"  # SDK가 이 값으로 PKCE 검증
+        assert str(ac.redirect_uri) == PLAYMCP_REDIRECT
+        assert ac.redirect_uri_provided_explicitly is True
+        assert ac.resource == "https://mcp.eonjenaga.example/mcp"
+        assert ac.subject == "778899"
+        assert ac.scopes == ["talk_calendar"]
+        # 읽기 전용 — consume하지 않았으므로 코드가 남아 있다.
+        assert await provider._store.get_auth_code("our-code") is not None
+    finally:
+        await provider._store.close()
+
+
+async def test_load_unknown_authorization_code_returns_none(tmp_path: Path) -> None:
+    provider = await _provider(tmp_path)
+    try:
+        client = await provider.get_client(OUR_CLIENT_ID)
+        assert await provider.load_authorization_code(client, "nope") is None
+    finally:
+        await provider._store.close()
+
+
+async def test_exchange_authorization_code_consumes_then_mints(tmp_path: Path) -> None:
+    provider = await _provider(tmp_path, clock=_real_clock)
+    try:
+        await _seed_auth_code(provider)
+        client = await provider.get_client(OUR_CLIENT_ID)
+        ac = await provider.load_authorization_code(client, "our-code")
+
+        token = await provider.exchange_authorization_code(client, ac)
+
+        # access JWT가 subject·scope를 담아 발급됐다.
+        claims = provider._issuer.verify(token.access_token)
+        assert claims.subject == "778899"
+        assert claims.scopes == ("talk_calendar",)
+        assert token.token_type == "Bearer"
+        assert token.expires_in == provider._issuer.ttl_seconds
+        # refresh는 typ=refresh JWT다(access로는 검증 실패).
+        rclaims = provider._issuer.verify_refresh(token.refresh_token)
+        assert rclaims.subject == "778899"
+        # 코드는 이제 소비돼 사라졌다.
+        assert await provider._store.get_auth_code("our-code") is None
+    finally:
+        await provider._store.close()
+
+
+async def test_exchange_authorization_code_twice_is_invalid_grant(tmp_path: Path) -> None:
+    provider = await _provider(tmp_path)
+    try:
+        await _seed_auth_code(provider)
+        client = await provider.get_client(OUR_CLIENT_ID)
+        ac = await provider.load_authorization_code(client, "our-code")
+        await provider.exchange_authorization_code(client, ac)
+        # 두 번째 교환은 consume이 None → JWT 발급 없이 invalid_grant.
+        with pytest.raises(TokenError) as exc:
+            await provider.exchange_authorization_code(client, ac)
+        assert exc.value.error == "invalid_grant"
+    finally:
+        await provider._store.close()
+
+
+async def test_concurrent_exchange_only_one_wins(tmp_path: Path) -> None:
+    provider = await _provider(tmp_path)
+    try:
+        await _seed_auth_code(provider)
+        client = await provider.get_client(OUR_CLIENT_ID)
+        ac = await provider.load_authorization_code(client, "our-code")
+        results = await asyncio.gather(
+            provider.exchange_authorization_code(client, ac),
+            provider.exchange_authorization_code(client, ac),
+            provider.exchange_authorization_code(client, ac),
+            return_exceptions=True,
+        )
+        granted = [r for r in results if not isinstance(r, Exception)]
+        denied = [r for r in results if isinstance(r, TokenError)]
+        assert len(granted) == 1  # 원자적 1회 consume
+        assert len(denied) == 2
+    finally:
+        await provider._store.close()
+
+
+# --- /token refresh: 카카오 상태 실검증 → 회전 (C1-3b, 불변식 B) --------------
+
+
+async def test_load_refresh_token_maps_and_rejects_non_refresh(tmp_path: Path) -> None:
+    provider = await _provider(tmp_path)
+    try:
+        client = await provider.get_client(OUR_CLIENT_ID)
+        refresh = provider._issuer.mint_refresh("778899", scopes=("talk_calendar",))
+        rt = await provider.load_refresh_token(client, refresh)
+        assert rt is not None
+        assert rt.subject == "778899"
+        assert rt.scopes == ["talk_calendar"]
+        assert rt.client_id == OUR_CLIENT_ID
+        # 쓰레기·access token은 refresh로 인정하지 않는다.
+        assert await provider.load_refresh_token(client, "not-a-jwt") is None
+        assert await provider.load_refresh_token(client, provider._issuer.mint("778899")) is None
+    finally:
+        await provider._store.close()
+
+
+def _refresh_kakao(calls: list[str], response: httpx.Response) -> KakaoOAuthClient:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return response
+
+    return _kakao(handler)
+
+
+async def test_exchange_refresh_validates_kakao_every_time_and_rotates(tmp_path: Path) -> None:
+    calls: list[str] = []
+    kakao = _refresh_kakao(
+        calls,
+        httpx.Response(
+            200,
+            json={
+                "token_type": "bearer",
+                "access_token": "NEW-KAKAO-ACCESS",
+                "expires_in": 21600,
+                "refresh_token": "NEW-KAKAO-REFRESH",
+                "scope": "talk_calendar",
+            },
+        ),
+    )
+    provider = await _provider(tmp_path, kakao=kakao, clock=_real_clock)
+    try:
+        await provider._store.save_kakao_tokens(
+            "778899",
+            KakaoTokens(access_token="OLD-A", refresh_token="OLD-R", scopes=("talk_calendar",)),
+        )
+        client = await provider.get_client(OUR_CLIENT_ID)
+        rt = await provider.load_refresh_token(
+            client, provider._issuer.mint_refresh("778899", scopes=("talk_calendar",))
+        )
+
+        token = await provider.exchange_refresh_token(client, rt, ["talk_calendar"])
+
+        # 매 요청 카카오 토큰 실검증(refresh)이 실제로 수행됐다(스킵·캐시 없음).
+        assert calls == ["/oauth/token"]
+        # 새 MCP access가 발급되고, 저장된 카카오 토큰이 갱신됐다.
+        assert provider._issuer.verify(token.access_token).subject == "778899"
+        stored = await provider._store.get_kakao_tokens("778899")
+        assert stored is not None
+        assert stored.access_token == "NEW-KAKAO-ACCESS"
+        assert stored.refresh_token == "NEW-KAKAO-REFRESH"
+    finally:
+        await provider._store.close()
+
+
+async def test_exchange_refresh_kakao_failure_is_invalid_grant(tmp_path: Path) -> None:
+    calls: list[str] = []
+    kakao = _refresh_kakao(
+        calls, httpx.Response(400, json={"error": "invalid_grant", "error_code": "KOE322"})
+    )
+    provider = await _provider(tmp_path, kakao=kakao)
+    try:
+        await provider._store.save_kakao_tokens(
+            "778899", KakaoTokens(access_token="OLD-A", refresh_token="OLD-R")
+        )
+        client = await provider.get_client(OUR_CLIENT_ID)
+        rt = await provider.load_refresh_token(client, provider._issuer.mint_refresh("778899"))
+        # unlink·revoke 반영 — 카카오 실검증 실패 → 우리 토큰도 거부.
+        with pytest.raises(TokenError) as exc:
+            await provider.exchange_refresh_token(client, rt, [])
+        assert exc.value.error == "invalid_grant"
+    finally:
+        await provider._store.close()
+
+
+async def test_exchange_refresh_keeps_stored_refresh_when_kakao_omits_it(tmp_path: Path) -> None:
+    calls: list[str] = []
+    kakao = _refresh_kakao(
+        calls,
+        httpx.Response(
+            200,
+            json={  # refresh_token 누락(카카오는 만료 임박 시에만 재발급)
+                "token_type": "bearer",
+                "access_token": "NEW-KAKAO-ACCESS",
+                "expires_in": 21600,
+                "scope": "talk_calendar",
+            },
+        ),
+    )
+    provider = await _provider(tmp_path, kakao=kakao)
+    try:
+        await provider._store.save_kakao_tokens(
+            "778899",
+            KakaoTokens(access_token="OLD-A", refresh_token="KEEP-ME-R", scopes=("talk_calendar",)),
+        )
+        client = await provider.get_client(OUR_CLIENT_ID)
+        rt = await provider.load_refresh_token(
+            client, provider._issuer.mint_refresh("778899", scopes=("talk_calendar",))
+        )
+        await provider.exchange_refresh_token(client, rt, ["talk_calendar"])
+        stored = await provider._store.get_kakao_tokens("778899")
+        assert stored is not None
+        assert stored.access_token == "NEW-KAKAO-ACCESS"
+        assert stored.refresh_token == "KEEP-ME-R"  # 누락 시 기존 값 유지
+    finally:
+        await provider._store.close()
+
+
+async def test_exchange_refresh_no_linked_account_is_invalid_grant(tmp_path: Path) -> None:
+    provider = await _provider(tmp_path)
+    try:
+        client = await provider.get_client(OUR_CLIENT_ID)
+        rt = await provider.load_refresh_token(client, provider._issuer.mint_refresh("ghost"))
+        with pytest.raises(TokenError) as exc:
+            await provider.exchange_refresh_token(client, rt, [])
+        assert exc.value.error == "invalid_grant"
     finally:
         await provider._store.close()

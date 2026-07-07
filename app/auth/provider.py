@@ -36,7 +36,7 @@ from typing import Mapping
 
 from pydantic import AnyUrl
 
-from app.auth.tokens import AccessTokenIssuer
+from app.auth.tokens import AccessTokenIssuer, InvalidAccessToken
 from app.services.kakao_oauth_client import KakaoOAuthClient, KakaoOAuthError
 from app.store import (
     PENDING_STATE_TTL_SECONDS,
@@ -51,6 +51,7 @@ from mcp.server.auth.provider import (
     AuthorizationCode,
     AuthorizationParams,
     RefreshToken,
+    TokenError,
     construct_redirect_uri,
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
@@ -228,17 +229,58 @@ class KakaoOAuthProvider:
     async def load_authorization_code(
         self, client: OAuthClientInformationFull, authorization_code: str
     ) -> AuthorizationCode | None:
-        raise NotImplementedError("C1-3b: token exchange")
+        """auth code를 **읽기만** 한다(consume 안 함 — SDK가 이 뒤 PKCE·redirect 검증).
+
+        원본 params(code_challenge·redirect_uri·resource)를 SDK `AuthorizationCode`로 승계한다.
+        client_id·redirect_uri_provided_explicitly는 정적 단일 client 상수로 공급한다.
+        """
+        ac = await self._store.get_auth_code(authorization_code)
+        if ac is None or ac.redirect_uri is None:
+            return None
+        return AuthorizationCode(
+            code=ac.code,
+            scopes=list(ac.scopes),
+            expires_at=ac.expires_at.timestamp(),
+            client_id=self._client_id,
+            code_challenge=ac.code_challenge or "",
+            redirect_uri=AnyUrl(ac.redirect_uri),
+            redirect_uri_provided_explicitly=True,  # PlayMCP는 항상 명시 전달(정적 client)
+            resource=ac.resource,
+            subject=ac.subject,
+        )
 
     async def exchange_authorization_code(
         self, client: OAuthClientInformationFull, authorization_code: AuthorizationCode
     ) -> OAuthToken:
-        raise NotImplementedError("C1-3b: token exchange (원자적 consume + JWT 발급)")
+        """auth code를 **원자적으로 consume** 하고, 성공 확인 후에만 우리 JWT를 발급한다.
+
+        consume(delete+return)이 실제로 행을 돌려준 경우에만 토큰을 mint한다 — 동시 교환에도
+        정확히 1회만 성공하고(원자성), consume 결과를 subject/scope의 유일 출처로 삼는다.
+        """
+        consumed = await self._store.consume_auth_code(
+            authorization_code.code, now=self._clock()
+        )
+        if consumed is None:
+            # 이미 사용됨·만료·부재 — consume 성공 전에는 절대 JWT를 발급하지 않는다.
+            raise TokenError("invalid_grant", "authorization code already used or expired")
+
+        return self._grant(consumed.subject, consumed.scopes)
 
     async def load_refresh_token(
         self, client: OAuthClientInformationFull, refresh_token: str
     ) -> RefreshToken | None:
-        raise NotImplementedError("C1-3b: refresh (typ=refresh JWT verify)")
+        """우리 refresh JWT(`typ=refresh`)를 검증해 RefreshToken으로 매핑한다(저장 조회 없음)."""
+        try:
+            claims = self._issuer.verify_refresh(refresh_token)
+        except InvalidAccessToken:
+            return None
+        return RefreshToken(
+            token=refresh_token,
+            client_id=self._client_id,
+            scopes=list(claims.scopes),
+            expires_at=int(claims.expires_at.timestamp()),
+            subject=claims.subject,
+        )
 
     async def exchange_refresh_token(
         self,
@@ -246,8 +288,50 @@ class KakaoOAuthProvider:
         refresh_token: RefreshToken,
         scopes: list[str],
     ) -> OAuthToken:
-        # 불변식(B): 여기서 카카오 토큰 상태를 실검증(스킵·캐시 금지) — 모듈 docstring 참조.
-        raise NotImplementedError("C1-3b: refresh (카카오 상태 실검증 → invalid_grant)")
+        """MCP 토큰을 회전하되, **매 요청 카카오 토큰 상태를 실검증**한다(불변식 B).
+
+        회수 테이블이 없으므로 이 실검증이 유일한 무효화 경로다 — 스킵·캐시 없이 카카오 refresh를
+        실제 수행하고, 실패(unlink·revoke)면 `invalid_grant`로 거부한다(ADR-026 ⓖ②). 성공 시
+        카카오 토큰을 갱신하는데, **응답에 refresh_token이 없으면 기존 값을 유지**한다.
+        """
+        subject = refresh_token.subject
+        stored = await self._store.get_kakao_tokens(subject) if subject else None
+        if stored is None:
+            raise TokenError("invalid_grant", "no linked kakao account")
+
+        try:
+            refreshed = await self._kakao.refresh(stored.refresh_token)
+        except KakaoOAuthError as exc:
+            # unlink·revoke 등으로 카카오 토큰이 무효 → 우리 토큰도 여기서 끊는다.
+            raise TokenError("invalid_grant", "kakao token is no longer valid") from exc
+
+        now = self._clock()
+        await self._store.save_kakao_tokens(
+            subject,
+            KakaoTokens(
+                access_token=refreshed.access_token,
+                refresh_token=refreshed.refresh_token or stored.refresh_token,  # 누락 시 유지
+                access_expires_at=now + timedelta(seconds=refreshed.expires_in),
+                scopes=tuple(refreshed.scope.split()) if refreshed.scope else stored.scopes,
+                updated_at=now,
+            ),
+        )
+        return self._grant(subject, tuple(scopes), now=now)
+
+    def _grant(
+        self, subject: str, scopes: tuple[str, ...], *, now: datetime | None = None
+    ) -> OAuthToken:
+        """subject에 대한 MCP access+refresh JWT 한 벌을 발급한다(토큰 회전 공통)."""
+        moment = now or self._clock()
+        access = self._issuer.mint(subject, scopes=scopes, now=moment)
+        refresh = self._issuer.mint_refresh(subject, scopes=scopes, now=moment)
+        return OAuthToken(
+            access_token=access,
+            token_type="Bearer",
+            expires_in=self._issuer.ttl_seconds,
+            scope=" ".join(scopes) if scopes else None,
+            refresh_token=refresh,
+        )
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         raise NotImplementedError("C1-3c: Bearer 검증")
