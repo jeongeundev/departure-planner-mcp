@@ -336,8 +336,38 @@ class KakaoOAuthProvider:
             refresh_token=refresh,
         )
 
+    # --- Bearer 검증(/mcp 게이트) + 삭제 경로 (C1-4) --------------------------
+
     async def load_access_token(self, token: str) -> AccessToken | None:
-        raise NotImplementedError("C1-3c: Bearer 검증")
+        """SDK가 매 `/mcp` 요청에서 호출하는 Bearer 검증(ProviderTokenVerifier 경유).
+
+        우리 access JWT를 검증(서명·aud·iss·만료·typ=access)해 SDK `AccessToken`으로 매핑한다.
+        `subject`에 카카오 회원번호를 실어야 AuthContext(`get_access_token().subject`)로 호출
+        시점 사용자 해석이 성립한다(C2 `KakaoTalkCalendarSource` seam, ADR-026 ⓒ). 검증 실패는
+        예외가 아니라 `None`으로 돌려준다 — SDK가 401(refresh JWT를 Bearer로 제시해도 거부).
+        """
+        try:
+            claims = self._issuer.verify(token)
+        except InvalidAccessToken:
+            return None
+        return AccessToken(
+            token=token,
+            client_id=self._client_id,
+            scopes=list(claims.scopes),
+            expires_at=int(claims.expires_at.timestamp()),
+            subject=claims.subject,
+        )
+
+    async def handle_unlink(self, subject: str) -> None:
+        """카카오 unlink 웹훅 삭제 경로(ADR-026 ⓔ) — 저장한 카카오 토큰·미교환 auth code 제거.
+
+        웹훅 payload의 `user_id`(=회원번호=`subject`)로 호출한다. 우리 refresh JWT는 회수
+        테이블이 없어(불변식 B) 살아 있어도, 카카오 토큰이 사라지면 `exchange_refresh_token`의
+        실검증이 `invalid_grant`로 끊는다 — 여기서는 저장분만 지운다. 없는 사용자여도 안전(멱등).
+        """
+        await self._store.delete_user(subject)
 
     async def revoke_token(self, token) -> None:
-        raise NotImplementedError("C1-4: unlink 삭제 경로")
+        # RFC 7009 `/revoke` 엔드포인트용 — 우리는 revocation_options를 켜지 않아 마운트되지
+        # 않으므로 호출 경로가 없다(삭제는 handle_unlink가 담당). 활성화 시 C 이후 구현.
+        raise NotImplementedError("/revoke is not enabled (deletion via handle_unlink)")

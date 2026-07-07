@@ -1,0 +1,172 @@
+"""C1-4 — server.py OAuth 배선 테스트 (ADR-026 γ).
+
+검증 범주:
+  1. auth off(기본) — provider·auth 설정 부재 → 익명 경로 회귀 0(기존 5도구 테스트는 test_server).
+  2. auth on 배선 — `/.well-known/oauth-authorization-server` 마운트 + `/authorize`·`/token`
+     엔드포인트 광고 + 무토큰 `/mcp` → 401(Bearer 게이트) + `/kakao/callback` 존재(위조 state 400).
+  3. load_access_token — 유효 JWT→AccessToken(subject=회원번호) / 만료·위조·refresh제시 → None.
+  4. handle_unlink — 저장한 카카오 토큰을 회원번호로 삭제(멱등).
+
+카카오는 MockTransport(호출 없음). 인메모리 ASGI(포트 미바인딩, 외부 부작용 0). 토큰 원문 비로그.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import httpx
+
+from app.auth.crypto import TokenCipher
+from app.auth.provider import KakaoOAuthProvider
+from app.auth.tokens import AccessTokenIssuer
+from app.server import AuthWiring, build_server
+from app.services.kakao_oauth_client import KakaoOAuthClient
+from app.store import KakaoTokens, SqliteUserStore
+from app.service import TripService
+
+ISSUER = "http://localhost"
+RESOURCE = "http://localhost/mcp"
+
+
+class _Stub:
+    async def search_keyword(self, *a, **k):
+        return []
+
+    async def search_routes(self, *a, **k):
+        return []
+
+    async def get_forecast_items(self, *a, **k):
+        return []
+
+
+def _service() -> TripService:
+    stub = _Stub()
+    return TripService(geocoder=stub, router=stub, weather=stub)
+
+
+def _kakao() -> KakaoOAuthClient:
+    async def handler(request: httpx.Request) -> httpx.Response:  # 이 테스트들에선 호출 안 됨
+        return httpx.Response(404)
+
+    return KakaoOAuthClient(
+        "KREST", "KSEC", client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+
+
+def _issuer(secret: str = "test-hs256-secret-at-least-32-bytes-long!!") -> AccessTokenIssuer:
+    return AccessTokenIssuer(secret=secret, audience=RESOURCE, issuer=ISSUER, kid="k1")
+
+
+async def _provider(tmp_path: Path, issuer: AccessTokenIssuer | None = None):
+    store = await SqliteUserStore.create(
+        str(tmp_path / "us.db"), cipher=TokenCipher(TokenCipher.generate_key())
+    )
+    provider = KakaoOAuthProvider(
+        kakao=_kakao(),
+        issuer=issuer or _issuer(),
+        store=store,
+        client_id="mcp-playmcp-client",
+        client_secret="mcp-client-secret",
+        redirect_uris=("https://playmcp.example/oauth/callback",),
+        kakao_client_id="KREST",
+        callback_url="https://mcp.example/kakao/callback",
+        kakao_scopes=("talk_calendar",),
+    )
+    return store, provider
+
+
+# --- 1. auth off (익명 경로 회귀 0) ------------------------------------------
+
+
+def test_build_server_auth_off_has_no_auth_wiring():
+    server = build_server(_service())
+    assert server._auth_server_provider is None
+    assert server.settings.auth is None
+
+
+# --- 2. auth on 배선 ----------------------------------------------------------
+
+
+async def test_auth_on_mounts_metadata_and_gates_mcp(tmp_path: Path):
+    store, provider = await _provider(tmp_path)
+    try:
+        server = build_server(
+            _service(),
+            auth=AuthWiring(provider=provider, issuer_url=ISSUER, resource_url=RESOURCE),
+        )
+        transport = httpx.ASGITransport(app=server.streamable_http_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
+            meta = await c.get("/.well-known/oauth-authorization-server")
+            assert meta.status_code == 200, meta.text
+            body = meta.json()
+            assert body["issuer"].rstrip("/") == ISSUER
+            assert body["authorization_endpoint"].endswith("/authorize")
+            assert body["token_endpoint"].endswith("/token")
+            assert body["code_challenge_methods_supported"] == ["S256"]
+
+            # 무토큰 /mcp → 401 (Bearer 게이트가 세션 매니저 앞에서 거부).
+            gated = await c.post(
+                "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+            )
+            assert gated.status_code == 401
+
+            # /kakao/callback 존재 — state 없으면 400(위조 콜백 open-redirector 방지).
+            cb = await c.get("/kakao/callback", params={"code": "x"})
+            assert cb.status_code == 400
+    finally:
+        await store.close()
+
+
+# --- 3. load_access_token -----------------------------------------------------
+
+
+async def test_load_access_token_valid_returns_subject(tmp_path: Path):
+    issuer = _issuer()
+    store, provider = await _provider(tmp_path, issuer)
+    try:
+        token = issuer.mint("778899", scopes=("calendar",))
+        at = await provider.load_access_token(token)
+        assert at is not None
+        assert at.subject == "778899"  # AuthContext seam(C2 사용자 해석)
+        assert at.scopes == ["calendar"]
+    finally:
+        await store.close()
+
+
+async def test_load_access_token_rejects_forged_expired_and_refresh(tmp_path: Path):
+    issuer = _issuer()
+    store, provider = await _provider(tmp_path, issuer)
+    try:
+        # 위조(다른 secret 서명)
+        forged = _issuer("another-secret-at-least-32-bytes-long-xx!!").mint("1")
+        assert await provider.load_access_token(forged) is None
+        # 만료(iat/exp를 과거로)
+        expired = issuer.mint("1", now=datetime.now(timezone.utc) - timedelta(hours=2))
+        assert await provider.load_access_token(expired) is None
+        # refresh JWT를 Bearer access로 제시 → 거부(typ 불일치)
+        assert await provider.load_access_token(issuer.mint_refresh("1")) is None
+    finally:
+        await store.close()
+
+
+# --- 4. handle_unlink ---------------------------------------------------------
+
+
+async def test_handle_unlink_deletes_stored_tokens(tmp_path: Path):
+    store, provider = await _provider(tmp_path)
+    try:
+        now = datetime.now(timezone.utc)
+        await store.save_kakao_tokens(
+            "778899",
+            KakaoTokens(
+                access_token="A", refresh_token="R", access_expires_at=now,
+                scopes=("talk_calendar",), updated_at=now,
+            ),
+        )
+        assert await store.get_kakao_tokens("778899") is not None
+        await provider.handle_unlink("778899")
+        assert await store.get_kakao_tokens("778899") is None
+        await provider.handle_unlink("778899")  # 멱등 — 없는 사용자도 안전
+    finally:
+        await store.close()

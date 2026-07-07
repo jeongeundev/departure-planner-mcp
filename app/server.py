@@ -12,10 +12,13 @@
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
+from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
@@ -31,6 +34,12 @@ from app.service import TripService
 from app.services.kakao_client import KakaoClient
 from app.services.kma_client import KmaClient
 from app.services.odsay_client import OdsayClient
+
+if TYPE_CHECKING:
+    from app.auth.provider import KakaoOAuthProvider
+
+# DNS rebinding 보호를 켤 때(터널) 로컬 접근을 함께 허용하기 위한 host 패턴(FastMCP 기본과 동형).
+_LOCAL_HOSTS = ("127.0.0.1:*", "localhost:*", "[::1]:*")
 
 # 서버·도구 식별자 (PlayMCP: "kakao" 금지, 도구명 [A-Za-z0-9_-] 고유).
 SERVER_NAME = "Eonjenaga"
@@ -116,19 +125,53 @@ _SLOT_DESC = (
 )
 
 
-def build_server(service: TripService) -> FastMCP:
+@dataclass(frozen=True)
+class AuthWiring:
+    """build_server에 OAuth AS를 붙이는 조립 결과(조립은 create_auth_wiring, env→provider).
+
+    provider는 SDK `OAuthAuthorizationServerProvider`(우리 `KakaoOAuthProvider`). issuer_url·
+    resource_url은 RFC 8414/8707 메타데이터와 토큰 aud로 쓰인다. allowed_hosts가 비어 있지
+    않을 때만 DNS rebinding 보호를 켠다(터널 host 허용, 로컬은 _LOCAL_HOSTS로 함께 허용).
+    """
+
+    provider: "KakaoOAuthProvider"
+    issuer_url: str
+    resource_url: str
+    required_scopes: tuple[str, ...] = ()
+    allowed_hosts: tuple[str, ...] = ()
+
+
+def build_server(service: TripService, *, auth: AuthWiring | None = None) -> FastMCP:
     """주입된 서비스로 FastMCP 서버를 조립한다(도구 5개 등록). 무상태 HTTP.
 
     HOST/PORT는 env로 받는다 — 컨테이너(KC)는 0.0.0.0:8080 바인딩, 로컬 기본
     127.0.0.1:8000. stdio 실행 시엔 무시된다.
+
+    auth를 주면 OAuth AS로 무장한다(ADR-026 γ): SDK가 `/.well-known/oauth-authorization-server`·
+    `/authorize`·`/token`을 마운트하고 `/mcp`를 Bearer 게이트로 감싸며(provider.load_access_token
+    검증), `/kakao/callback`·`/kakao/unlink`를 custom route(인증 면제)로 더한다. **auth=None(기본)
+    이면 익명 읽기전용 — 기존 5도구 계약·동작·라우트가 오늘과 100% 동일**(기존 호출처·prod 경로).
     """
-    server = FastMCP(
+    fastmcp_kwargs: dict[str, object] = dict(
         name=SERVER_NAME,
         instructions=SERVER_INSTRUCTIONS,
         stateless_http=True,
         host=os.environ.get("HOST", "127.0.0.1"),
         port=int(os.environ.get("PORT", "8000")),
     )
+    if auth is not None:
+        fastmcp_kwargs["auth_server_provider"] = auth.provider
+        fastmcp_kwargs["auth"] = AuthSettings(
+            issuer_url=auth.issuer_url,
+            resource_server_url=auth.resource_url,
+            required_scopes=list(auth.required_scopes),
+        )
+        if auth.allowed_hosts:
+            fastmcp_kwargs["transport_security"] = TransportSecuritySettings(
+                enable_dns_rebinding_protection=True,
+                allowed_hosts=[*_LOCAL_HOSTS, *auth.allowed_hosts],
+            )
+    server = FastMCP(**fastmcp_kwargs)
 
     @server.tool(
         name="search_place",
@@ -191,7 +234,39 @@ def build_server(service: TripService) -> FastMCP:
     ) -> SlotResult:
         return await service.find_available_slot(place, duration_minutes, events, buffer_minutes)
 
+    if auth is not None:
+        _register_auth_routes(server, auth.provider)
     return server
+
+
+def _register_auth_routes(server: FastMCP, provider: "KakaoOAuthProvider") -> None:
+    """SDK가 만들지 않는 카카오 왕복 라우트를 custom route(인증 면제)로 더한다.
+
+    `/kakao/callback` — 카카오 code 교환 → 우리 auth code 발급 → PlayMCP로 302(위조 콜백은
+    돌려보낼 곳을 몰라 400, open-redirector 방지). `/kakao/unlink` — 연결 해제 웹훅(회원번호로
+    저장분 삭제, 항상 200·3초 내). SDK의 Bearer 게이트는 `/mcp`만 감싼다(custom route는 면제).
+    """
+    from starlette.requests import Request
+    from starlette.responses import RedirectResponse, Response
+
+    from app.auth.provider import CallbackError
+
+    @server.custom_route("/kakao/callback", methods=["GET"])
+    async def kakao_callback(request: Request) -> Response:
+        try:
+            url = await provider.resolve_kakao_callback(dict(request.query_params))
+        except CallbackError:
+            return Response("invalid callback", status_code=400)
+        return RedirectResponse(url, status_code=302)
+
+    @server.custom_route("/kakao/unlink", methods=["POST"])
+    async def kakao_unlink(request: Request) -> Response:
+        # 카카오 연결 해제 알림(form: app_id·user_id·referrer_type). user_id=회원번호로 삭제.
+        form = await request.form()
+        user_id = form.get("user_id")
+        if user_id:
+            await provider.handle_unlink(str(user_id))
+        return Response(status_code=200)  # 사용자 없음·오류에도 200(smoke §60)
 
 
 def _read_only_kwargs() -> dict[str, bool]:
@@ -222,11 +297,104 @@ def create_service() -> TripService:
     )
 
 
+async def create_auth_wiring() -> AuthWiring | None:
+    """OAuth env가 있으면 AS를 조립(env→provider)하고, 없으면 None(익명 모드 유지).
+
+    토글 = `MCP_ISSUER_URL` 존재. 설정 시 나머지 필수 키를 강제한다(누락은 RuntimeError로
+    조기 실패). 개발용 `SqliteUserStore`를 **현재 이벤트 루프에서** 연다 — aiosqlite 연결은
+    생성 루프에 귀속되므로, 반드시 serve와 동일한 루프에서 호출해야 한다(main의 단일 루프, ⓕ).
+    카카오 client_id=REST 키(로그인), 우리 AS client_id/secret=정적 단일 client(스모크 §90).
+    """
+    issuer = os.environ.get("MCP_ISSUER_URL")
+    if not issuer:
+        return None
+
+    from app.auth.crypto import TokenCipher
+    from app.auth.provider import KakaoOAuthProvider
+    from app.auth.tokens import AccessTokenIssuer
+    from app.services.kakao_oauth_client import KakaoOAuthClient
+    from app.store import SqliteUserStore
+
+    required = (
+        "MCP_OAUTH_CLIENT_ID", "MCP_OAUTH_CLIENT_SECRET", "MCP_JWT_SECRET", "MCP_JWT_KID",
+        "MCP_TOKEN_CIPHER_KEY", "KAKAO_REST_KEY", "KAKAO_CLIENT_SECRET", "KAKAO_REDIRECT_URI",
+        "PLAYMCP_REDIRECT_URI",
+    )
+    missing = [k for k in required if not os.environ.get(k)]
+    if missing:
+        raise RuntimeError(f"OAuth 설정이 불완전합니다(.env 확인): {', '.join(missing)}")
+
+    resource_url = f"{issuer.rstrip('/')}/mcp"  # RFC 8707 resource(=우리 /mcp) = 토큰 aud
+    token_issuer = AccessTokenIssuer(
+        secret=os.environ["MCP_JWT_SECRET"],
+        audience=resource_url,
+        issuer=issuer,
+        kid=os.environ["MCP_JWT_KID"],
+    )
+    store = await SqliteUserStore.create(
+        os.environ.get("USERSTORE_DB_PATH", "userstore.db"),
+        cipher=TokenCipher(os.environ["MCP_TOKEN_CIPHER_KEY"]),
+    )
+    provider = KakaoOAuthProvider(
+        kakao=KakaoOAuthClient(os.environ["KAKAO_REST_KEY"], os.environ["KAKAO_CLIENT_SECRET"]),
+        issuer=token_issuer,
+        store=store,
+        client_id=os.environ["MCP_OAUTH_CLIENT_ID"],
+        client_secret=os.environ["MCP_OAUTH_CLIENT_SECRET"],
+        redirect_uris=(os.environ["PLAYMCP_REDIRECT_URI"],),
+        kakao_client_id=os.environ["KAKAO_REST_KEY"],
+        callback_url=os.environ["KAKAO_REDIRECT_URI"],
+        kakao_scopes=("talk_calendar",),
+    )
+    allowed_hosts = tuple(
+        h.strip() for h in os.environ.get("MCP_ALLOWED_HOSTS", "").split(",") if h.strip()
+    )
+    return AuthWiring(
+        provider=provider,
+        issuer_url=issuer,
+        resource_url=resource_url,
+        required_scopes=(),  # 결정3: scope 강제 안 함(유효 토큰만)
+        allowed_hosts=allowed_hosts,
+    )
+
+
+async def _run_http_with_auth() -> None:
+    """OAuth AS를 무장한 HTTP 서버를 단일 이벤트 루프에서 조립·serve한다.
+
+    BasicAuthFormMiddleware는 FastMCP `run()`에 주입 훅이 없어(streamable_http_app을 만들자마자
+    uvicorn에 넘김) 반환 앱을 밖에서 감싼다 — `/token`·`/revoke` POST의 Basic 헤더를 SDK가 읽는
+    form으로 투영(ADR-026 ⓓ). lifespan(세션매니저)은 미들웨어를 그대로 통과한다.
+    """
+    import uvicorn
+
+    from app.auth.middleware import BasicAuthFormMiddleware
+
+    auth = await create_auth_wiring()
+    server = build_server(create_service(), auth=auth)
+    app = BasicAuthFormMiddleware(server.streamable_http_app())
+    config = uvicorn.Config(
+        app,
+        host=os.environ.get("HOST", "127.0.0.1"),
+        port=int(os.environ.get("PORT", "8000")),
+        lifespan="on",
+    )
+    await uvicorn.Server(config).serve()
+
+
 def main() -> None:
-    """서버 실행. MCP_TRANSPORT=http면 Streamable HTTP, 아니면 stdio(개발)."""
+    """서버 실행. MCP_TRANSPORT=http면 Streamable HTTP, 아니면 stdio(개발).
+
+    http + `MCP_ISSUER_URL` 설정 시 OAuth AS로 무장해 실행한다(store를 serve와 같은 루프에서
+    열기 위해 anyio 단일 루프 경로). 그 외에는 기존 익명 경로 그대로(회귀 0).
+    """
+    http = os.environ.get("MCP_TRANSPORT") == "http"
+    if http and os.environ.get("MCP_ISSUER_URL"):
+        import anyio
+
+        anyio.run(_run_http_with_auth)
+        return
     server = build_server(create_service())
-    transport = "streamable-http" if os.environ.get("MCP_TRANSPORT") == "http" else "stdio"
-    server.run(transport=transport)
+    server.run(transport="streamable-http" if http else "stdio")
 
 
 if __name__ == "__main__":
