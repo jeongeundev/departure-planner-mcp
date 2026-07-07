@@ -110,6 +110,9 @@ class KakaoOAuthProvider:
             client_id=client_id,
             client_secret=client_secret,
             redirect_uris=[AnyUrl(u) for u in redirect_uris],
+            # SDK가 client 자격을 form body에서 읽도록 고정한다. PlayMCP의 Basic 헤더는
+            # BasicAuthFormMiddleware가 form으로 투영하므로 단일 경로로 수렴한다(ADR-026 ⓓ).
+            token_endpoint_auth_method="client_secret_post",
         )
 
     # --- client (정적 단일) --------------------------------------------------
