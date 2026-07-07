@@ -14,7 +14,7 @@
 2. 환경: `.venv` 없으면 `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"`.
 3. API 키 3종(`.env`, gitignore) — 아래 "핵심 컨텍스트" 참고. 자동로드 없음 → API 명령 앞 `set -a; source .env; set +a`.
 4. 상태 확인: `.venv/bin/pytest -q && .venv/bin/ruff check .`
-5. **다음 = 확장 로드맵 Phase C1-1**(Store+crypto+token primitives — 새 브랜치 `feat/oauth-authorization-server`). Phase A(`DeparturePlanner` 추출)·B(`TimelineItem[]`+`CalendarSource` seam)·**진입 게이트(OAuth 스모크 → γ 확정, ADR-026)**·C0(γ 문서 정렬) 완료. 아래 "확장 로드맵"을 **TDD(테스트 먼저)** 로, **subphase마다** gate 통과 → 커밋 → **STOP·승인 대기**(다음 subphase 자동 진행 금지).
+5. **다음 = 확장 로드맵 Phase C1-2**(Kakao OAuth client — `feat/oauth-authorization-server` 계속). Phase A(`DeparturePlanner` 추출)·B(`TimelineItem[]`+`CalendarSource` seam)·**진입 게이트(OAuth 스모크 → γ 확정, ADR-026)**·C0(γ 문서 정렬)·**C1-1(Store+crypto+token primitives)** 완료. 아래 "확장 로드맵"을 **TDD(테스트 먼저)** 로, **subphase마다** gate 통과 → 커밋 → **STOP·승인 대기**(다음 subphase 자동 진행 금지).
 
 ## 현재 상태 (스냅샷)
 - **읽기 5도구 구현·배포 완료**: `search_place`·`plan_departure`·`get_weather`·`review_schedule`·`find_available_slot`. 250 tests green, ruff clean.
@@ -56,8 +56,9 @@
 
 #### Phase C1 — OAuth Authorization Server `feat/oauth-authorization-server`
 > **subphase마다: tests 먼저 → 구현 → pytest/ruff → commit → STOP**(다음 subphase 자동 진행 금지). **실행 제약: C1-4 전까지 PlayMCP/KC/카카오 콘솔 변경이 걸린 live smoke 금지** — C1-1~3은 로컬 unit/integration만. 모든 gate 공통: **기존 5도구 계약(inputSchema·응답·display) diff 0 · 익명 경로 회귀 없음 · 기존 250 tests 무수정 유지.**
-- [ ] **C1-1. Store + crypto + token primitives**: `app/store.py`(`UserStore` Protocol + SQLite(aiosqlite) adapter — **개발용, 이 상태로 프로덕션 배포 금지**) · Fernet 암호화 · `app/auth/tokens.py` JWT mint/verify(HS256·`kid`) · auth code/state 저장 정책(state=CSPRNG·code TTL 5분·1회성). **MCP access token TTL은 짧게**(카카오 access ~6h보다 충분히 짧은 값, 예: 1h — 스펙 Third-Party Authorization Flow의 Session Binding MUST §2 "validate third-party token status before honoring MCP tokens"를 폐기 반영 지연 상한으로 근사, ADR-026 참조). **외부 OAuth 엔드포인트 배선 없음.**
+- [x] **C1-1. Store + crypto + token primitives**: `app/store.py`(`UserStore` Protocol + SQLite(aiosqlite) adapter — **개발용, 이 상태로 프로덕션 배포 금지**) · Fernet 암호화 · `app/auth/tokens.py` JWT mint/verify(HS256·`kid`) · auth code/state 저장 정책(state=CSPRNG·code TTL 5분·1회성). **MCP access token TTL은 짧게**(카카오 access ~6h보다 충분히 짧은 값, 예: 1h — 스펙 Third-Party Authorization Flow의 Session Binding MUST §2 "validate third-party token status before honoring MCP tokens"를 폐기 반영 지연 상한으로 근사, ADR-026 참조). **외부 OAuth 엔드포인트 배선 없음.**
   - gate: unit tests + 기존 250 무수정 + ruff. **보안 gate(필수 테스트)**: JWT **aud 불일치·만료·서명 위조 거부** / auth code **원자적 consume(delete+return) — 동시 교환에도 1회만 성공** / SQLite 파일 원문에 refresh token **평문 부재 단언**.
+  - ✅ 완료: 커밋 `feat(auth):`(5b96bcf) JWT mint/verify(`app/auth/tokens.py`) → `feat(store):`(9ffe719) UserStore+SQLite+Fernet(`app/store.py`·`app/auth/crypto.py`). **272 passed** baseline(기존 250 무수정 + 신규 22)·ruff clean. 보안 gate 3종 테스트 통과, `server.py` 미변경(5도구 계약·익명 경로 diff 0). deps에 PyJWT·cryptography·aiosqlite 명시. 인가 인프라 시각=tz-aware UTC(도메인 naive KST와 분리). 외부 배선 없음.
 - [ ] **C1-2. Kakao OAuth client**: `app/services/kakao_oauth_client.py` — code→token(`KAKAO_CLIENT_SECRET` 필수, KOE010)·refresh·access_token_info(회원번호). MockTransport 테스트. **실제 서버 배선 없음.**
   - gate: unit tests + 기존 250 무수정 + ruff.
 - [ ] **C1-3. OAuth provider core**: `app/auth/provider.py`(authorize state 저장→카카오 URL / kakao callback 처리 로직 / auth code 발급 / token exchange) + `app/auth/middleware.py`(**HTTP Basic+body client 인증** — SDK가 client_id를 form body에서만 읽는 함정 해결, ADR-026 ⓓ). **`exchange_refresh_token`은 카카오 refresh(또는 `access_token_info`)를 실제 수행해 카카오 토큰 상태를 실검증** — 실패(unlink·revoke 등) 시 `invalid_grant`로 거부(스펙 Session Binding MUST §2, ADR-026 ⓖ). `/kakao/callback`은 **사용자 거부·카카오 에러 시 표준 OAuth 에러(`error=access_denied` 등)+`state`로 PlayMCP redirect_uri에 리다이렉트**(스펙 Third-Party 보안 고려사항 §5). pending state(카카오 왕복 중 원본 AuthorizationParams 매핑) **TTL 10분** 확정. 가능하면 ASGI 인메모리 E2E(스모크 8 패턴).
