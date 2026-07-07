@@ -27,6 +27,7 @@ import aiosqlite
 from app.auth.crypto import TokenCipher
 
 AUTH_CODE_TTL_SECONDS = 300  # 5분 — 발급 후 짧은 교환 창(ADR-026 ⓕ)
+PENDING_STATE_TTL_SECONDS = 600  # 10분 — 카카오 왕복(로그인·동의) 창(ADR-026 ⓖ)
 
 _UTC = timezone.utc
 
@@ -48,6 +49,15 @@ CREATE TABLE IF NOT EXISTS auth_codes (
     resource              TEXT,
     scopes                TEXT NOT NULL DEFAULT '',
     expires_at            TEXT NOT NULL         -- ISO(UTC)
+);
+CREATE TABLE IF NOT EXISTS pending_states (
+    state          TEXT PRIMARY KEY,           -- 우리 CSPRNG state(카카오로 전달)
+    code_challenge TEXT NOT NULL,              -- PKCE(S256 가정 — /token에서 SDK가 검증)
+    redirect_uri   TEXT NOT NULL,              -- PlayMCP redirect_uri
+    resource       TEXT,                       -- RFC 8707 resource indicator
+    scopes         TEXT NOT NULL DEFAULT '',
+    client_state   TEXT,                       -- 원본 PlayMCP state(왕복 후 그대로 반환)
+    expires_at     TEXT NOT NULL               -- ISO(UTC)
 );
 """
 
@@ -120,6 +130,51 @@ class AuthCode:
         )
 
 
+@dataclass(frozen=True)
+class PendingAuthorization:
+    """카카오 왕복 중 보존해야 하는 원본 AuthorizationParams 매핑(ADR-026 ⓖ).
+
+    우리 CSPRNG `state`를 키로, PlayMCP가 `/authorize`에 실어 보낸 PKCE `code_challenge`·
+    `redirect_uri`·RFC 8707 `resource`·scopes와 원본 client `state`(왕복 후 그대로 되돌려줄
+    값)를 묶는다. `/kakao/callback`에서 우리 auth code로 승계된다. TTL 10분(`issue`).
+    """
+
+    state: str
+    code_challenge: str
+    redirect_uri: str
+    expires_at: datetime
+    resource: str | None = None
+    scopes: tuple[str, ...] = field(default_factory=tuple)
+    client_state: str | None = None
+
+    @classmethod
+    def issue(
+        cls,
+        state: str,
+        *,
+        code_challenge: str,
+        redirect_uri: str,
+        now: datetime | None = None,
+        ttl_seconds: int = PENDING_STATE_TTL_SECONDS,
+        resource: str | None = None,
+        scopes: tuple[str, ...] = (),
+        client_state: str | None = None,
+    ) -> PendingAuthorization:
+        """새 pending state를 만든다(expires_at=now+TTL)."""
+        issued = now or datetime.now(_UTC)
+        if issued.tzinfo is None:
+            issued = issued.replace(tzinfo=_UTC)
+        return cls(
+            state=state,
+            code_challenge=code_challenge,
+            redirect_uri=redirect_uri,
+            expires_at=issued + timedelta(seconds=ttl_seconds),
+            resource=resource,
+            scopes=scopes,
+            client_state=client_state,
+        )
+
+
 class UserStore(Protocol):
     """persistent state 접근 포트. 구현체는 카카오 토큰을 at-rest 암호화해 보관한다."""
 
@@ -134,6 +189,12 @@ class UserStore(Protocol):
     async def consume_auth_code(
         self, code: str, *, now: datetime | None = None
     ) -> AuthCode | None: ...
+
+    async def save_pending_state(self, pending: PendingAuthorization) -> None: ...
+
+    async def consume_pending_state(
+        self, state: str, *, now: datetime | None = None
+    ) -> PendingAuthorization | None: ...
 
 
 class SqliteUserStore:
@@ -253,6 +314,57 @@ class SqliteUserStore:
             redirect_uri=row[4],
             resource=row[5],
             scopes=tuple(row[6].split()) if row[6] else (),
+            expires_at=expires_at,  # type: ignore[arg-type]  # NOT NULL 스키마
+        )
+
+    async def save_pending_state(self, pending: PendingAuthorization) -> None:
+        await self._db.execute(
+            """
+            INSERT INTO pending_states
+                (state, code_challenge, redirect_uri, resource, scopes, client_state, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                pending.state,
+                pending.code_challenge,
+                pending.redirect_uri,
+                pending.resource,
+                " ".join(pending.scopes),
+                pending.client_state,
+                _iso(pending.expires_at),
+            ),
+        )
+
+    async def consume_pending_state(
+        self, state: str, *, now: datetime | None = None
+    ) -> PendingAuthorization | None:
+        """pending state를 **원자적으로** 소비한다(auth code와 동일한 delete+return 규약).
+
+        CSRF·재사용·TTL 만료를 한 지점에서 막는다: 동시 요청에도 `DELETE ... RETURNING`이
+        한 번만 행을 돌려주고(1회성), 만료 행은 삭제하되 `None`으로 거부한다(replay 불가).
+        """
+        moment = now or datetime.now(_UTC)
+        async with self._db.execute(
+            """
+            DELETE FROM pending_states WHERE state=?
+            RETURNING state, code_challenge, redirect_uri, resource, scopes,
+                      client_state, expires_at
+            """,
+            (state,),
+        ) as cursor:
+            row = await cursor.fetchone()
+        if row is None:
+            return None
+        expires_at = _parse(row[6])
+        if expires_at is not None and expires_at <= moment:
+            return None
+        return PendingAuthorization(
+            state=row[0],
+            code_challenge=row[1],
+            redirect_uri=row[2],
+            resource=row[3],
+            scopes=tuple(row[4].split()) if row[4] else (),
+            client_state=row[5],
             expires_at=expires_at,  # type: ignore[arg-type]  # NOT NULL 스키마
         )
 

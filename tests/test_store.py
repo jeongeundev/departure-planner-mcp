@@ -14,8 +14,10 @@ from pathlib import Path
 from app.auth.crypto import TokenCipher
 from app.store import (
     AUTH_CODE_TTL_SECONDS,
+    PENDING_STATE_TTL_SECONDS,
     AuthCode,
     KakaoTokens,
+    PendingAuthorization,
     SqliteUserStore,
     generate_authorization_code,
     generate_state,
@@ -198,6 +200,73 @@ async def test_concurrent_consume_only_one_wins(tmp_path: Path) -> None:
         winners = [r for r in results if r is not None]
         assert len(winners) == 1
         assert winners[0].subject == "racer"
+    finally:
+        await store.close()
+
+
+# --- pending state: 원본 params 보존·TTL·원자적 1회 consume (C1-3a) ----------
+
+
+async def test_pending_state_roundtrip_preserves_params(tmp_path: Path) -> None:
+    store = await _store(tmp_path)
+    try:
+        now = datetime(2026, 7, 7, 0, 0, tzinfo=_UTC)
+        await store.save_pending_state(
+            PendingAuthorization.issue(
+                "our-state-1",
+                code_challenge="chal",
+                redirect_uri="https://playmcp.example/cb",
+                now=now,
+                resource="https://mcp.eonjenaga.example/mcp",
+                scopes=("talk_calendar",),
+                client_state="playmcp-orig",
+            )
+        )
+        got = await store.consume_pending_state("our-state-1", now=now)
+        assert got is not None
+        assert got.code_challenge == "chal"
+        assert got.redirect_uri == "https://playmcp.example/cb"
+        assert got.resource == "https://mcp.eonjenaga.example/mcp"
+        assert got.scopes == ("talk_calendar",)
+        assert got.client_state == "playmcp-orig"
+        assert got.expires_at == now + timedelta(seconds=PENDING_STATE_TTL_SECONDS)
+        # 1회성 — 재사용 거부.
+        assert await store.consume_pending_state("our-state-1", now=now) is None
+    finally:
+        await store.close()
+
+
+async def test_pending_state_expired_is_rejected(tmp_path: Path) -> None:
+    store = await _store(tmp_path)
+    try:
+        past = datetime(2000, 1, 1, tzinfo=_UTC)
+        await store.save_pending_state(
+            PendingAuthorization.issue(
+                "stale-state",
+                code_challenge="c",
+                redirect_uri="https://playmcp.example/cb",
+                now=past,
+            )
+        )
+        assert await store.consume_pending_state("stale-state") is None
+    finally:
+        await store.close()
+
+
+async def test_concurrent_pending_consume_only_one_wins(tmp_path: Path) -> None:
+    store = await _store(tmp_path)
+    try:
+        await store.save_pending_state(
+            PendingAuthorization.issue(
+                "race-state", code_challenge="c", redirect_uri="https://playmcp.example/cb"
+            )
+        )
+        results = await asyncio.gather(
+            store.consume_pending_state("race-state"),
+            store.consume_pending_state("race-state"),
+            store.consume_pending_state("race-state"),
+        )
+        assert len([r for r in results if r is not None]) == 1
     finally:
         await store.close()
 
