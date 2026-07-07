@@ -326,12 +326,16 @@ async def test_callback_expired_state_raises(tmp_path: Path) -> None:
 # --- /token: load(읽기) → exchange(원자적 consume + JWT) (C1-3b) --------------
 
 
-async def _seed_auth_code(provider: KakaoOAuthProvider, *, code: str = "our-code") -> None:
+async def _seed_auth_code(
+    provider: KakaoOAuthProvider, *, code: str = "our-code", now: datetime = FIXED_NOW
+) -> None:
+    # now는 발급(만료 기준) 시각. provider가 _real_clock으로 도는 테스트는 consume 시 만료 검사가
+    # 실 벽시계로 이뤄지므로, seed도 그 clock과 일치시켜야 한다(안 그러면 FIXED_NOW+TTL 경과 후 만료).
     await provider._store.save_auth_code(
         AuthCode.issue(
             "778899",
             code=code,
-            now=FIXED_NOW,
+            now=now,
             code_challenge="CHALLENGE-XYZ",
             code_challenge_method="S256",
             redirect_uri=PLAYMCP_REDIRECT,
@@ -374,7 +378,7 @@ async def test_load_unknown_authorization_code_returns_none(tmp_path: Path) -> N
 async def test_exchange_authorization_code_consumes_then_mints(tmp_path: Path) -> None:
     provider = await _provider(tmp_path, clock=_real_clock)
     try:
-        await _seed_auth_code(provider)
+        await _seed_auth_code(provider, now=_real_clock())  # seed를 provider clock과 일치
         client = await provider.get_client(OUR_CLIENT_ID)
         ac = await provider.load_authorization_code(client, "our-code")
 
