@@ -423,3 +423,57 @@ verbatim 출력됐다. 남은 건 표현 문제 3건.
 그 외: 중간 구간 출발 행에 출발지 표기 추가("신도림역 → 강남역" — 기존엔 "출발 → 강남역"),
 "powered by ODsay"는 단독 푸터 대신 참고 마지막 불릿 끝 괄호 축약(ToS 원문 유지). 232 tests
 green, 실 API 스모크에서 목표 포맷 exact 일치 확인.
+
+## 2026-07-07 — C1-4 라이브 스모크: PlayMCP OAuth 인증 완주 (β→γ 실증)
+
+C1-1~C1-3에서 로컬 구현·테스트(319)를 마친 OAuth AS를 `server.py`에 optional 배선하고
+(`feat(server):` 4b86506), cloudflared 터널 + 카카오 콘솔 Redirect URI + PlayMCP OAuth 폼으로
+**라이브 인증 완주**를 실증했다. 로컬 프리체크(익명 회귀 0·무토큰 401·`/.well-known` 200)는
+바로 통과했으나, 라이브에선 두 번 막혔고 서버 로그·진단 미들웨어로 정확한 지점을 잡아 뚫었다.
+
+### 실패 1 — `/authorize` invalid_scope (client에 scope 미등록)
+
+카카오 로그인 화면 전에 우리 `/authorize`가 PlayMCP를 error=invalid_scope로 되돌려보냈다
+("Client was not registered with scope calendar"). 원인: PlayMCP 폼의 Scope=`calendar`가
+`/authorize`에 실려 오는데, SDK `OAuthClientInformationFull.validate_scope`가 **요청 scope ⊆
+client.scope**를 강제한다. 우리 정적 client에 scope를 등록하지 않아(=`None`) 어떤 scope 요청도
+거부됐다. → `KakaoOAuthProvider(client_scopes=…)` 추가로 client에 `calendar`를 등록(`fix(auth):`
+1ccff42). **등록≠강제** — `/mcp`는 여전히 `required_scopes=[]`로 scope를 강제하지 않는다(결정3).
+
+### 실패 2 — `/token` 401 "Invalid client_secret" → 발견 A·B로 규명
+
+카카오 로그인·동의·`/kakao/callback`(카카오 code 교환 200·우리 auth code 발급)까지 통과한 뒤
+`/token`에서 401. TokenHandler의 정상 에러는 400인데 401이라 **client 인증 실패**로 좁혔고,
+값을 로그하지 않는 진단 미들웨어(scratch)로 `/token` 요청/응답을 캡처해 확정했다.
+
+### 발견 A — [교훈] PlayMCP는 client 자격을 Basic 헤더에만 싣는다 → BasicAuthFormMiddleware 필수 실증
+
+진단 캡처: `auth-scheme=Basic`, body-fields=`[grant_type, code, redirect_uri, code_verifier,
+resource]` — **client_id·client_secret이 body엔 없고 Basic 헤더에만** 있었다. SDK 1.28.1
+`ClientAuthenticator`는 (a) `client_id`를 **form body에서** 무조건 읽고(없으면 "Missing
+client_id"), (b) `client_secret_post` client는 secret도 body에서 읽는다. 즉 PlayMCP의 Basic-only
+전송은 SDK가 그대로는 절대 통과시키지 못한다 — `BasicAuthFormMiddleware`가 Basic을 form으로
+투영해야만 client_id가 body에 생겨 인증이 성립한다. **ADR-026 ⓓ의 설계가 라이브에서 필수임이
+실증**됐다(미들웨어 없으면 "Missing client_id"로 즉사). 참고로 SDK엔 `client_secret_basic`
+경로도 있으나, 그 경로조차 `client_id`는 body에서 요구하므로 미들웨어는 어느 방식이든 필요하다.
+
+### 발견 B — [주의] 세 주체·두 client_secret 혼동 (γ 구조의 실사용 함정)
+
+401의 실제 값 불일치를 값 미로그 비교(길이·매치 booleans)로 확정: PlayMCP 폼에 입력된 secret이
+**32자**인데 서버 등록값(`MCP_OAUTH_CLIENT_SECRET`)은 **43자**였다 — 사용자가 `.env`에서
+**`KAKAO_CLIENT_SECRET`(32자)을 잘못 복사**해 넣은 것. γ 구조엔 client_secret이 **둘**이고 역할이
+다르다: ⓐ **우리 서버↔카카오**(우리가 카카오의 client) = `KAKAO_CLIENT_SECRET` — 서버가 내부에서
+카카오 code 교환에 씀(로그의 `POST kauth.kakao.com/oauth/token 200`). ⓑ **PlayMCP↔우리 서버**
+(우리가 PlayMCP에게 AS) = `MCP_OAUTH_CLIENT_SECRET` — **PlayMCP 폼에 넣을 값**. 카카오를 폼에
+직접 넣던 β와 달리 γ는 "PlayMCP가 우리를 상대로 인증"하므로 폼엔 **우리 secret**이 들어가야 한다.
+이름이 둘 다 "client secret"이라 실사용에서 헷갈리기 쉬운 지점 — 문서·안내에서 명시할 것.
+
+### 완주 검증 + teardown
+
+올바른 `MCP_OAUTH_CLIENT_SECRET` 입력 후: `/token` **200**(진단: `sec_match=True`, body redacted) →
+PlayMCP "인증 완료". 서버측 재확인 — 무토큰 `/mcp` 401 / 자체 발급 유효 Bearer `/mcp` 200(initialize
+통과 = `load_access_token` 검증) · UserStore `kakao_tokens` 1행(10자리 회원번호=subject) · access/
+refresh 둘 다 **Fernet 암호문**(`gAAAAA…`, 복호 왕복 OK, 평문 부재)·scopes=`talk_calendar`. teardown
+완료: PlayMCP 임시 등록 제거 · 카카오 콘솔 임시 Redirect URI 제거 · 테스트계정 앱 연결 해제(카카오
+토큰 원본 무효화) · 터널/서버 종료 · 개발용 SQLite DB 삭제 · `.env` 터널 종속 OAuth 키 정리(실키 4종
+보존, 다음 실행 익명). 진단 스크립트·터널 로그는 비커밋(scratch). **B→γ 전환의 라이브 종결.**
