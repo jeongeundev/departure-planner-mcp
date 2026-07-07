@@ -485,6 +485,7 @@ async def create_auth_wiring() -> AuthWiring | None:
         client=KakaoTalkCalendarClient(),
         store=store,
         oauth=kakao_oauth,
+        update_in_place=True,  # D6 실측 PASS(update round-trip·event_id·reminders 보존) → on(ADR-028 ④)
     )
     return AuthWiring(
         provider=provider,

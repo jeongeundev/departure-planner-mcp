@@ -102,7 +102,9 @@
 - [x] **D3 — `create_calendar_event` tool**: ② 계약(title·start 필수·end +1h·place 선택 지오코딩·단일특정 실패 시 name-only+후보·무장소 수용)·annotations `_write_kwargs`(readOnly/destructive/idempotent=false). **auth build에서만 노출**(익명은 읽기 5도구 유지, `EXPECTED_WRITE_TOOL_NAMES`, 6=5+1). 지오코딩은 TripService, writer는 EventLocation만 받음(경계). `CreateEventResult`·`_create_event_briefing`. **398 green(+9)**·익명 회귀 0. 커밋 `feat(server):`.
 - [x] **D4 — `sync_travel_blocks` tool**: review와 동일 leg 계산(planner)→travel block ④ upsert(동일 skip/다름 delete+create/잔존 정리). **잔존 삭제는 이번 sync 블록 시간범위 내로 한정**(부분 리뷰 시 범위 밖 보존, `_index_travel_blocks`에 start 추가). reminders `[0]` 명시·annotations `_write_kwargs(destructive=true·idempotent=true)`. **auth build에만 노출**(`EXPECTED_WRITE_TOOL_NAMES` 2, 7=5+2), 익명 5 유지. `TravelSyncResult` status/message/briefing. **405 green(+7)**. 커밋 `feat(server):`.
 - [x] **D5 — time-only busy + `review_schedule`/`find_available_slot` 병합(ADR-027 ⓓ+결정 ③)**: client가 id 없는 bare-time을 **busy 블록**(synthetic `busy:<hash>` id, 상세 조회 없음)으로 유지. `_events_or_fetch(merge=True)` 병합(제목+시작 완전중복 제거·time-only 같은시작 drop·manual 우선·place 보강, `_merge_events`) — review/find_slot만, **sync(D4)는 merge=False로 계약 불변**. placeless busy는 `find_available_slot`에서 `_subtract_busy`로 슬롯 차단(leg엔 미사용). display "(제목 미상) 일정"+등록 넛지. 익명(무 소스)=events-only 회귀 0. 배타→병합으로 기존 3테스트+display 1테스트 의도적 갱신. **413 green**·write 도구 D3/D4 미변경. 커밋 `feat(calendar):`→`feat(review):`.
-- [ ] **D6 — 라이브 E2E + 문서 + PlayMCP 재등록**(본인 계정+전용 테스트 서브캘린더): 생성→좌표 round-trip→재실행 중복 0→delete+create 갱신 확인→travel block fetch 제외→병합 확인→teardown. **④ update 실측(B-결정 게이트)**: `update/event/host` round-trip·event_id 보존·reminders 생존 → PASS면 플래그 on. ⚠️ **D6 진입 전 PlayMCP 재등록 심사 리드타임 확인**(마감 대비 역산).
+- **D6 — 라이브 E2E + 문서 + PlayMCP 재등록**(본인 계정 4977944420 + 전용 [TEST] 서브캘린더):
+  - [x] **Track1 — kapi write E2E**(2026-07-08, direct-kakao 경량 토큰, PlayMCP 불요): ①get-or-create 멱등 ②create 좌표/name-only round-trip ③sync skip=2/update=1(delete+create)/fetch 되먹임 제외 0 ④**update round-trip PASS(event_id 보존·reminders 생존, B-결정 게이트)** ⑤병합 dedup — **전부 PASS**, teardown 잔존 0(delete/event×3+delete/calendar×1). **update-in-place 플래그 on 코드 반영**(sig-diff=update 주경로·delete+create 폴백, `KakaoTalkCalendarError`만 폴백; 417 green). 상세=DEVLOG(2026-07-08).
+  - [ ] **Track2 — PlayMCP 재등록**(별도, 미진행): auth 빌드(write 2도구+OAuth) 배포+재등록+MCP 루프 검증. ⚠️ **진입 전 심사 리드타임 확인**(마감 대비 역산, 사용자 지시).
 - **각 subphase: TDD → gate(pytest·ruff·읽기5도구 계약 diff 0·익명 회귀 0) → conventional commit.** 세부 계획서 = `~/.claude/plans/progress-adr-027-architecture-claude-md-radiant-rabin.md`.
 
 ### Phase E 후보 — `plan_route_schedule` (미착수·아이디어만) — 상세 `docs/ideas/route-planning.md`
@@ -121,7 +123,7 @@
 
 ### 미결 이월
 - ~~`sync_travel_blocks`의 update vs skip 멱등 세부 기준~~ **→ 확정(ADR-028 ④, 2026-07-07)**: 키=대상 일정 identity+내용 비교, 동일=skip·다름=**delete+create 보장 경로**(update-in-place는 D6 실측 후 플래그). 미결 해소.
-- **[D6 미실측] `update/event/host` 런타임 동작** — 문서상 존재하나 event_id 보존·reminders 생존 미검증 → D6 라이브에서 실측(B-결정 게이트). PASS면 update-in-place 플래그 on.
+- ~~**[D6 미실측] `update/event/host` 런타임 동작**~~ **→ 해소(2026-07-08)**: D6 Track1 라이브 실측 **PASS**(event_id 보존·reminders 생존) → update-in-place 플래그 **on**(sig-diff 주경로), delete+create 폴백(`KakaoTalkCalendarError`만). DEVLOG 2026-07-08.
 - **[DEPLOY gate] 프로덕션 UserStore 백엔드·암호화 키 관리** — 현재의 "KC 볼륨 없음·런타임 env 주입 불가"는 **확정 사실이 아니라 미검증 제약**으로 취급한다(사용자 지시, 2026-07-07). 후보 = **Supabase vs KC(Kakao Cloud) 관리형 DB 비교 후 확정**(현재 SQLite는 개발용, ADR-028 DEPLOY 메모). 배포 전 실측(persistent volume / managed DB / runtime env·secret 주입 / KMS 가용성)이 확정 조건. **Fernet at-rest 암호화·unlink 삭제 정책은 백엔드 무관하게 유지.**
 - **[D6] PlayMCP 재등록 심사 리드타임** — D6 진입 전 심사 소요 시간 확인해 마감 대비 역산(사용자 지시).
 

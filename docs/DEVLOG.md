@@ -525,3 +525,28 @@ E2E에서 round-trip 실측 후** 켠다. 이로써 **라이브를 D6 한 번으
 임박으로 스택 전략 — C2(`feat/talk-calendar-read`) 위에 `feat/calendar-write-tools`(main 분기
 안 함, 머지는 대회 후). D0는 문서 커밋만(이 서사 + ADR-028 + PROGRESS/ARCHITECTURE + DEPLOY
 메모: 프로덕션 UserStore = Supabase vs KC 관리형 DB 비교 후 확정, Fernet·삭제 정책 유지).
+
+## 2026-07-08 — D6 Track1 라이브 스모크: kapi write E2E — **update round-trip PASS → 플래그 on**
+
+**목표**: Phase D(쓰기 2도구) 로컬 구현(D1~D5, 413 green) 후 남은 라이브 실측. **write 측정은
+저장 토큰만 있으면 되고 PlayMCP 루프 불요**(C2 후속 원샷 선례) → **Track1(kapi write, 코드 게이트)
+과 Track2(PlayMCP 재등록, 외부·심사 게이트)를 분리**해 심사 리드타임과 무관하게 지금 측정. 계정=
+본인(4977944420) + 전용 **[TEST] 서브캘린더** 격리. 토큰=**경량 direct-kakao 1회**(콘솔 Redirect URI
+1개 + 로그인, 터널·PlayMCP 없음). 실 `KakaoTalkCalendarClient/Source`를 라이브 토큰으로 구동
+(`_resolve_access`만 override — 멱등/get-or-create/delete+create 로직은 실코드 그대로). 스크립트는
+scratch(비커밋), 토큰·시크릿 원문 미기록.
+
+**측정 결과(5항목 전부 PASS)**:
+- ① **서브캘린더 get-or-create 멱등** — `_travel_calendar_id` 2회 동일 id(2번째는 이름 매칭 재사용, 생성 0).
+- ② **create round-trip** — 좌표(`lat=37.3948·lon=127.1112`) 왕복 정상 / name-only는 이름만·좌표 None(설계대로).
+- ③ **sync 멱등/갱신/제외** — run1 created=2 → run2 **skipped=2(write 0)** → run3(block1 sig 변경) **updated=1(delete+create)**·skipped=1 / `fetch_events` 되먹임 travel block **0건** 제외.
+- ④ **update 게이트(B-결정)** — `update/event/host` round-trip: 반환 event_id == 입력 id(**보존**), 갱신 후 `reminders=[10]` **생존**, title 갱신 확인 → **PASS**. ADR-028 ④의 유일한 미실측 항목 해소.
+- ⑤ **병합 dedup** — 등록분 되읽기 + manual 병합에서 제목+시작 완전중복 **1건으로 dedup**.
+- **teardown** — delete/event×3 + delete/calendar×1 → 서브캘린더·[TEST] 이벤트 잔존 **0**, 스크래치 토큰 파일 제거.
+
+**코드 반영(로컬 TDD, Track2와 별개)**: ④ PASS로 **update-in-place 플래그 on**. `KakaoTalkCalendarSource(update_in_place=…)`
+추가, `create_auth_wiring`에서 `True`(프로덕션 on). sig 변경 갱신은 **update-in-place 주경로**(event_id·
+reminders 보존·알림 리셋 회피), **delete+create는 폴백** — update가 **`KakaoTalkCalendarError`(kapi 4xx —
+event 없음·host 불일치 등)일 때만** 강등(일시·프로그래밍 예외는 전파 = 무차별 catch 회피, 폴백 delete는
+not-found 관용). 플래그 off는 기존 delete+create 보장 경로 존치. 신규 테스트 4종(update-in-place·kakao
+에러 폴백·not-found 관용·비도메인 예외 전파) → **417 green**·ruff clean. **Track2(PlayMCP 재등록)는 미진행.**

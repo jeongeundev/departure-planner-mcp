@@ -84,13 +84,18 @@ class _FakeClient:
         events: list[CalendarEvent] | None = None,
         error: bool = False,
         calendars: list[CalendarSummary] | None = None,
+        update_error: Exception | None = None,
+        delete_error: Exception | None = None,
     ) -> None:
         self._events = events or []
         self._error = error
         self._calendars = list(calendars) if calendars is not None else []
+        self._update_error = update_error  # update_event가 던질 예외(폴백 경로 테스트용)
+        self._delete_error = delete_error  # delete_event가 던질 예외(폴백 not-found 관용 테스트용)
         self.calls: list[dict] = []
         self.created: list[dict] = []
         self.deleted: list[str] = []
+        self.updated: list[dict] = []
         self.created_calendars: list[str] = []
 
     async def fetch_events(self, access_token, *, start, end, calendar_id=None):
@@ -128,7 +133,38 @@ class _FakeClient:
         )
         return eid
 
+    async def update_event(
+        self,
+        access_token,
+        *,
+        event_id,
+        title,
+        start,
+        end,
+        calendar_id=None,
+        location=None,
+        description=None,
+        reminders=None,
+    ):
+        if self._update_error is not None:
+            raise self._update_error
+        self.updated.append(
+            {
+                "id": event_id,
+                "calendar_id": calendar_id,
+                "title": title,
+                "start": start,
+                "end": end,
+                "location": location,
+                "description": description,
+                "reminders": reminders,
+            }
+        )
+        return event_id
+
     async def delete_event(self, access_token, event_id):
+        if self._delete_error is not None:
+            raise self._delete_error
         self.deleted.append(event_id)
 
     async def create_calendar(self, access_token, *, name, color=None, reminder=None):
@@ -186,12 +222,13 @@ def _cal_event(
     )
 
 
-def _source(*, client, store=None, oauth=None, clock=lambda: FIXED_NOW):
+def _source(*, client, store=None, oauth=None, clock=lambda: FIXED_NOW, update_in_place=False):
     return KakaoTalkCalendarSource(
         client=client,
         store=store or _FakeStore({"778899": _tokens()}),
         oauth=oauth or _FakeOAuth(),
         clock=clock,
+        update_in_place=update_in_place,
     )
 
 
@@ -546,6 +583,83 @@ async def test_upsert_replaces_when_sig_changed():
     assert (result.created, result.updated, result.skipped, result.deleted) == (0, 1, 0, 0)
     assert client.deleted == ["TB1"]  # 기존 삭제
     assert len(client.created) == 1  # 새로 생성
+
+
+# --- D6: update-in-place 플래그(on) — event_id·reminders 보존(라이브 실측 PASS) ------------
+
+
+async def test_upsert_updates_in_place_when_flag_on():
+    # 플래그 on → sig 변경은 delete+create가 아니라 update-in-place(event_id 유지).
+    desc = await _created_description(_draft(depart=datetime(2026, 7, 7, 13, 0)))
+    existing = _existing_block("TB1", description=desc)
+    new = _draft(depart=datetime(2026, 7, 7, 12, 40))  # 출발시각만 변경 → sig 달라짐
+    client = _FakeClient(events=[existing], calendars=[_SUB])
+    with _as_user("778899"):
+        result = await _source(client=client, update_in_place=True).upsert_travel_blocks(
+            date(2026, 7, 7), [new]
+        )
+    assert (result.created, result.updated, result.skipped, result.deleted) == (0, 1, 0, 0)
+    assert client.deleted == [] and client.created == []  # delete+create 안 함
+    assert len(client.updated) == 1
+    u = client.updated[0]
+    assert u["id"] == "TB1"  # 기존 event_id 보존
+    assert u["calendar_id"] == "user_sub"  # 전용 서브캘린더 유지
+    assert u["reminders"] == [0]  # reminders 재설정(생존)
+    assert "type:travel_block" in u["description"] and "sig:" in u["description"]  # 태그 갱신
+
+
+async def test_upsert_falls_back_to_delete_create_on_kakao_error():
+    # 플래그 on이지만 update가 kapi 도메인 에러(4xx) → 검증된 delete+create로 폴백.
+    desc = await _created_description(_draft(depart=datetime(2026, 7, 7, 13, 0)))
+    existing = _existing_block("TB1", description=desc)
+    new = _draft(depart=datetime(2026, 7, 7, 12, 40))
+    client = _FakeClient(
+        events=[existing],
+        calendars=[_SUB],
+        update_error=KakaoTalkCalendarError("host mismatch", status=400),
+    )
+    with _as_user("778899"):
+        result = await _source(client=client, update_in_place=True).upsert_travel_blocks(
+            date(2026, 7, 7), [new]
+        )
+    assert (result.created, result.updated, result.skipped, result.deleted) == (0, 1, 0, 0)
+    assert client.deleted == ["TB1"]  # 폴백: 기존 삭제
+    assert len(client.created) == 1  # 폴백: 새로 생성
+
+
+async def test_upsert_fallback_tolerates_missing_event_on_delete():
+    # update 404(이미 삭제) → 폴백 delete도 404 → 관용하고 create로 재생성(예외 없음).
+    desc = await _created_description(_draft(depart=datetime(2026, 7, 7, 13, 0)))
+    existing = _existing_block("TB1", description=desc)
+    new = _draft(depart=datetime(2026, 7, 7, 12, 40))
+    client = _FakeClient(
+        events=[existing],
+        calendars=[_SUB],
+        update_error=KakaoTalkCalendarError("event not found", status=404),
+        delete_error=KakaoTalkCalendarError("event not found", status=404),
+    )
+    with _as_user("778899"):
+        result = await _source(client=client, update_in_place=True).upsert_travel_blocks(
+            date(2026, 7, 7), [new]
+        )
+    assert (result.created, result.updated, result.deleted) == (0, 1, 0)
+    assert len(client.created) == 1  # 관용 후 재생성
+
+
+async def test_upsert_update_non_domain_error_propagates():
+    # 도메인 에러(KakaoTalkCalendarError)만 폴백 — 일시/프로그래밍 예외는 전파(무차별 catch 금지).
+    desc = await _created_description(_draft(depart=datetime(2026, 7, 7, 13, 0)))
+    existing = _existing_block("TB1", description=desc)
+    new = _draft(depart=datetime(2026, 7, 7, 12, 40))
+    client = _FakeClient(
+        events=[existing], calendars=[_SUB], update_error=RuntimeError("transient")
+    )
+    with _as_user("778899"):
+        with pytest.raises(RuntimeError):
+            await _source(client=client, update_in_place=True).upsert_travel_blocks(
+                date(2026, 7, 7), [new]
+            )
+    assert client.deleted == [] and client.created == []  # 폴백 안 함(전파)
 
 
 _STALE_DESC = "type:travel_block\ncreated_by:eonjenaga-mcp\ntarget:man:deadbeef00\nsig:aaaa"

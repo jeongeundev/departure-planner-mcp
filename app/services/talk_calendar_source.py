@@ -86,6 +86,20 @@ class _CalendarClient(Protocol):
         reminders: list[int] | None = None,
     ) -> str: ...
 
+    async def update_event(
+        self,
+        access_token: str,
+        *,
+        event_id: str,
+        title: str,
+        start: datetime,
+        end: datetime,
+        calendar_id: str | None = None,
+        location: EventLocation | None = None,
+        description: str | None = None,
+        reminders: list[int] | None = None,
+    ) -> str: ...
+
     async def delete_event(self, access_token: str, event_id: str) -> None: ...
 
     async def create_calendar(
@@ -112,12 +126,16 @@ class KakaoTalkCalendarSource:
         oauth: _OAuthRefresher,
         clock: Callable[[], datetime] = _now_utc,
         expiry_skew_seconds: int = 60,
+        update_in_place: bool = False,
     ) -> None:
         self._client = client
         self._store = store
         self._oauth = oauth
         self._clock = clock
         self._skew = expiry_skew_seconds
+        # sig 변경 블록 갱신을 update-in-place(event_id·reminders 보존)로 할지. D6 라이브 실측
+        # PASS(update round-trip)로 프로덕션(create_auth_wiring)에서 on. 실패 시 delete+create 폴백.
+        self._update_in_place = update_in_place
 
     async def fetch_events(self, day: date | None = None) -> list[ScheduleEvent]:
         """[오늘 or day] 창의 톡캘린더 이벤트를 ScheduleEvent[]로. 실패는 전부 []로 강등한다."""
@@ -176,21 +194,12 @@ class KakaoTalkCalendarSource:
             if prior is not None and prior[1] == sig:  # 내용 동일 → write 0(알림 보존)
                 result.skipped += 1
                 continue
-            if prior is not None:  # sig 변경 → delete+create로 교체(update-in-place는 D6 이후)
-                await self._client.delete_event(access, prior[0])
+            if prior is not None:  # sig 변경 → 갱신(update-in-place 우선, 실패 시 delete+create 폴백)
                 result.updated += 1
-            else:
+                await self._replace_block(access, prior[0], block, key, sig, calendar_id)
+            else:  # 신규
                 result.created += 1
-            await self._client.create_event(
-                access,
-                title=block.title,
-                start=block.depart,
-                end=block.arrive,
-                calendar_id=calendar_id,
-                location=_to_location(block.place),
-                description=_travel_description(key, sig),
-                reminders=list(block.reminders) if block.reminders else None,
-            )
+                await self._create_block(access, block, key, sig, calendar_id)
         # 잔존 정리는 **이번 sync가 커버하는 시간 범위 내로 한정**한다(ADR-028 ④): 부분 리뷰(하루 중
         # 일부만 sync)에서 범위 밖 블록을 지우지 않기 위해, 이번에 만든 블록들의 [최소 출발, 최대 도착]
         # 범위 안에 있으면서 이번 계획에 없는(seen 아님) 블록만 삭제한다. 블록이 없으면 범위가 없어
@@ -203,6 +212,63 @@ class KakaoTalkCalendarSource:
                     await self._client.delete_event(access, event_id)
                     result.deleted += 1
         return result
+
+    async def _create_block(
+        self, access: str, block: TravelBlockDraft, key: str, sig: str, calendar_id: str
+    ) -> None:
+        """travel block 1건 생성(전용 서브캘린더). 신규·delete+create 폴백 공용 경로."""
+        await self._client.create_event(
+            access,
+            title=block.title,
+            start=block.depart,
+            end=block.arrive,
+            calendar_id=calendar_id,
+            location=_to_location(block.place),
+            description=_travel_description(key, sig),
+            reminders=list(block.reminders) if block.reminders else None,
+        )
+
+    async def _replace_block(
+        self,
+        access: str,
+        prior_id: str,
+        block: TravelBlockDraft,
+        key: str,
+        sig: str,
+        calendar_id: str,
+    ) -> None:
+        """sig 변경 블록 갱신. update-in-place(플래그 on) 우선 — event_id·reminders 보존(D6 실측).
+
+        update가 kapi 도메인 에러(KakaoTalkCalendarError — event 없음·host 불일치 등 4xx)면
+        검증된 delete+create로 폴백한다(일시/프로그래밍 예외는 전파 — 무차별 catch 금지, ADR-028 ④).
+        플래그 off면 곧장 delete+create(기존 보장 경로).
+        """
+        if self._update_in_place:
+            try:
+                await self._client.update_event(
+                    access,
+                    event_id=prior_id,
+                    title=block.title,
+                    start=block.depart,
+                    end=block.arrive,
+                    calendar_id=calendar_id,
+                    location=_to_location(block.place),
+                    description=_travel_description(key, sig),
+                    reminders=list(block.reminders) if block.reminders else None,
+                )
+                return  # in-place 갱신 성공 → create 안 함(event_id 유지)
+            except KakaoTalkCalendarError:
+                await self._delete_tolerant(access, prior_id)  # 이미-삭제 관용 후 재생성
+        else:
+            await self._client.delete_event(access, prior_id)
+        await self._create_block(access, block, key, sig, calendar_id)
+
+    async def _delete_tolerant(self, access: str, event_id: str) -> None:
+        """폴백용 delete — 이미 없는 이벤트(4xx)는 관용한다(create로 재생성하면 되므로)."""
+        try:
+            await self._client.delete_event(access, event_id)
+        except KakaoTalkCalendarError:
+            pass
 
     async def _travel_calendar_id(self, access: str) -> str:
         """전용 travel block 서브캘린더 get-or-create(이름 매칭, ADR-028 ①). 없으면 생성."""
