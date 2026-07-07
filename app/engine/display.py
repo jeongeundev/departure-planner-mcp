@@ -50,7 +50,7 @@ def _header_label(item: ItineraryItem) -> str:
         return item.title
     if item.place is not None and item.place.name:
         return item.place.name
-    return "일정"
+    return "(제목 미상) 일정"  # time-only busy(제목·장소 없음) — 등록 유도(결정 ③)
 
 
 def _mode_label(mode) -> str:

@@ -14,7 +14,7 @@ import pytest
 
 from app.engine.schedule import RouteInput
 from app.models import ROUTE_DISCLAIMER, PlaceRef, ScheduleEvent, WeatherStatus
-from app.service import ManualCalendarSource, TripService
+from app.service import ManualCalendarSource, TripService, _merge_events
 from app.services.kma_client import KmaApiError, KmaClient
 from app.services.odsay_client import OdsayApiError
 
@@ -999,8 +999,8 @@ async def test_review_schedule_uses_calendar_source_when_no_events():
     assert [t.kind.value for t in plan.timeline] == ["travel", "schedule", "travel", "schedule"]
 
 
-async def test_review_schedule_explicit_events_take_precedence_over_source():
-    # events를 명시하면 소스는 조회하지 않는다(events 인자 우선 — 익명 모드 보존).
+async def test_review_schedule_merges_events_with_source():
+    # ADR-027 ⓓ: events + 캘린더를 병합(배타 아님). 다른 일정이면 둘 다 시간순으로 나온다.
     passed = [ScheduleEvent(title="신림 미팅", place="신림역", start=datetime(2026, 6, 30, 13, 0))]
     src_events = [ScheduleEvent(title="딴 일정", place="강남역", start=datetime(2026, 6, 30, 15, 0))]
     svc = _service(
@@ -1008,8 +1008,53 @@ async def test_review_schedule_explicit_events_take_precedence_over_source():
         calendar_source=ManualCalendarSource(src_events),
     )
     plan = await svc.review_schedule(passed, start_from="집")
-    titles = [it.title for it in plan.items]
-    assert titles == ["신림 미팅"] and "딴 일정" not in titles
+    assert [it.title for it in plan.items] == ["신림 미팅", "딴 일정"]  # 13:00, 15:00 병합
+
+
+async def test_review_schedule_merge_dedups_title_and_start():
+    # 제목+시작 완전 일치는 중복 제거(manual 우선). 캘린더의 같은 일정은 한 번만.
+    passed = [ScheduleEvent(title="신림 미팅", place="신림역", start=datetime(2026, 6, 30, 13, 0))]
+    src = [ScheduleEvent(title="신림 미팅", place="신림역", start=datetime(2026, 6, 30, 13, 0))]
+    svc = _service(
+        geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]),
+        calendar_source=ManualCalendarSource(src),
+    )
+    plan = await svc.review_schedule(passed, start_from="집")
+    assert [it.title for it in plan.items] == ["신림 미팅"]  # 중복 1건만
+
+
+# --- _merge_events dedup 규칙 (순수) ---------------------------------------------
+
+
+def test_merge_drops_time_only_with_same_start_as_manual():
+    manual = [ScheduleEvent(title="회의", place="강남역", start=datetime(2026, 6, 30, 13, 0))]
+    calendar = [ScheduleEvent(title=None, place=None,
+                              start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0))]
+    merged = _merge_events(manual, calendar)
+    assert len(merged) == 1 and merged[0].title == "회의"  # time-only drop(manual 우선)
+
+
+def test_merge_augments_manual_place_from_calendar():
+    manual = [ScheduleEvent(title="회의", place=None, start=datetime(2026, 6, 30, 13, 0))]  # 장소 없음
+    calendar = [ScheduleEvent(title="회의", place="강남역", start=datetime(2026, 6, 30, 13, 0))]
+    merged = _merge_events(manual, calendar)
+    assert len(merged) == 1 and merged[0].place == "강남역"  # 같은 일정 → 캘린더 장소 보강
+
+
+def test_merge_keeps_time_only_at_distinct_start():
+    manual = [ScheduleEvent(title="회의", place="강남역", start=datetime(2026, 6, 30, 13, 0))]
+    calendar = [ScheduleEvent(title=None, place=None,
+                              start=datetime(2026, 6, 30, 15, 0), end=datetime(2026, 6, 30, 16, 0))]
+    merged = _merge_events(manual, calendar)
+    assert [e.title for e in merged] == ["회의", None]  # 다른 시각 time-only는 busy로 유지
+
+
+async def test_review_nudges_registration_for_titleless_events():
+    # time-only busy(제목·장소 없음)가 있으면 등록 넛지 메시지(결정 ③).
+    events = [ScheduleEvent(title=None, place=None,
+                            start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0))]
+    plan = await _service().review_schedule(events)
+    assert plan.status == "ok" and "등록" in (plan.message or "")
 
 
 async def test_find_slot_uses_calendar_source_when_no_events():
@@ -1061,15 +1106,15 @@ async def test_review_schedule_date_defaults_none_to_source():
     assert spy.days == [None]  # 미지정 → 소스가 오늘로 기본 처리(day=None)
 
 
-async def test_review_schedule_explicit_events_skip_source_even_with_date():
-    # events 명시 시 date가 있어도 소스는 조회하지 않는다(events 우선 계약 불변 — 익명 모드 보존).
+async def test_review_schedule_merges_source_even_with_explicit_events():
+    # ADR-027 ⓓ: events가 있어도 소스를 조회해 병합한다(date 전달). 배타→병합 동작 변경.
     passed = [ScheduleEvent(title="신림 미팅", place="신림역", start=datetime(2026, 6, 30, 13, 0))]
     spy = _SpyCalendarSource(
         [ScheduleEvent(title="딴 일정", place="강남역", start=datetime(2026, 6, 30, 15, 0))]
     )
     plan = await _spy_svc(spy).review_schedule(passed, date=date(2026, 7, 10))
-    assert spy.days == []  # 소스 미조회
-    assert [it.title for it in plan.items] == ["신림 미팅"]
+    assert spy.days == [date(2026, 7, 10)]  # 병합 위해 소스 조회(지정 날짜)
+    assert [it.title for it in plan.items] == ["신림 미팅", "딴 일정"]
 
 
 async def test_find_slot_threads_date_to_calendar_source():
@@ -1095,16 +1140,34 @@ async def test_find_slot_date_defaults_none_to_source():
     assert spy.days == [None]  # 미지정 → 오늘(소스 기본)
 
 
-async def test_find_slot_explicit_events_skip_source_even_with_date():
+async def test_find_slot_merges_source_even_with_explicit_events():
+    # ADR-027 ⓓ: find_available_slot도 events+소스 병합(소스 조회). 소스 일정은 창 밖(20:00)이라 무영향.
     events = [
         ScheduleEvent(title="신림", place="신림역",
                       start=datetime(2026, 6, 30, 10, 0), end=datetime(2026, 6, 30, 11, 0)),
         ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
     ]
-    spy = _SpyCalendarSource([ScheduleEvent(title="딴거", place="강남역", start=datetime(2026, 6, 30, 12, 0))])
+    spy = _SpyCalendarSource([ScheduleEvent(title="딴거", place="강남역", start=datetime(2026, 6, 30, 20, 0))])
     res = await _spy_svc(spy).find_available_slot("강남역", 60, events=events, date=date(2026, 7, 10))
-    assert spy.days == []  # events 우선 — 소스 미조회(date 무관)
+    assert spy.days == [date(2026, 7, 10)]  # 병합 위해 소스 조회
     assert res.status == "ok"
+
+
+async def test_find_slot_placeless_busy_blocks_slot():
+    # placeless(제목·장소 없는) busy 일정이라도 start/end 있으면 슬롯을 막는다(결정 ③).
+    events = [
+        ScheduleEvent(title="신림", place="신림역",
+                      start=datetime(2026, 6, 30, 10, 0), end=datetime(2026, 6, 30, 11, 0)),
+        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+        # 12:00~16:00 통째로 막는 placeless busy(장소 없음) → 그 사이 60분 창이 사라져야 한다.
+        ScheduleEvent(title=None, place=None,
+                      start=datetime(2026, 6, 30, 12, 0), end=datetime(2026, 6, 30, 16, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
+    res = await svc.find_available_slot("강남역", 60, events=events)
+    # busy가 없었다면 11:00~17:00 큰 창이 있으나, 12~16 busy로 조각나 60분이 안 남는다.
+    for s in res.slots:
+        assert not (s.start < datetime(2026, 6, 30, 16, 0) and s.end > datetime(2026, 6, 30, 12, 0))
 
 
 # --- create_calendar_event (D3, ②) -------------------------------------------
@@ -1215,6 +1278,26 @@ async def test_sync_no_writer_not_linked():
 async def test_sync_no_events_need_events():
     res = await _service(calendar_writer=FakeWriter()).sync_travel_blocks(None)
     assert res.status == "need_events"
+
+
+async def test_sync_does_not_merge_events_exclusive():
+    # write 도구(D4) 계약 불변: sync는 병합 안 함 — events 명시 시 소스 미조회(merge=False).
+    spy = _SpyCalendarSource(
+        [ScheduleEvent(title="소스일정", place="강남역", start=datetime(2026, 6, 30, 15, 0))]
+    )
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    writer = FakeWriter()
+    svc = _service(
+        geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]),
+        calendar_source=spy, calendar_writer=writer,
+    )
+    await svc.sync_travel_blocks(events, start_from="집")
+    assert spy.days == []  # 소스 미조회(병합 안 함 — D4 pre-D5 계약)
+    assert all("강남" not in b.title for b in writer.upserted)  # 소스 일정은 블록에 없음
 
 
 async def test_sync_writer_not_linked_returns_status():

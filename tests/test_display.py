@@ -216,13 +216,13 @@ def test_single_leg_shows_departure_summary_no_highlight():
 
 
 def test_header_label_fallback_order():
-    # 이벤트 라벨 폴백: title → place.name → "일정". title이 place.name과 다르면 ' — 장소명' 접미.
+    # 라벨 폴백: title → place.name → "(제목 미상) 일정"(time-only busy 등록 유도, 결정 ③).
     titled = _item(SILLIM, datetime(2026, 6, 30, 13, 0), title="신림 미팅")
     placed = _item(SILLIM, datetime(2026, 6, 30, 13, 0))
     bare = _item(None, datetime(2026, 6, 30, 13, 0))
     assert "- 13:00 📍 신림 미팅 — 신림역" in itinerary_display([titled], disclaimer=DISCLAIMER)
     assert "- 13:00 📍 신림역" in itinerary_display([placed], disclaimer=DISCLAIMER)
-    assert "- 13:00 📍 일정" in itinerary_display([bare], disclaimer=DISCLAIMER)
+    assert "- 13:00 📍 (제목 미상) 일정" in itinerary_display([bare], disclaimer=DISCLAIMER)
 
 
 def test_empty_items_returns_none():

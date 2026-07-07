@@ -193,6 +193,70 @@ def _sync_briefing(result: TravelSyncResult) -> str:
     return f"이동 일정을 캘린더에 동기화했어요 — {body}."
 
 
+def _norm_title(title: str | None) -> str:
+    """dedup 키용 제목 정규화(None→''·공백 제거)."""
+    return (title or "").strip()
+
+
+def _merge_events(
+    manual: list[ScheduleEvent], calendar: list[ScheduleEvent]
+) -> list[ScheduleEvent]:
+    """manual events + 캘린더 이벤트를 병합한다(ADR-027 ⓓ, 결정론적).
+
+    - 제목+시작시각 완전 일치 → 중복 제거(캘린더 쪽 제거, manual 우선).
+    - 시작시각이 같은 time-only(제목 없음)와 manual → time-only drop(manual 우선).
+    - 같은 일정인데 manual에 장소가 없고 캘린더엔 있으면 place만 보강.
+    시작시각 오름차순 정렬. 유사도 판정 없음(오탐 회피).
+    """
+    cal_by_key = {}
+    for c in calendar:
+        cal_by_key.setdefault((_norm_title(c.title), _as_naive_kst(c.start)), c)
+    manual_keys = {(_norm_title(e.title), _as_naive_kst(e.start)) for e in manual}
+    manual_starts = {_as_naive_kst(e.start) for e in manual}
+    result: list[ScheduleEvent] = []
+    for m in manual:
+        c = cal_by_key.get((_norm_title(m.title), _as_naive_kst(m.start)))
+        if c is not None and not m.place and c.place:  # 같은 일정, manual 장소 없음 → 보강
+            m = m.model_copy(update={"place": c.place})
+        result.append(m)
+    for c in calendar:
+        key = (_norm_title(c.title), _as_naive_kst(c.start))
+        if key in manual_keys:
+            continue  # 제목+시작 완전 일치 → 중복
+        if c.title is None and _as_naive_kst(c.start) in manual_starts:
+            continue  # time-only + 같은 시작 manual 존재 → time-only drop(manual 우선)
+        result.append(c)
+    return sorted(result, key=lambda e: _as_naive_kst(e.start))
+
+
+def _subtract_busy(
+    slots: list[AvailableSlot],
+    busy: list[tuple[datetime, datetime]],
+    duration_min: int,
+) -> list[AvailableSlot]:
+    """빈 슬롯에서 busy 구간(placeless 포함, 결정 ③)을 빼고 duration 이상만 남긴다."""
+    out: list[AvailableSlot] = []
+    for s in slots:
+        segments = [(s.start, s.end)]
+        for bs, be in busy:
+            nxt: list[tuple[datetime, datetime]] = []
+            for ss, se in segments:
+                if be <= ss or bs >= se:  # 겹침 없음 → 그대로
+                    nxt.append((ss, se))
+                    continue
+                if bs > ss:  # busy 앞 조각
+                    nxt.append((ss, bs))
+                if be < se:  # busy 뒤 조각
+                    nxt.append((be, se))
+            segments = nxt
+        out.extend(
+            AvailableSlot(start=ss, end=se)
+            for ss, se in segments
+            if se - ss >= timedelta(minutes=duration_min)
+        )
+    return out
+
+
 class TripService:
     """언제나가 도구의 오케스트레이션. client 3종과 시계를 주입받는다."""
 
@@ -344,7 +408,7 @@ class TripService:
         date는 CalendarSource 조회 날짜(없으면 오늘, KST). events를 명시하면 무시된다(호스트가
         고른 일정이 우선). 함수 스코프 내 `date`는 이 파라미터(모듈 date 타입은 미사용).
         """
-        events = await self._events_or_fetch(events, day=date)
+        events = await self._events_or_fetch(events, day=date, merge=True)  # 병합(ADR-027 ⓓ)
         if not events:
             return Itinerary(
                 status="need_events",
@@ -429,6 +493,11 @@ class TripService:
             )
         if start_from is None:
             parts.append("출발지(start_from)를 알려주시면 첫 일정까지의 이동도 계산해 드려요.")
+        # 제목·장소 없는 time-only 일정(캘린더가 내용을 숨긴 사용자 일정) → 등록 넛지(결정 ③).
+        if any(e.title is None and e.place is None for e in ordered):
+            parts.append(
+                "제목·장소 없는 일정이 있어요 — 언제나가로 등록하면 이동·알림까지 함께 챙겨드려요."
+            )
         message = " ".join(parts) or None
         return Itinerary(
             items=items,
@@ -460,7 +529,7 @@ class TripService:
         date는 review_schedule과 **동일 규칙** — CalendarSource 조회 날짜(없으면 오늘, KST),
         events 명시 시 무시. 함수 스코프 내 `date`는 이 파라미터(모듈 date 타입은 미사용).
         """
-        events = await self._events_or_fetch(events, day=date)
+        events = await self._events_or_fetch(events, day=date, merge=True)  # 병합(ADR-027 ⓓ)
         if not events:
             return SlotResult(
                 status="need_events",
@@ -503,6 +572,12 @@ class TripService:
             AvailableSlot(start=s.start, end=s.end)
             for s in find_slots(gaps, duration_minutes, policy)
         ]
+        # placeless busy 포함 — start/end 있는 모든 일정은 busy 구간으로 슬롯을 막는다(결정 ③).
+        # 이동 계산(leg)엔 placeless를 쓰지 않으나, 충돌 계산엔 반드시 포함한다(placed는 gap 경계라 무영향).
+        busy = [
+            (_as_naive_kst(e.start), _as_naive_kst(e.end)) for e in ordered if e.end is not None
+        ]
+        slots = _subtract_busy(slots, busy, duration_minutes)
         # 빈틈 후보에서 제외된 구간의 사유를 안내한다 — 조용한 빈 배열 대신 이유를 알림
         # ("근거 없으면 단정 안 함"은 유지하되 침묵하지 않음, 발견 7·12).
         notes = []
@@ -662,19 +737,31 @@ class TripService:
         return result
 
     async def _events_or_fetch(
-        self, events: list[ScheduleEvent] | None, day: date | None = None
+        self,
+        events: list[ScheduleEvent] | None,
+        day: date | None = None,
+        *,
+        merge: bool = False,
     ) -> list[ScheduleEvent] | None:
-        """events 미제공 시 주입된 CalendarSource가 채운다(없으면 그대로 → 호출부가 need_events).
+        """events와 CalendarSource를 결합한다. day는 소스 조회 날짜(없으면 오늘, KST).
 
-        events 인자가 있으면 그대로 우선(익명·수동 모드 100% 보존). 소스는 events가 비었고
-        calendar_source가 주입됐을 때만 조회한다(ADR-025 ⓑ/ⓔ dual source). day는 소스 조회
-        날짜(없으면 소스가 오늘로 기본, KST) — events 인자 우선 계약은 불변.
+        merge=True(review/find_slot, ADR-027 ⓓ): 소스를 조회해 manual events와 **병합**(제목+시작
+        완전중복 제거·time-only 같은 시작 drop·manual 우선·place 보강, `_merge_events`).
+        merge=False(sync 등, **D4 계약 불변**): events 있으면 그대로(소스 미조회), 없으면 소스가 채운다.
+        **익명(소스 없음)은 두 경우 모두 events-only 그대로** — 회귀 0.
         """
-        if events:
+        if events and not merge:  # sync 등 — events 우선, 소스 미조회(D4 pre-D5 계약 그대로)
             return events
-        if self._calendar_source is not None:
-            return await self._calendar_source.fetch_events(day)
-        return events
+        fetched = (
+            await self._calendar_source.fetch_events(day)
+            if self._calendar_source is not None
+            else []
+        )
+        if events and fetched:
+            return _merge_events(events, fetched)
+        if events:
+            return events  # 소스 없음/빈 결과 — events-only 보존
+        return fetched  # 소스만(비었으면 [] → 호출부가 need_events)
 
     async def _match_place(self, query: str) -> MatchResult:
         """geocoder 검색 + 매칭 — 단일특정/후보 판정을 한 곳에서. query 단위 메모이즈.
