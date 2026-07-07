@@ -6,7 +6,7 @@
 > 기능 업그레이드 후보(경쟁 공백 리서치)는 `docs/RESEARCH-features.md`.
 
 ## 한 줄 요약
-**도착 시각을 기준으로 언제 출발해야 하는지** 자연어 한 문장으로 알려주는 MCP 서버(Python/FastMCP), 카카오 PlayMCP에 배포. 정체성은 **Stateless Departure Assistant**(현재 구현)에서 **Calendar-backed Schedule Assistant**(하루 일정·톡캘린더 연동까지 관리하는 일정 비서, 확장 중)로 이동하고 있다(ADR-024/025).
+**도착 시각을 기준으로 언제 출발해야 하는지** 자연어 한 문장으로 알려주는 MCP 서버(Python/FastMCP), 카카오 PlayMCP에 배포. 정체성은 **Stateless Departure Assistant**(현재 구현)에서 **Calendar-backed Schedule Assistant**(하루 일정·톡캘린더 연동까지 관리하는 일정 비서, 확장 중)로 이동하고 있다(ADR-024/025). **[2026-07-07] 방향 B '등록 창구' 피벗(ADR-027)** — C2 라이브 반증(kapi는 우리 앱 생성분·구독분만 read, 사용자 본인 일정은 못 읽음)으로 "자동 read"를 폐기하고, **일반 일정까지 우리 API로 등록(`create_calendar_event`)→우리 거라 read→등록·정리·동선·알림 한 흐름**으로 전환. write(Phase D)가 핵심 경로가 됨.
 차별점: **도착 시각 역산**(한국 앱/API엔 없고 구글맵만) + 자연어 + 여유시간·날씨 종합 + 하루 일정 체이닝. 예) "내일 오후 2시 신도림역 도착하려면 신정역에서 몇 시에 나가?"
 
 ## 재개 방법 (cold start)
@@ -14,11 +14,12 @@
 2. 환경: `.venv` 없으면 `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"`.
 3. API 키 3종(`.env`, gitignore) — 아래 "핵심 컨텍스트" 참고. 자동로드 없음 → API 명령 앞 `set -a; source .env; set +a`.
 4. 상태 확인: `.venv/bin/pytest -q && .venv/bin/ruff check .`
-5. **다음 = 확장 로드맵 Phase C2**(톡캘린더 read 실연동 — 새 브랜치 `feat/talk-calendar-read`). ⚠️ 라이브 실토큰 E2E 필요 — 착수 전 승인 대기. Phase A(`DeparturePlanner` 추출)·B(`TimelineItem[]`+`CalendarSource` seam)·**진입 게이트(OAuth 스모크 → γ 확정, ADR-026)**·C0(γ 문서 정렬)·**C1(OAuth Authorization Server — C1-1~C1-4 전부, 라이브 인증 완주+teardown 완료)** 완료. 아래 "확장 로드맵"을 **TDD(테스트 먼저)** 로, **subphase마다** gate 통과 → 커밋 → **STOP·승인 대기**(다음 subphase 자동 진행 금지).
+5. **다음 = Phase D(쓰기 2도구, 방향 B 핵심 경로 — ADR-027)**. Phase C2(톡캘린더 read 실연동, `feat/talk-calendar-read`)는 **코드 완료(366 green)이나 목표 전환** — C2 라이브 반증(kapi는 우리 생성분·구독분만 read)으로 "사용자 캘린더 자동 read"는 폐기되고, C2 코드는 "등록분·구독분 되읽기"로 존치(아래 "방향 B 피벗" 참조). Phase A(`DeparturePlanner` 추출)·B(`TimelineItem[]`+`CalendarSource` seam)·**진입 게이트(OAuth 스모크 → γ 확정, ADR-026)**·C0(γ 문서 정렬)·**C1(OAuth Authorization Server — C1-1~C1-4 전부, 라이브 인증 완주+teardown 완료)**·C2(read client/source/wiring 코드) 완료. 아래 "확장 로드맵"을 **TDD(테스트 먼저)** 로, **subphase마다** gate 통과 → 커밋 → **STOP·승인 대기**(다음 subphase 자동 진행 금지).
 
 ## 현재 상태 (스냅샷)
 - **읽기 5도구 구현·배포 완료**: `search_place`·`plan_departure`·`get_weather`·`review_schedule`·`find_available_slot`. 250 tests green, ruff clean.
-- **Phase C 진입 게이트(OAuth 스모크) 통과 — 인증 구조 γ 확정**(우리 서버=OAuth AS 겸임, ADR-026·`docs/RESEARCH-oauth-smoke.md`). UserStore 토큰 저장+at-rest 암호화 필수로 전환.
+- **Phase C 진입 게이트(OAuth 스모크) 통과 — 인증 구조 γ 확정**(우리 서버=OAuth AS 겸임, ADR-026·`docs/RESEARCH-oauth-smoke.md`). UserStore 토큰 저장+at-rest 암호화 필수로 전환. **C1(OAuth AS)·C2(read client/source/wiring) 코드 완료 — 366 tests green.**
+- **[2026-07-07] C2 라이브 반증 → 방향 B 피벗(ADR-027)**: kapi read 정책상 사용자 본인 일정은 못 읽음(문서+스태프 3중 확정). 자동 read 폐기·**등록 창구화**로 전환, write(Phase D)가 핵심 경로. write 라이브 PASS(우리 생성분 좌표 round-trip). 상세 = 아래 "방향 B 피벗" + `docs/DEVLOG.md`(2026-07-07).
 - **배포 파이프라인 가동 중** — ghcr(private, 키 baked) → KC(Kakao Cloud) digest 지정 재배포 → 공개 Endpoint. 절차는 `docs/DEPLOY.md`.
 - **핫패스 SLA**: 실측 ~0.5–0.7s(p99 3s 여유), 라이브 검증 반복 완료.
 - 상세 문제 해결 서사(발견 1~20, R1~R4 실측 라운드, display v1→v3 반복)는 `docs/DEVLOG.md` 참조 — 이 파일은 그 결과만 요약한다.
@@ -36,6 +37,19 @@
 > Phase별 진행. **각 Phase = `main`에서 딴 피처 브랜치 1개 → gate 통과 → conventional commit → STOP·승인 대기**(다음 Phase 자동 진행 금지). 세부 계획은 세션 계획서(`~/.claude/plans/calendar-backed-schedule-assistant-*.md`), 근거는 ADR-024/025.
 
 **[병행 트랙]** 톡캘린더 REST **scope 권한 신청** — Phase A 착수와 **동시 제출**(외부 승인 지연이 최장 리드타임, Phase C 진입 블로커).
+
+### ⭐ 방향 B '등록 창구' 피벗 (2026-07-07, ADR-027) — 로드맵 재조정 근거
+
+**반증**: Phase C2 라이브 스모크(DEVLOG 2026-07-07)에서 kapi read 정책 확정 — **목록/상세는 "우리 앱이 만든 일정 + 구독 공개 캘린더"에만 풀 필드를 주고, 사용자 본인이 앱/타 서비스로 만든 일정은 `time`만 반환**(id 없어 상세 조회 불가). 문서 verbatim + 스코프 무관 + 카카오 스태프 확답(의도된 프라이버시·영구) 3중 확정. **티어 1 "사용자 캘린더 자동 read"가 구조적으로 막힘.**
+
+**전환**: 자동 read 폐기 → **등록 창구화.** 언제나가가 등록 창구가 된다 — 일반 일정까지 `create_calendar_event`로 우리 API를 통해 등록 → 우리 거라 read 가능 → **등록·정리·동선·알림이 한 흐름.** manual(`events`)은 미등록 일정 보완. (카카오 권장 패턴 "API로 만들고 API로 읽어라"와 동일 = Option B.)
+
+**정정 목록**:
+- `RESEARCH-talkcalendar.md §6`("톡캘린더 REST = 장소·좌표 포함") = **앱 생성 일정 기준의 오판** → 정정 완료(우리 생성분·구독분만 read).
+- ADR-024 ⓐ 티어 1·provider 근거, ADR-025 ⓑ/ⓔ dual-source read 전제 = **부분 Superseded(ADR-027)** — 본문 보존, 마킹 완료. write·Protocol·UserStore·TimelineItem·DeparturePlanner는 존속.
+- `review_schedule` calendar mode = **병합(배타→MERGE 동작 변경)**: 읽을 수 있는 이벤트(등록분+구독분)+manual `events` 시간순 병합, **제목+시작시각 완전중복만 제거**(유사도 판정 없음·결정론). 기존 events-only 테스트 기대값 갱신(Phase D 착수 시 TDD).
+
+**Phase 순서 재조정**: **Phase D(write)가 핵심 경로로 앞당겨짐.** C2 read 코드(366 green)는 폐기 않고 존치(등록분·구독분 되읽기엔 유효) — 목표만 "자동 read"→"등록분 되읽기"로 전환. Phase E(동선 최적화)는 등록 창구로 등록되어 흐름에 진입(아래 각 Phase 참조).
 
 ### Phase A — `DeparturePlanner` 추출 (behavior-preserving, ADR-025 ⓗ) ✅ 완료 `refactor/departure-planner`
 - [x] 변경범위: 신규 `app/planner.py`(이동 계산 공통 레이어) + `TripService` 위임 전환. 엔진 순수함수(rank_routes/build_itinerary/find_slots)·기존 tool 계약은 불변. `_to_option`/`_leg_option` 중복은 통합 않고 이사만(과잉 추상화 금지).
@@ -69,19 +83,25 @@
   - gate: 전체 pytest(기존 무수정) + ruff + **라이브 인증 완주** + 5도구 계약 diff 0·익명 회귀 없음.
   - ✅ 완료(2026-07-07): 커밋 `feat(server):`(4b86506) `build_server(service, *, auth=None)` optional 배선(FastMCP `auth_server_provider`+`AuthSettings` → SDK가 `/.well-known`·`/authorize`·`/token`·`/mcp` Bearer 게이트 자동 마운트) + `/kakao/callback`·`/kakao/unlink` custom route(인증 면제) + `load_access_token`(JWT→AccessToken, subject=회원번호)·`handle_unlink`(→`store.delete_user`) 실구현 + `create_auth_wiring`(env→provider) + `main` 단일루프(anyio) http+auth 분기(`BasicAuthFormMiddleware`+uvicorn) → `fix(auth):`(1ccff42) **client scope 등록**(PlayMCP `scope=calendar` → SDK invalid_scope 방지, 라이브 발견). **325 passed**(기존 319 무수정 + 신규 6)·ruff clean. **라이브 완주(터널 cloudflared + 카카오 콘솔 Redirect URI + PlayMCP OAuth 폼)**: `/token` **200**(PlayMCP=Basic 자격 → `BasicAuthFormMiddleware` 투영 → `client_secret_post` 검증 — **β 실패 지점 극복**) · 무토큰 `/mcp` 401 / 유효 Bearer 200 · UserStore 회원번호 행+카카오 토큰 **Fernet 암호문**(평문 부재). teardown 완료(PlayMCP 등록·카카오 Redirect URI 제거·테스트계정 앱 연결 해제·터널/서버/DB 정리). 서사·발견 2건은 DEVLOG(2026-07-07). **`revoke_token`은 `/revoke` 미사용이라 스텁 유지(삭제는 unlink 웹훅).** server.py·5도구 계약 익명 경로 diff 0.
 
-#### Phase C2 — 톡캘린더 read 실연동 `feat/talk-calendar-read`
-- [ ] 변경범위: `app/services/talk_calendar_client.py`(`KakaoTalkCalendarClient` — 목록+**상세 N+1 `asyncio.gather` 병렬**(location은 상세에만, 스모크 4), **UTC ISO→naive KST 변환은 이 경계에서**, ADR-025 ⓖ) + `KakaoTalkCalendarSource`(CalendarSource — **호출 시점 `get_access_token().subject`로 사용자 해석** → UserStore 카카오 토큰 조회·만료 시 refresh, travel block 캘린더 기본 제외) + `create_service()` 주입 배선(익명 모드 100% 보존 — events 인자 우선 계약 불변).
-- [ ] gate: 전체 pytest(기존 무수정)·ruff · **라이브** 실토큰 E2E(이벤트 자동 공급→타임라인) · 무토큰 익명 모드 회귀 없음·5도구 계약 diff 0 · 실사용자 일정 좌표 유무 실측 기록.
-- [ ] 커밋: `feat(services):` client → `feat(calendar):` source → `feat(server):` 주입 배선.
+#### Phase C2 — 톡캘린더 read 실연동 `feat/talk-calendar-read` ✅ 코드 완료 · ⚠️ 목표 전환(자동 read → 등록분 되읽기, ADR-027)
+- [x] 변경범위: `app/services/talk_calendar_client.py`(`KakaoTalkCalendarClient` — 목록+**상세 N+1 `asyncio.gather` 병렬**(location은 상세에만, 스모크 4), **UTC ISO→naive KST 변환은 이 경계에서**, ADR-025 ⓖ) + `KakaoTalkCalendarSource`(CalendarSource — **호출 시점 `get_access_token().subject`로 사용자 해석** → UserStore 카카오 토큰 조회·만료 시 refresh, travel block 캘린더 기본 제외) + `create_service()` 주입 배선(익명 모드 100% 보존 — events 인자 우선 계약 불변).
+- [x] gate: 전체 pytest(기존 무수정)·ruff **366 green** · **라이브 실토큰 E2E 완료** · 무토큰 익명 모드 회귀 없음·5도구 계약 diff 0. **실사용자 일정 좌표 유무 실측 = 반증**: kapi는 사용자 본인 일정을 아예 못 읽음(내용 은닉·좌표 이전 문제). id 없는 bare-time brief 제외 fix 포함(`354e666`).
+- [x] 커밋: `feat(services):`(`d50f00d`) client → `feat(calendar):`(`ec26e7f`) source → `feat(server):`(`d832181`) 주입 배선 → `find_available_slot` date(`eae86ad`) → bare-time 제외 fix(`354e666`) → 라이브 발견 docs 3건.
+- **⚠️ 목표 전환(ADR-027)**: 겨냥한 use case("사용자 캘린더 자동 read")는 kapi 정책으로 폐기. 코드는 **존치** — `KakaoTalkCalendarSource`가 읽는 것은 이제 ① 우리 앱 생성분(travel block·`create_calendar_event` 등록분) ② 구독 공개 캘린더. `review_schedule` 병합(위 방향 B) 배선은 Phase D에서 확정.
 
-### Phase D — 쓰기 2도구 (티어 2) `feat/calendar-write-tools`
-- [ ] 변경범위: `CalendarWriter` Protocol + `KakaoTalkCalendarSource` 쓰기 구현 + 쓰기 도구 2개 신설 — `create_calendar_event`(일반 user event, `idempotentHint=false`) / `sync_travel_blocks`(이동 일정 멱등 upsert, `idempotentHint=true`, 사용자 명시 요청 후에만). server.py annotations 분기(`_write_kwargs`), `EXPECTED_TOOL_NAMES` 7개.
-- [ ] gate: 전체 pytest(**의도적 갱신** test_server: `len==7`·annotations 읽기5/쓰기2 분리)·ruff · **라이브**(테스트 계정/전용 캘린더): 생성→재실행 중복 0→fetch 제외 확인 · PlayMCP 재등록 심사.
-- [ ] 커밋: `feat(calendar):` writer/client → `feat(server):` create_calendar_event → `feat(server):` sync_travel_blocks.
+### Phase D — 쓰기 2도구 (티어 2) — **방향 B 핵심 경로(ADR-027)** `feat/calendar-write-tools`
+> **위상 승격**: 방향 B에서 write는 부가 기능이 아니라 read/정리/동선/알림을 성립시키는 **핵심 진입점**이다. `create_calendar_event`로 등록해야 kapi로 되읽을 수 있다.
+- [ ] 변경범위: `CalendarWriter` Protocol + `KakaoTalkCalendarSource` 쓰기 구현 + 쓰기 도구 2개 신설 — `create_calendar_event`(**일반 user event 등록 = 등록 창구 핵심 진입점**, `idempotentHint=false`) / `sync_travel_blocks`(이동 일정 멱등 upsert, `idempotentHint=true`, 사용자 명시 요청 후에만). server.py annotations 분기(`_write_kwargs`), `EXPECTED_TOOL_NAMES` 7개.
+- [ ] **`review_schedule` 병합 전환(ADR-027 ⓓ)**: `_events_or_fetch`를 배타→병합으로 — 읽을 수 있는 이벤트(등록분+구독분)+manual `events`를 합치고 **제목+시작시각 완전중복만 제거**(유사도 없음·결정론). **동작 변경**이므로 기존 events-only 테스트 기대값 갱신(TDD 먼저). 익명(무 auth·무 캘린더)은 events-only 그대로 = 회귀 0.
+- [ ] gate: 전체 pytest(**의도적 갱신** test_server: `len==7`·annotations 읽기5/쓰기2 분리 + `_events_or_fetch` 병합 테스트)·ruff · **라이브**(테스트 계정/전용 캘린더): 생성→되읽기 좌표 round-trip→재실행 중복 0→travel block fetch 제외 확인 · PlayMCP 재등록 심사.
+- [ ] 커밋: `feat(calendar):` writer/client → `feat(server):` create_calendar_event → `feat(server):` sync_travel_blocks → `feat(review):` 병합 전환.
 
 ### Phase E 후보 — `plan_route_schedule` (미착수·아이디어만) — 상세 `docs/ideas/route-planning.md`
+- **방향 B 연계(ADR-027 ⓖ)**: 장소 후보 → 동선 최적 하루 계획을 생성하면, 그 계획을 **등록 창구(`create_calendar_event`)로 등록**해 read/정리/알림 흐름에 진입시킨다. E3+(write-after-approval)가 방향 B에서 더 중심적 경로가 된다(Phase D 완료가 선결).
 
 ### 확정 결정 (2026-07-06 사용자 확정 · 2026-07-07 γ 반영)
+- **방향 B '등록 창구' 확정(ADR-027, 2026-07-07)** — kapi read 정책 반증(사용자 본인 일정 read 불가) 후 사용자 확정. 자동 read 폐기·등록 창구화, `create_calendar_event`가 핵심 진입점, write(Phase D)가 핵심 경로. Option A(manual 티어0 유지·자동 read 폐기)·C(재조사)는 기각(C2 반증이 확정 사실이라 재조사로 안 되살아남).
+- **`review_schedule` 병합 정책 확정(ADR-027 ⓓ, 2026-07-07)** — calendar mode = 읽을 수 있는 이벤트(등록분+구독분)+manual `events` **병합**(배타→MERGE 동작 변경). 중복 제거 = **제목+시작시각 완전 일치만**(유사도 판정 없음·결정론). 기존 events-only 테스트 기대값 갱신은 Phase D 착수 시 TDD로.
 - **인증 구조 = γ(ADR-026, 2026-07-07)** — 우리 서버가 OAuth AS 겸임·카카오는 upstream IdP. **UserStore 토큰 저장 필수 + at-rest 암호화(Fernet) 필수**(β "PlayMCP가 매 요청 전달 시 저장 불필요" 가정 폐기).
 - **UserStore 백엔드 = Protocol + SQLite(aiosqlite) 우선(2026-07-07)** — 목적은 로컬/터널 OAuth E2E 검증까지. **개발용 adapter — 이 상태로 프로덕션 배포 금지.** 프로덕션 백엔드는 DEPLOY gate의 KC 실측(persistent volume·managed DB·runtime env/secret 주입·KMS) 후 확정.
 - **JWT = HS256 대칭 + env 주입, `kid` 포함(회전 여지만 확보)** — 발급자=검증자=우리 서버라 대칭 충분, RS256/JWKS는 외부 verifier 부재로 과잉. **인가 단기 상태(state·auth code·PKCE 관련)도 동일 SQLite(인메모리 불용)** — state=CSPRNG·code TTL 5분·1회 사용·**원자적 consume(delete+return)**·재사용 시 invalid_grant.

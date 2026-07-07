@@ -77,7 +77,7 @@ server.py (FastMCP 글루)             도구 7개 등록·annotations·transpor
   - `RouteOption{mode(subway|bus|mixed), total_time_min, walk_min, recommended_departure?, buffer_min, buffer_breakdown, transfer_count, payment?, first_station?, last_station?, feasible, note?(심야·저빈도 경고)}`
   - `WeatherInfo{fcst_time, precip_prob?, precip_type?, sky?, temp?, source}`
 - `get_weather(place, at_time) -> WeatherResult{place?, candidates[], weather?, disclaimer}`
-- `review_schedule(events?, start_from?, buffer_minutes?) -> Itinerary{items[], unresolved[], status(ok|need_events), message?, disclaimer}` — 메인 일정 비서 tool. **읽기 전용 — 분석·이동 후보 생성만, 쓰기 실행 안 함**(ADR-025 ⓐ). **dual source**(목표, 아래 Calendar integration): manual mode(사용자 언급, 무인증) / calendar mode(톡캘린더 조회, talk_calendar 동의). location 없는 일정은 search_place 폴백 또는 되묻기.
+- `review_schedule(events?, start_from?, buffer_minutes?) -> Itinerary{items[], unresolved[], status(ok|need_events), message?, disclaimer}` — 메인 일정 비서 tool. **읽기 전용 — 분석·이동 후보 생성만, 쓰기 실행 안 함**(ADR-025 ⓐ). **calendar mode = 병합**(목표, 아래 Calendar integration + ADR-027 ⓓ): 읽을 수 있는 이벤트(우리 등록분+구독분)와 manual `events`를 **시간순 병합**(제목+시작시각 완전중복만 제거·배타 아님 — events 계약 동작 변경). 익명(무인증)은 events-only 그대로. location 없는 일정은 search_place 폴백 또는 되묻기.
 - `find_available_slot(place, duration_minutes, events?, buffer_minutes?) -> SlotResult{place?, slots[AvailableSlot{start,end}], unresolved[], status, message?, disclaimer}` — review_schedule과 동일 dual source(목표).
 
 ### 쓰기 (목표 — 미구현)
@@ -87,12 +87,14 @@ server.py (FastMCP 글루)             도구 7개 등록·annotations·transpor
 
 ### 이벤트 소스/엔진 분리 (구현됨: `events` 인자 / 목표: CalendarSource)
 - **(구현됨, ADR-012)** `ScheduleEvent{title?, place?, start, end?}`는 호스트가 채움(익명 입력 또는 호스트 캘린더MCP가 `events` 인자로 전달). 순수 계산은 `engine/itinerary.py`(build_itinerary 체이닝·find_slots 빈틈, reverse_departure·compute_buffer 재사용). 다구간 지오코딩·경로는 service가 병렬 + 지오코딩 메모이즈. `events` 없으면 `status=need_events`.
-- **(목표, ADR-024/025)** `CalendarSource`(읽기 포트)가 `events` 미제공 시 `need_events` 대신 톡캘린더에서 채운다 — 엔진·모델·기존 계약 불변, `events` 옵션은 익명 모드로 그대로 존속. `CalendarWriter`(쓰기 포트)는 `KakaoTalkCalendarSource`만 구현(위 Protocol 분리 참고).
+- **(목표, ADR-024/025/027)** `CalendarSource`(읽기 포트)가 `events` 미제공 시 `need_events` 대신 톡캘린더에서 채운다 — 엔진·모델·기존 계약 불변, `events` 옵션은 익명 모드로 그대로 존속. ⚠️ **read 범위(C2 정정, ADR-027)**: kapi는 **우리 앱 생성분 + 구독 공개 캘린더만** read 허용(사용자 본인 일정은 `time`만 → read 불가) → 자동 read 폐기·**등록 창구화**(방향 B). `events` 있으면 배타가 아니라 **병합**(ADR-027 ⓓ). `CalendarWriter`(쓰기 포트)는 `KakaoTalkCalendarSource`만 구현(위 Protocol 분리 참고).
 
-## Calendar integration (목표 아키텍처, ADR-024/025)
+## Calendar integration (목표 아키텍처, ADR-024/025, 방향 B 피벗 ADR-027)
+
+> ⚠️ **[2026-07-07] 방향 B '등록 창구'(ADR-027)**: C2 라이브 반증 — kapi는 **우리 앱 생성분 + 구독 공개 캘린더만** read 허용(사용자 본인 일정 `time`만 → read 불가, 문서+스태프 3중 확정). ⇒ 사용자 캘린더 자동 read 폐기, **일반 일정까지 `create_calendar_event`로 등록 → 우리 거라 read → 등록·정리·동선·알림 한 흐름.** write(아래 쓰기 절)가 **핵심 경로.** `review_schedule`은 읽을 수 있는 이벤트+manual `events`를 **병합**(ADR-027 ⓓ).
 
 - **읽기/쓰기 Protocol 분리**: `CalendarSource`(읽기: `fetch_events(day) -> list[ScheduleEvent]`) / `CalendarWriter`(쓰기: `create_event(...)`·`upsert_travel_blocks(day, blocks)`) — 별도 Protocol 2개(기존 Geocoder/Router/WeatherSource 주입 패턴과 동일). `ManualCalendarSource`는 `CalendarSource`만, `KakaoTalkCalendarSource`는 둘 다 구현. talk_calendar는 **단일 스코프**(조회·생성·수정·삭제 포함) — 도구별 차이는 스코프가 아니라 수행 동작이다.
-- **Event 분류**: **User event**(사용자가 만든 실제 일정 — 수정·삭제 대상 아님) vs **Travel block**(MCP가 만든 이동 일정 — `created_by:eonjenaga-mcp`·`type:travel_block` metadata, 재계산 가능, sync 대상). `fetch_events`는 **travel block을 기본 제외**하고 반환(되먹임 방지).
+- **Event 분류**: **User event**(사용자가 만든 실제 일정 — 수정·삭제 대상 아님) vs **Travel block**(MCP가 만든 이동 일정 — `created_by:eonjenaga-mcp`·`type:travel_block` metadata, 재계산 가능, sync 대상). `fetch_events`는 **travel block을 기본 제외**하고 반환(되먹임 방지). ⚠️ **read 실측(C2)**: `fetch_events`가 실제로 읽는 것 = ① 우리 앱 생성분(travel block·`create_calendar_event` 등록분) ② 구독 공개 캘린더뿐 — 사용자 본인 등록 일정은 kapi가 `time`만 줘서 애초에 안 들어온다(ADR-027).
 - **Fallback**: OAuth 없음 → manual mode 유지 또는 연결 요청 / talk_calendar 권한 없음 → 권한 요청(scope 승인은 진행 중인 외부 블로커) / location 없음 → search_place 폴백 → 실패 시 사용자 clarification.
 - **인증(γ, ADR-026)**: 우리 서버가 OAuth AS 겸임, 카카오는 upstream IdP. 플로우 = PlayMCP → 우리 `/authorize`(RFC 8707 `resource`·PKCE) → 카카오 로그인 → `/kakao/callback`(code 교환·회원번호·카카오 토큰 획득 → 우리 auth code) → `/token`(PKCE 검증 → JWT: `aud`=우리 서버·`sub`=회원번호). 매 tool 호출: JWT 검증 → `sub`로 UserStore에서 카카오 토큰 조회(만료 시 refresh) → kapi 호출. PlayMCP 등록 폼 = 우리 endpoint(카카오 endpoint 아님), 카카오 콘솔 Redirect URI = 우리 `/kakao/callback`. 삭제 경로 = unlink 웹훅(`user_id`=회원번호).
 - **UserStore**: 유일한 persistent state = ① 카카오 access/refresh 토큰(**저장 필수·at-rest 암호화 필수**, ADR-026 ⓔ — β "미저장 가능" 폐기) ② 인가 단기 상태(state·auth code — 인메모리 불용) ③ opt-in 프로필(home location·기본 buffer·선호 교통수단, PII 포함 → 명시 동의로만 저장, 조회·삭제 수단 제공). 백엔드 = Protocol + SQLite(aiosqlite, **개발용 adapter — 프로덕션 배포 금지**; 프로덕션은 DEPLOY gate의 KC 실측 후 확정, ADR-026 ⓕ). 프로필의 home location이 있으면 `start_from` 기본값, 없으면 매 요청 입력(ADR-021 넛지 불변).

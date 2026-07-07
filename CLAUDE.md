@@ -9,7 +9,7 @@
 > 설계 근거: `docs/ARCHITECTURE.md`(구조·확정 API/필드) · `docs/ADR.md`(결정) · `docs/PRD.md`(제품).
 
 ## 배경 (왜 이 프로젝트인가)
-선행 프로젝트 "약손(복약 점검 MCP, `../kakao_mcp`)"은 완성·배포까지 했으나 ⓐ"정확한 약 이름" 진입 마찰로 실사용성이 낮고 ⓑ거의 동일한 경쟁자가 더 포괄적으로 존재해 차별화가 어려웠다. 메인을 이동 비서로 피벗했고(ADR-001), 약손의 검증된 MCP 패턴(server/service/client/matching/Dockerfile)을 초기 골격으로 재활용했다. 이후 정체성이 단순 출발 계산기에서 **Calendar-backed Schedule Assistant**(하루 일정·캘린더 연동까지 관리하는 일정 비서)로 확장 중이다(ADR-024/025) — 이 워크스페이스는 그 확장 라인이다.
+선행 프로젝트 "약손(복약 점검 MCP, `../kakao_mcp`)"은 완성·배포까지 했으나 ⓐ"정확한 약 이름" 진입 마찰로 실사용성이 낮고 ⓑ거의 동일한 경쟁자가 더 포괄적으로 존재해 차별화가 어려웠다. 메인을 이동 비서로 피벗했고(ADR-001), 약손의 검증된 MCP 패턴(server/service/client/matching/Dockerfile)을 초기 골격으로 재활용했다. 이후 정체성이 단순 출발 계산기에서 **Calendar-backed Schedule Assistant**(하루 일정·캘린더 연동까지 관리하는 일정 비서)로 확장 중이다(ADR-024/025, **방향 B '등록 창구' 피벗 ADR-027**) — 이 워크스페이스는 그 확장 라인이다.
 
 ## 기술 스택
 - Python 3.11+
@@ -42,16 +42,16 @@
 - **광고 노출 유도 금지.** (단, ODsay ToS상 "powered by ODsay" 표기 의무는 별도 — 응답/문서에 출처로 표기)
 
 ## 정체성 — 길찾기가 아니라 "일정 위 시간 최적화"
-도착 역산은 한 조각이고, 핵심은 **하루 일정을 받아 이동·여유까지 끼워 시간을 짜주는 것**(AI 일정 매니저). 캘린더 읽기는 이벤트 소스 계층의 몫 — **이벤트 소스(익명 입력·호스트 캘린더MCP·서버 OAuth)와 최적화 엔진을 분리**(ADR-012). 현 구조 = **Stateless Departure Assistant**(무상태·읽기전용). 확장 목표 = **Calendar-backed Schedule Assistant**(티어 2: 캘린더 읽기 조언 + 사용자 트리거 쓰기 — 이동 일정 등록). 읽기/쓰기 Protocol 분리 `CalendarSource`/`CalendarWriter`, 구현체 `KakaoTalkCalendarSource`(톡캘린더 REST 실측 검증). `plan_departure`는 legacy가 아니라 두 구조 공통의 **핵심 이동 계산 엔진** — `review_schedule`이 일정 사이 이동을 동일 코어로 계산한다(공통 레이어 `DeparturePlanner`, 목표). ADR-024/025.
+도착 역산은 한 조각이고, 핵심은 **하루 일정을 받아 이동·여유까지 끼워 시간을 짜주는 것**(AI 일정 매니저). 캘린더 읽기는 이벤트 소스 계층의 몫 — **이벤트 소스(익명 입력·호스트 캘린더MCP·서버 OAuth)와 최적화 엔진을 분리**(ADR-012). 현 구조 = **Stateless Departure Assistant**(무상태·읽기전용). 확장 목표 = **Calendar-backed Schedule Assistant** — **방향 B '등록 창구'**(ADR-027): kapi는 우리 앱이 만든 일정·구독분만 read 가능하고 사용자 본인 일정은 못 읽으므로(C2 라이브 반증), 자동 read 대신 **일반 일정까지 우리 API로 등록(`create_calendar_event`) → 우리 거라 read 가능 → 등록·정리·동선·알림이 한 흐름**으로 전환한다. manual(`events`)은 미등록 일정 보완. 읽기/쓰기 Protocol 분리 `CalendarSource`/`CalendarWriter`, 구현체 `KakaoTalkCalendarSource`(톡캘린더 REST — 우리 생성분 좌표 round-trip·write 라이브 검증). `plan_departure`는 legacy가 아니라 두 구조 공통의 **핵심 이동 계산 엔진** — `review_schedule`이 일정 사이 이동을 동일 코어로 계산한다(공통 레이어 `DeparturePlanner`, 목표). ADR-024/025/027.
 
 ## 도구 (현재 5개, 목표 7개 — 읽기 5 + 쓰기 2)
 - `search_place(query)` — 장소/역명 → 좌표 후보 (모호성 해소, 단일특정은 ADR-009 4단계)
 - `plan_departure(origin, destination, arrive_by, buffer_minutes?)` — **단일 약속**: 하나에 늦지 않으려면 언제 나가 → 출발시각 + 경로 대안·여유·날씨. **핵심·최빈 의도이자, `review_schedule` 구간 계산이 재사용하는 이동 계산 코어.**
 - `get_weather(place, at_time)` — 특정 장소·시각 단기예보 (지평 밖이면 확인 불가)
-- `review_schedule(events?, start_from?, buffer_minutes?)` — **하루(여러 일정)를 실행 가능한 계획으로**: 구간 이동 끼운 타임라인 + 출발추천. **읽기 전용 — 쓰기 실행 안 함**(ADR-025 ⓐ). 목표: dual source(manual/calendar), 응답에 `TimelineItem[]` 추가(ADR-025 ⓕ, 기존 `display` 렌더러는 존속).
+- `review_schedule(events?, start_from?, buffer_minutes?)` — **하루(여러 일정)를 실행 가능한 계획으로**: 구간 이동 끼운 타임라인 + 출발추천. **읽기 전용 — 쓰기 실행 안 함**(ADR-025 ⓐ). 목표: calendar mode = 읽을 수 있는 이벤트(우리 등록분+구독분)와 manual `events`를 **병합**(제목+시작시각 완전중복만 제거·배타 아님, ADR-027 ⓓ — events 계약 동작 변경), 응답에 `TimelineItem[]` 추가(ADR-025 ⓕ, 기존 `display` 렌더러는 존속).
 - `find_available_slot(place, duration_minutes, events?, buffer_minutes?)` — 기존 일정 사이 약속 가능 빈 시간대
 - `events` 옵션: 없으면 `status=need_events`로 호스트가 채워 재호출(듀얼모드). v1.2: `suggest_meeting_place`.
-- **(목표, 미구현) 쓰기 2도구**: `create_calendar_event`(일반 user event 생성) / `sync_travel_blocks`(계산된 이동 일정만 멱등 upsert, `created_by:eonjenaga-mcp`·`type:travel_block` metadata). 둘 다 **사용자 명시 요청 후에만** 실행(ADR-025 ⓐ) — 기존 5개 읽기 tool은 그대로 읽기전용.
+- **(목표, 미구현) 쓰기 2도구 — 방향 B에서 핵심 경로(ADR-027)**: `create_calendar_event`(일반 user event 등록 — **등록 창구의 핵심 진입점**: 이 도구로 등록해야 이후 read/정리/동선/알림이 성립) / `sync_travel_blocks`(계산된 이동 일정만 멱등 upsert, `created_by:eonjenaga-mcp`·`type:travel_block` metadata). 둘 다 **사용자 명시 요청 후에만** 실행(ADR-025 ⓐ) — 기존 5개 읽기 tool은 그대로 읽기전용.
 
 ## 코드 맵 (app/)
 - `engine/geo.py`(위경도→격자 LCC DFS)·`forecast.py`(base_time 선택·예보슬롯)·`buffer.py`(버퍼=base+배차대기, ADR-014)·`schedule.py`(역산·경로 큐레이션·후보순위)·`itinerary.py`(일정 체이닝·빈틈 — build_itinerary·find_slots) — 순수 로직, 외부 의존 0, 집중 테스트 대상.

@@ -1,8 +1,9 @@
 # 아이디어: `plan_route_schedule` — 장소 후보 → 동선 최적 하루 일정
 
 > **상태: 아이디어 기록만 (미착수·미구현).** Phase E 후보.
-> **선결 조건: Phase C(OAuth + 톡캘린더 연동) 완료가 우선.** 이 문서는 코드 변경 없이 방향만 기록한다.
-> 관련: `docs/PROGRESS.md`(확장 로드맵) · ADR-024/025(이벤트 소스/최적화 엔진 분리) · `app/planner.py`(`DeparturePlanner`) · `app/models.py`(`TimelineItem`).
+> **선결 조건: Phase C(OAuth) + Phase D(write, 등록 창구) 완료가 우선.** 이 문서는 코드 변경 없이 방향만 기록한다.
+> **방향 B 연계(ADR-027)**: 동선 최적 계획은 **등록 창구(`create_calendar_event`)로 등록**되어 read/정리/알림 흐름에 진입한다 — E3+(write-after-approval)가 방향 B에서 더 중심적 경로가 된다(아래 E3+, Phase D 선결).
+> 관련: `docs/PROGRESS.md`(확장 로드맵) · ADR-024/025/027(이벤트 소스/최적화 엔진 분리·등록 창구) · `app/planner.py`(`DeparturePlanner`) · `app/models.py`(`TimelineItem`).
 
 ## 목표
 
@@ -57,7 +58,7 @@ E1 엔진을 그대로 유지하고 `CalendarSource`를 연결한다.
 예: `"오늘 저 세 곳 다녀오고 싶어"`
 
 ### 처리
-1. `KakaoTalkCalendarSource`에서 기존 일정 조회
+1. `KakaoTalkCalendarSource`에서 기존 일정 조회 — ⚠️ **read 범위(C2, ADR-027)**: 우리 앱 등록분·구독분만 읽힌다(사용자 본인 일정은 read 불가). 미등록 일정은 manual `events`로 보완.
 2. 빈 시간 window 계산 (`find_available_slot` 로직 재사용 검토)
 3. 기존 약속 위치 고려
 4. 이동시간 포함 최적 배치

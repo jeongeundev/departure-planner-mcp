@@ -4,8 +4,10 @@
 > 상위 프레임: `docs/RESEARCH-features.md` "캘린더 연동 + 출발 알림"(69–76행, 아키텍처 단계 티어 0/1/2) — 이 문서는 그 **티어 1(읽어서 조언, 쓰기 없음)** 범위의 실측 절차다.
 > ⚠️ **"kakao"·특정 캘린더 제품명 금지는 서버의 name/tool명/description/instructions에 한함**(PlayMCP 규정). 이 내부 문서에는 무방하나, 여기 내용을 **서버 문구로 옮길 땐 "calendar tool" 일반 명칭으로 치환**할 것.
 
+> ⚠️ **정정(2026-07-07, C2 라이브 반증 · ADR-027)**: 이 문서 §6·한 줄 결론의 "톡캘린더 REST는 장소·좌표 포함"은 **우리 앱이 만든 일정 기준의 오판**이었다. C2 라이브 스모크에서 kapi read 정책이 확정됐다 — **kapi 목록/상세는 "우리 서비스가 만든 일정 + 구독 공개 캘린더"에만 풀 필드를 주고, 사용자 본인이 앱/타 서비스로 만든 일정은 `time` 필드만 반환**한다(id 없어 상세 조회 불가). 문서 verbatim + 스코프 무관 + 카카오 스태프 확답(의도된 프라이버시·영구) 3중 확정(`DEVLOG.md` 2026-07-07). **⇒ 사용자 캘린더 자동 read는 구조적으로 불가**, 프로젝트는 **방향 B '등록 창구'**로 피벗했다(자동 read 폐기 → 우리 API로 등록해 우리가 읽는다, ADR-027). 아래 본문은 당시 실측 서사로 보존한다.
+
 ## 한 줄 결론
-톡캘린더 MCP 도구 카드는 **입력 스키마만** 노출한다 → **GetEvent "응답"에 location(장소)이 실리는지가 1순위 실측 항목.** 입력에 location이 있는 건 CreateEvent뿐이지만, 톡캘린더 **REST API(`GET /v2/api/calendar/events`)는 장소·좌표를 포함**함이 확인돼 있다(`RESEARCH-features.md` 72행). 매핑은 우리 서버가 아니라 **호스트 LLM의 몫**(무상태, ADR-012) — 우리는 `events` 인자만 받는다.
+톡캘린더 MCP 도구 카드는 **입력 스키마만** 노출한다 → **GetEvent "응답"에 location(장소)이 실리는지가 1순위 실측 항목.** 입력에 location이 있는 건 CreateEvent뿐이지만, 톡캘린더 **REST API(`GET /v2/api/calendar/events`)는 장소·좌표를 포함**함이 확인돼 있다(`RESEARCH-features.md` 72행). ~~매핑은 우리 서버가 아니라 **호스트 LLM의 몫**~~ **[정정: 위 배너 — REST의 장소·좌표는 우리 앱 생성분에 한함, 사용자 본인 일정은 read 불가]**(무상태, ADR-012) — 우리는 `events` 인자만 받는다.
 
 ---
 
@@ -76,7 +78,7 @@ PlayMCP에 공개된 카카오 톡캘린더 MCP의 도구 카드 요지(입력 �
 ---
 
 ## §6 직접 연동 provider 후보
-- **톡캘린더 REST**(`GET /v2/api/calendar/events` — 장소·좌표 포함 확인, **scope 권한 신청 필요**). 출처 <https://developers.kakao.com/docs/ko/talkcalendar/rest-api>. **실측 검증된 provider — `KakaoTalkCalendarSource`로 채택**(ADR-024/025).
+- **톡캘린더 REST**(`GET /v2/api/calendar/events`). 출처 <https://developers.kakao.com/docs/ko/talkcalendar/rest-api>. **`KakaoTalkCalendarSource`로 채택**(ADR-024/025). ⚠️ **정정(C2, 2026-07-07)**: "장소·좌표 포함 확인"은 **우리 앱 생성분 기준**이었다 — kapi는 **우리 서비스 생성분 + 구독 공개 캘린더만 read**를 허용하고 사용자 본인 등록 일정은 `time`만 반환한다(read 불가, 상단 배너·ADR-027). 이 provider는 **write(우리 생성분 좌표 round-trip 라이브 PASS) + 우리 생성분·구독분 read**엔 유효하나, **사용자 캘린더 자동 read엔 무력**하다. 프로젝트는 이 반증으로 방향 B(등록 창구)로 피벗했다.
 - **Google Calendar OAuth** — 미검증 후보 provider로 강등(ADR-024 갱신). 구체 구현 클래스명은 문서·코드에서 사용하지 않는다.
 - **보류 자산**: `briefing`/`calendar_suggestion` 필드(ADR-017, 구현·배포 완료) — provider 직접 연동 시 이 재료가 `sync_travel_blocks`/`create_calendar_event` 입력으로 이어진다(ADR-025).
 

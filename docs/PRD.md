@@ -55,10 +55,13 @@
 - **정밀 시간대 역산**(첫차/막차·배차·급행) — ODsay `subwayPathSchedule`(시간표 기반 지하철 경로)로 **지하철부터 시간 인지 정확도 확보 = v1.1 헤드라인 업그레이드**. 버스 막차는 공공데이터 보충 검토.
 - **경로 선호 입력 파라미터**(`mode`=any/subway/bus → ODsay `SearchPathType`) — 기본 응답이 이미 모드 다양해 v1엔 과설계, 필요 시 v1.1.
 
-## 확장 로드맵 — Calendar-backed Schedule Assistant (ADR-024/025)
-기존 아키텍처(**Stateless Departure Assistant** — 무상태 `events` 인자, 티어 0)를 유지한 채, 캘린더를 직접 읽고(티어 1) 쓰는(티어 2) **Calendar-backed Schedule Assistant**로 확장한다. `plan_departure`는 이 구조에서도 **핵심 이동 계산 엔진** — `review_schedule`이 캘린더 일정을 가져와 일정 사이 이동을 이 엔진으로 계산한다(공통 레이어 `DeparturePlanner`, 목표).
+## 확장 로드맵 — Calendar-backed Schedule Assistant (ADR-024/025, 방향 B 피벗 ADR-027)
+
+> ⚠️ **[2026-07-07] 방향 B '등록 창구' 피벗(ADR-027)**: C2 라이브 반증으로 **티어 1 "사용자 캘린더 자동 read"가 폐기**됐다 — kapi는 우리 앱 생성분·구독분만 read를 허용하고 사용자 본인 일정은 못 읽는다(문서+스태프 3중 확정). 전환: 일반 일정까지 **`create_calendar_event`로 우리 API를 통해 등록 → 우리 거라 read → 등록·정리·동선·알림 한 흐름.** manual(`events`)은 미등록 일정 보완. **write(티어 2)가 핵심 경로**가 된다. 아래 티어 정의의 "1=읽어서 조언"은 "우리 등록분·구독분 read"로 좁혀 읽는다.
+
+기존 아키텍처(**Stateless Departure Assistant** — 무상태 `events` 인자, 티어 0)를 유지한 채, (우리 등록분·구독분) 캘린더를 읽고(티어 1) 쓰는(티어 2, 방향 B 핵심) **Calendar-backed Schedule Assistant**로 확장한다. `plan_departure`는 이 구조에서도 **핵심 이동 계산 엔진** — `review_schedule`이 캘린더 일정을 가져와 일정 사이 이동을 이 엔진으로 계산한다(공통 레이어 `DeparturePlanner`, 목표).
 - **티어 정의(아키텍처 단계)**: 0 = 무상태 `events` 인자(구현 완료) / 1 = 캘린더 읽어서 조언(쓰기 없음, 리스크 낮음) / 2 = 출발 알림 write(사용자 트리거·동의).
-- **읽기/쓰기 Protocol 분리** — 이벤트 공급 포트 `CalendarSource`(읽기) / `CalendarWriter`(쓰기)로 분리. **1차 구현체 = `KakaoTalkCalendarSource`**(톡캘린더 REST — 장소·좌표 포함을 실측 확인, scope 권한 신청 필요; 두 Protocol 모두 구현). `ManualCalendarSource`는 읽기만. Google Calendar 등은 미검증 후보 provider로만 둔다. talk_calendar는 단일 스코프(조회·생성·수정·삭제 포함) — 도구별 차이는 스코프가 아니라 수행 동작.
+- **읽기/쓰기 Protocol 분리** — 이벤트 공급 포트 `CalendarSource`(읽기) / `CalendarWriter`(쓰기)로 분리. **1차 구현체 = `KakaoTalkCalendarSource`**(톡캘린더 REST, scope 권한 신청 필요; 두 Protocol 모두 구현). ⚠️ **read 범위(C2 정정, ADR-027)**: kapi는 **우리 앱 생성분 + 구독 공개 캘린더만** read 허용(사용자 본인 일정 `time`만 반환 → read 불가). 따라서 이 provider는 write(우리 생성분 좌표 round-trip 라이브 PASS) + 우리 등록분·구독분 read에 유효 — 사용자 캘린더 자동 read는 불가. `ManualCalendarSource`는 읽기만(미등록 일정 보완). Google Calendar 등은 미검증 후보 provider로만 둔다. talk_calendar는 단일 스코프(조회·생성·수정·삭제 포함) — 도구별 차이는 스코프가 아니라 수행 동작.
 - **무상태 해제는 UserStore에 국한** — persistent state는 ① OAuth 토큰 ② opt-in 프로필(home location·기본 buffer·선호 교통수단, 명시 동의로만 저장·조회/삭제 수단 제공)뿐. 경로·날씨·일정 내용은 계속 비저장. 기존 5개 읽기 tool 계약은 불변, `events` 옵션 유지로 익명 모드를 100% 보존한다.
 - **쓰기(티어 2)는 두 도구로 분리** — `create_calendar_event`(일반 user event 생성) / `sync_travel_blocks`(계산된 이동 일정만 멱등 upsert, `created_by:eonjenaga-mcp`·`type:travel_block` metadata로 되먹임 방지). 둘 다 사용자 명시 요청 후에만 실행 — 읽기 도구(review_schedule 등)는 분석만 하고 쓰기를 실행하지 않는다.
 - **출발지(집) 처리**: opt-in 프로필의 home location이 있으면 `start_from` 기본값으로 사용, 없으면 기존대로 매 요청 입력(캘린더엔 목적지만 있어 출발지는 이 프로필로 보강 — `RESEARCH-features.md:73`).
