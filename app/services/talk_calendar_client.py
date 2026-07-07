@@ -99,6 +99,9 @@ class KakaoTalkCalendarClient:
         C2는 단일 페이지(하루 <100건 가정) — has_next 페이지네이션은 미구현(필요 시 후속).
         """
         briefs = await self._list_briefs(access_token, start, end, calendar_id)
+        # 실 kapi는 반복 일정 인스턴스 등을 id·title 없는 bare-time 항목으로 반환한다(라이브 발견) —
+        # event_id가 없어 상세 조회도 식별도 불가하므로 제외한다.
+        briefs = [b for b in briefs if b.get("id")]
         details = await asyncio.gather(
             *(self._get_detail(access_token, str(b["id"])) for b in briefs),
             return_exceptions=True,

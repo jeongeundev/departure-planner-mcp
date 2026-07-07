@@ -261,6 +261,19 @@ async def test_time_from_brief_location_from_detail():
     assert ev.location_name == "판교역"
 
 
+async def test_skips_brief_without_id():
+    # 실 kapi는 반복 인스턴스 등을 id·title 없는 bare-time 항목으로 반환(라이브 발견) → 제외.
+    handler = _router(
+        events=[
+            _brief("E1", start_at="2026-07-07T03:00:00Z", end_at="2026-07-07T04:00:00Z"),
+            {"time": {"start_at": "2026-07-07T13:00:00Z", "end_at": "2026-07-07T14:00:00Z"}},
+        ],
+        details={"E1": _detail("E1", start_at="2026-07-07T03:00:00Z", end_at="2026-07-07T04:00:00Z")},
+    )
+    events = await _fetch(handler)
+    assert [e.id for e in events] == ["E1"]  # id 없는 bare-time 제외, 상세 조회 안 함
+
+
 async def test_empty_list_returns_empty():
     async def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"events": [], "has_next": False})
