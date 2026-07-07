@@ -97,7 +97,7 @@
 **D0 문서조회(라이브 0)**: ①서브캘린더 스모크 #6 검증됨·③ EventBrief `time`에 start/end 존재·reminders=`Integer[]`·get-or-create는 name echo로 가능·④ update 엔드포인트 존재하나 런타임 미실측 → **라이브는 D6 한 번으로 합침(D0 토큰 재확보 생략), D1(로컬)부터 자율**.
 
 - [x] **D0 — 문서 전용(코드 0·라이브 0)**: ADR-028(4결정+B-결정+D0 문서조회) + ARCHITECTURE 쓰기 시그니처 확정 + DEPLOY 메모(Supabase vs KC 관리형 DB) + DEVLOG. 커밋 `docs(adr):`.
-- [ ] **D1 — client write 메서드**(MockTransport TDD): `create_event`·`delete_event`·서브캘린더 `create/list/delete_calendar`·(플래그용)`update_event`. `_utc_iso` 재사용. 커밋 `feat(services):`.
+- [x] **D1 — client write 메서드**(MockTransport TDD): `create_event`·`delete_event`·서브캘린더 `create/list/delete_calendar`·(플래그용)`update_event`. `_utc_iso` 재사용·비멱등 create/update는 재시도 없음(중복 방지)·`EventLocation`/`CalendarSummary` 추가·`_get_json`→`_request_json` 일반화. **377 green(+11)**·server.py/5도구 미변경. 커밋 `feat(services):`.
 - [ ] **D2 — `CalendarWriter` Protocol + Source 쓰기 + 식별 최종 전환**: `create_event`(기본 캘린더)/`upsert_travel_blocks`(전용 서브캘린더 get-or-create·키 태그·동일 skip/다름 **delete+create**). travel block 식별을 임시 태그→calendar_id 1차+태그 보조로 전환. 멱등 unit(delete+create만으로 재실행 순변화 0). 커밋 `feat(calendar):`.
 - [ ] **D3 — `create_calendar_event` tool**: ② 계약·annotations(`readOnlyHint=false`·`destructiveHint=false`·`idempotentHint=false`). `EXPECTED_TOOL_NAMES` 6(의도적 갱신). 커밋 `feat(server):`.
 - [ ] **D4 — `sync_travel_blocks` tool**: ④ upsert(delete+create 보장)·reminders 명시·annotations(`idempotentHint=true`·`destructiveHint=true`). `EXPECTED_TOOL_NAMES` 7. 커밋 `feat(server):`.

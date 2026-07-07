@@ -11,6 +11,7 @@ location·description은 **상세에만** 있고(스모크 4 확증), 시각(반
 - 시각: UTC ISO8601 "2022-10-27T03:00:00Z", 인증 `Authorization: Bearer <token>`
 """
 
+import json
 from datetime import datetime
 
 import httpx
@@ -18,12 +19,25 @@ import pytest
 
 from app.services.talk_calendar_client import (
     CalendarEvent,
+    CalendarSummary,
+    EventLocation,
     KakaoTalkCalendarClient,
     KakaoTalkCalendarError,
 )
 
 LIST_PATH = "/v2/api/calendar/events"
 DETAIL_PATH = "/v2/api/calendar/event"
+CREATE_EVENT_PATH = "/v2/api/calendar/create/event"
+UPDATE_EVENT_PATH = "/v2/api/calendar/update/event/host"
+DELETE_EVENT_PATH = "/v2/api/calendar/delete/event"
+CREATE_CAL_PATH = "/v2/api/calendar/create/calendar"
+LIST_CAL_PATH = "/v2/api/calendar/calendars"
+DELETE_CAL_PATH = "/v2/api/calendar/delete/calendar"
+
+
+def _form(request: httpx.Request) -> dict:
+    """POST form body(x-www-form-urlencoded) → dict."""
+    return dict(httpx.QueryParams(request.content.decode()))
 
 
 def _client(handler, **kwargs):
@@ -346,3 +360,216 @@ async def test_list_5xx_retried_then_succeeds():
         "ACCESS", start=KST_DAY_START, end=KST_DAY_END
     )
     assert calls["n"] == 2 and result == []
+
+
+# --- write 메서드 (D1) — 순수 transport, 시각은 naive KST → UTC(_utc_iso) 경계 변환 ---
+
+
+async def test_create_event_posts_event_json_and_returns_id():
+    seen = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        seen["method"] = request.method
+        seen["auth"] = request.headers.get("Authorization")
+        seen["body"] = _form(request)
+        return httpx.Response(200, json={"event_id": "EV123"})
+
+    eid = await _client(handler).create_event(
+        "ACCESS",
+        title="강남역 미팅",
+        start=datetime(2026, 7, 7, 12, 0),  # naive KST
+        end=datetime(2026, 7, 7, 13, 0),
+        calendar_id="cal-1",
+        location=EventLocation(
+            name="강남역", address="서울 강남구", latitude=37.4979, longitude=127.0276
+        ),
+        description="type:travel_block",
+        reminders=[10],
+    )
+    assert eid == "EV123"
+    assert seen["path"] == CREATE_EVENT_PATH and seen["method"] == "POST"
+    assert seen["auth"] == "Bearer ACCESS"
+    assert seen["body"]["calendar_id"] == "cal-1"
+    event = json.loads(seen["body"]["event"])
+    assert event["title"] == "강남역 미팅"
+    assert event["time"]["start_at"] == "2026-07-07T03:00:00Z"  # 12:00 KST → 03:00Z
+    assert event["time"]["end_at"] == "2026-07-07T04:00:00Z"
+    assert event["time"]["time_zone"] == "Asia/Seoul"
+    assert event["time"]["all_day"] is False
+    assert event["location"] == {
+        "name": "강남역",
+        "address": "서울 강남구",
+        "latitude": 37.4979,
+        "longitude": 127.0276,
+    }
+    assert event["description"] == "type:travel_block"
+    assert event["reminders"] == [10]
+
+
+async def test_create_event_omits_optional_and_calendar_id():
+    seen = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = _form(request)
+        return httpx.Response(200, json={"event_id": "EV1"})
+
+    await _client(handler).create_event(
+        "ACCESS",
+        title="약속",
+        start=datetime(2026, 7, 7, 9, 0),
+        end=datetime(2026, 7, 7, 10, 0),
+    )
+    assert "calendar_id" not in seen["body"]  # None이면 생략(kapi 기본 primary)
+    event = json.loads(seen["body"]["event"])
+    assert "location" not in event
+    assert "description" not in event
+    assert "reminders" not in event
+
+
+async def test_create_event_name_only_location():
+    # ② name-only 폴백: 좌표 없이 name만 → location에 name만 실린다.
+    seen = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = _form(request)
+        return httpx.Response(200, json={"event_id": "EV1"})
+
+    await _client(handler).create_event(
+        "ACCESS",
+        title="약속",
+        start=datetime(2026, 7, 7, 9, 0),
+        end=datetime(2026, 7, 7, 10, 0),
+        location=EventLocation(name="신도림"),
+    )
+    assert json.loads(seen["body"]["event"])["location"] == {"name": "신도림"}
+
+
+async def test_create_event_error_envelope_raises():
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"msg": "bad request", "code": -400})
+
+    with pytest.raises(KakaoTalkCalendarError):
+        await _client(handler).create_event(
+            "ACCESS", title="t", start=datetime(2026, 7, 7, 9, 0), end=datetime(2026, 7, 7, 10, 0)
+        )
+
+
+async def test_create_event_does_not_retry_on_5xx():
+    # 비멱등 create는 5xx에 재시도 금지(중복 생성 방지) — 즉시 전파.
+    calls = {"n": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        return httpx.Response(500, text="oops")
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await _client(handler, retry_backoff=0).create_event(
+            "ACCESS", title="t", start=datetime(2026, 7, 7, 9, 0), end=datetime(2026, 7, 7, 10, 0)
+        )
+    assert calls["n"] == 1  # 재시도 없음
+
+
+async def test_delete_event():
+    seen = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        seen["method"] = request.method
+        seen["params"] = dict(request.url.params)
+        seen["auth"] = request.headers.get("Authorization")
+        return httpx.Response(200, json={})
+
+    await _client(handler).delete_event("ACCESS", "EV123")
+    assert seen["path"] == DELETE_EVENT_PATH and seen["method"] == "DELETE"
+    assert seen["params"]["event_id"] == "EV123"
+    assert seen["auth"] == "Bearer ACCESS"
+
+
+async def test_update_event_posts_to_host_endpoint():
+    # update는 플래그 최적화용 — D2~D5 경로엔 미사용이나 transport는 갖춘다(B-결정).
+    seen = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        seen["method"] = request.method
+        seen["body"] = _form(request)
+        return httpx.Response(200, json={"event_id": "EV123"})
+
+    eid = await _client(handler).update_event(
+        "ACCESS",
+        event_id="EV123",
+        title="변경",
+        start=datetime(2026, 7, 7, 15, 0),
+        end=datetime(2026, 7, 7, 16, 0),
+        calendar_id="cal-1",
+        reminders=[10],
+    )
+    assert eid == "EV123"
+    assert seen["path"] == UPDATE_EVENT_PATH and seen["method"] == "POST"
+    assert seen["body"]["event_id"] == "EV123"
+    assert seen["body"]["calendar_id"] == "cal-1"
+    event = json.loads(seen["body"]["event"])
+    assert event["time"]["start_at"] == "2026-07-07T06:00:00Z"  # 15:00 KST → 06:00Z
+    assert event["reminders"] == [10]
+
+
+async def test_create_calendar_returns_id():
+    seen = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        seen["method"] = request.method
+        seen["body"] = _form(request)
+        return httpx.Response(200, json={"calendar_id": "user_abc"})
+
+    cid = await _client(handler).create_calendar("ACCESS", name="언제나가 이동", color="BLUE")
+    assert cid == "user_abc"
+    assert seen["path"] == CREATE_CAL_PATH and seen["method"] == "POST"
+    assert seen["body"]["name"] == "언제나가 이동"
+    assert seen["body"]["color"] == "BLUE"
+
+
+async def test_create_calendar_omits_optional_color():
+    seen = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = _form(request)
+        return httpx.Response(200, json={"calendar_id": "user_x"})
+
+    await _client(handler).create_calendar("ACCESS", name="이동")
+    assert "color" not in seen["body"]  # 미지정 시 kapi 기본(BLUE)
+
+
+async def test_list_calendars_parses_id_and_name():
+    # get-or-create용: 소유 캘린더 id+name(기본 캘린더는 name 없음, 스모크 3).
+    async def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == LIST_CAL_PATH
+        return httpx.Response(
+            200,
+            json={
+                "calendars": [{"id": "primary"}, {"id": "user_abc", "name": "언제나가 이동"}],
+                "subscribe_calendars": [{"id": "sub1", "name": "T1"}],
+            },
+        )
+
+    cals = await _client(handler).list_calendars("ACCESS")
+    assert all(isinstance(c, CalendarSummary) for c in cals)
+    byid = {c.id: c for c in cals}
+    assert set(byid) == {"primary", "user_abc"}  # 소유 캘린더만
+    assert byid["primary"].name is None
+    assert byid["user_abc"].name == "언제나가 이동"
+
+
+async def test_delete_calendar():
+    seen = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        seen["method"] = request.method
+        seen["params"] = dict(request.url.params)
+        return httpx.Response(200, json={})
+
+    await _client(handler).delete_calendar("ACCESS", "user_abc")
+    assert seen["path"] == DELETE_CAL_PATH and seen["method"] == "DELETE"
+    assert seen["params"]["calendar_id"] == "user_abc"

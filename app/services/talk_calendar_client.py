@@ -20,6 +20,7 @@ per-인스턴스 정합을 위해 **목록 brief에서** 취하고, 상세는 lo
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
@@ -28,6 +29,7 @@ import httpx
 
 KST = ZoneInfo("Asia/Seoul")
 _UTC = timezone.utc
+_KST_TZ_NAME = "Asia/Seoul"
 
 
 class KakaoTalkCalendarError(RuntimeError):
@@ -66,8 +68,31 @@ class CalendarEvent:
     description: str | None
 
 
+@dataclass(frozen=True)
+class EventLocation:
+    """쓰기 방향 location 입력. name-only(②)부터 좌표까지 부분 지정 가능(None 필드는 생략)."""
+
+    name: str | None = None
+    address: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+
+
+@dataclass(frozen=True)
+class CalendarSummary:
+    """소유 캘린더 요약(목록 조회). travel block 전용 서브캘린더 get-or-create에 name으로 매칭."""
+
+    id: str
+    name: str | None  # 기본 캘린더는 name 없음(스모크 3), 서브캘린더는 생성 시 준 이름
+
+
 class KakaoTalkCalendarClient:
-    """톡캘린더 REST 비동기 client(순수 transport). access token은 호출마다 주입받는다."""
+    """톡캘린더 REST 비동기 client(순수 transport). access token은 호출마다 주입받는다.
+
+    읽기(fetch_events)에 더해 쓰기(create/update/delete event·서브캘린더 CRUD, Phase D)를
+    제공한다 — 전부 순수 transport다(사용자 해석·멱등·get-or-create 정책은 상위 source의 몫).
+    쓰기 방향 시각은 naive KST → UTC(`_utc_iso`)로 이 경계에서 변환한다(ADR-025 ⓖ, 읽기와 대칭).
+    """
 
     DEFAULT_API_BASE_URL = "https://kapi.kakao.com"
 
@@ -110,41 +135,153 @@ class KakaoTalkCalendarClient:
             _merge(b, d if isinstance(d, dict) else None) for b, d in zip(briefs, details)
         ]
 
+    async def create_event(
+        self,
+        access_token: str,
+        *,
+        title: str,
+        start: datetime,
+        end: datetime,
+        calendar_id: str | None = None,
+        location: EventLocation | None = None,
+        description: str | None = None,
+        reminders: list[int] | None = None,
+    ) -> str:
+        """일정 생성(`POST create/event`). 생성된 event_id를 돌려준다.
+
+        calendar_id None이면 kapi 기본 캘린더(primary). 비멱등이라 5xx에 재시도하지 않는다
+        (중복 생성 방지 — retry=False). 시각은 naive KST → UTC(_utc_iso)로 변환해 담는다.
+        """
+        data = {"event": _event_json(title, start, end, location, description, reminders)}
+        if calendar_id:
+            data["calendar_id"] = calendar_id
+        resp = await self._request_json(
+            access_token, "POST", "/v2/api/calendar/create/event", data=data, retry=False
+        )
+        return str(resp["event_id"])
+
+    async def update_event(
+        self,
+        access_token: str,
+        *,
+        event_id: str,
+        title: str,
+        start: datetime,
+        end: datetime,
+        calendar_id: str | None = None,
+        location: EventLocation | None = None,
+        description: str | None = None,
+        reminders: list[int] | None = None,
+    ) -> str:
+        """일정 수정(`POST update/event/host`). event_id를 유지한 채 필드를 갱신한다.
+
+        ⚠️ 런타임 동작(event_id 보존·reminders 생존)은 D6 라이브 실측 전이라, 이 메서드는
+        플래그 최적화용으로만 두고 D2~D5 sync 경로는 delete+create를 쓴다(ADR-028 ④ B-결정).
+        """
+        data = {
+            "event_id": event_id,
+            "event": _event_json(title, start, end, location, description, reminders),
+        }
+        if calendar_id:
+            data["calendar_id"] = calendar_id
+        resp = await self._request_json(
+            access_token, "POST", "/v2/api/calendar/update/event/host", data=data, retry=False
+        )
+        return str(resp.get("event_id", event_id))
+
+    async def delete_event(self, access_token: str, event_id: str) -> None:
+        """일정 삭제(`DELETE delete/event`). 멱등이라 일시 오류 재시도 허용."""
+        await self._request_json(
+            access_token, "DELETE", "/v2/api/calendar/delete/event", params={"event_id": event_id}
+        )
+
+    async def create_calendar(
+        self,
+        access_token: str,
+        *,
+        name: str,
+        color: str | None = None,
+        reminder: int | None = None,
+    ) -> str:
+        """서브캘린더 생성(`POST create/calendar`). calendar_id를 돌려준다(비멱등 — 재시도 없음)."""
+        data = {"name": name}
+        if color is not None:
+            data["color"] = color
+        if reminder is not None:
+            data["reminder"] = str(reminder)
+        resp = await self._request_json(
+            access_token, "POST", "/v2/api/calendar/create/calendar", data=data, retry=False
+        )
+        return str(resp["calendar_id"])
+
+    async def list_calendars(self, access_token: str) -> list[CalendarSummary]:
+        """소유 캘린더 목록(`GET calendars`). 서브캘린더 get-or-create용 id+name만 추린다."""
+        resp = await self._request_json(access_token, "GET", "/v2/api/calendar/calendars")
+        cals = resp.get("calendars")
+        if not isinstance(cals, list):
+            return []
+        return [CalendarSummary(id=str(c["id"]), name=c.get("name")) for c in cals if c.get("id")]
+
+    async def delete_calendar(self, access_token: str, calendar_id: str) -> None:
+        """서브캘린더 삭제(`DELETE delete/calendar`). 멱등이라 일시 오류 재시도 허용."""
+        await self._request_json(
+            access_token,
+            "DELETE",
+            "/v2/api/calendar/delete/calendar",
+            params={"calendar_id": calendar_id},
+        )
+
     async def _list_briefs(
         self, access_token: str, start: datetime, end: datetime, calendar_id: str | None
     ) -> list[dict]:
         params: dict[str, str] = {"from": _utc_iso(start), "to": _utc_iso(end)}
         if calendar_id:
             params["calendar_id"] = calendar_id
-        data = await self._get_json(access_token, "/v2/api/calendar/events", params)
+        data = await self._request_json(
+            access_token, "GET", "/v2/api/calendar/events", params=params
+        )
         events = data.get("events")
         return events if isinstance(events, list) else []
 
     async def _get_detail(self, access_token: str, event_id: str) -> dict:
-        data = await self._get_json(
-            access_token, "/v2/api/calendar/event", {"event_id": event_id}
+        data = await self._request_json(
+            access_token, "GET", "/v2/api/calendar/event", params={"event_id": event_id}
         )
         event = data.get("event")
         return event if isinstance(event, dict) else {}
 
-    async def _get_json(self, access_token: str, path: str, params: dict[str, str]) -> dict:
-        """Bearer GET. 일시 오류(연결·5xx·408/429)는 지수백오프 재시도, 4xx 봉투는 에러 전파.
+    async def _request_json(
+        self,
+        access_token: str,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, str] | None = None,
+        data: dict[str, str] | None = None,
+        retry: bool = True,
+    ) -> dict:
+        """Bearer 요청. 일시 오류(연결·5xx·408/429)는 지수백오프 재시도, 4xx 봉투는 에러 전파.
 
-        kakao_oauth_client와 동일한 재시도 규약(4xx=영구, 408/429·5xx=일시)을 따른다.
+        kakao_oauth_client와 동일한 재시도 규약(4xx=영구, 408/429·5xx=일시)을 따른다. 단
+        비멱등 쓰기(create/update)는 retry=False로 즉시 전파해 중복 생성을 막는다. 본문 없는
+        응답(DELETE 등)은 {}로 반환한다.
         """
         url = f"{self._api_base_url}{path}"
         headers = {"Authorization": f"Bearer {access_token}"}
-        for attempt in range(self._max_retries + 1):
+        attempts = self._max_retries if retry else 0
+        for attempt in range(attempts + 1):
             try:
-                resp = await self._client.get(url, params=params, headers=headers)
+                resp = await self._client.request(
+                    method, url, params=params, data=data, headers=headers
+                )
                 resp.raise_for_status()
-                return resp.json()
+                return resp.json() if resp.content else {}
             except (httpx.TransportError, httpx.HTTPStatusError) as exc:
                 status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
                 permanent = status is not None and status < 500 and status not in (408, 429)
                 if permanent:
                     raise _api_error(exc.response) from exc  # type: ignore[union-attr]
-                if attempt == self._max_retries:
+                if attempt == attempts:
                     raise
                 await asyncio.sleep(self._retry_backoff * (2**attempt))
         raise AssertionError("unreachable")
@@ -183,9 +320,52 @@ def _event_dt(iso: str | None, all_day: bool) -> datetime | None:
 
 
 def _utc_iso(kst_naive: datetime) -> str:
-    """naive KST → UTC RFC5545("...Z"). from/to 요청 파라미터용."""
+    """naive KST → UTC RFC5545("...Z"). from/to 요청 파라미터·쓰기 시각용."""
     aware = kst_naive.replace(tzinfo=KST) if kst_naive.tzinfo is None else kst_naive
     return aware.astimezone(_UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _event_json(
+    title: str,
+    start: datetime,
+    end: datetime,
+    location: EventLocation | None,
+    description: str | None,
+    reminders: list[int] | None,
+) -> str:
+    """EventCreate/Update 객체를 JSON 문자열로(form 파라미터 `event`). 시각은 UTC 변환·timed only."""
+    event: dict = {
+        "title": title,
+        "time": {
+            "start_at": _utc_iso(start),
+            "end_at": _utc_iso(end),
+            "time_zone": _KST_TZ_NAME,
+            "all_day": False,
+        },
+    }
+    if location is not None:
+        loc = _location_payload(location)
+        if loc:
+            event["location"] = loc
+    if description is not None:
+        event["description"] = description
+    if reminders:
+        event["reminders"] = list(reminders)
+    return json.dumps(event, ensure_ascii=False)
+
+
+def _location_payload(location: EventLocation) -> dict:
+    """EventLocation → kapi location dict. None 필드는 생략(name-only ②부터 좌표까지)."""
+    out: dict = {}
+    if location.name is not None:
+        out["name"] = location.name
+    if location.address is not None:
+        out["address"] = location.address
+    if location.latitude is not None:
+        out["latitude"] = location.latitude
+    if location.longitude is not None:
+        out["longitude"] = location.longitude
+    return out
 
 
 def _api_error(response: httpx.Response) -> KakaoTalkCalendarError:
