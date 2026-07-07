@@ -54,12 +54,15 @@ from app.models import (
     SlotResult,
     TimelineItem,
     TimelineKind,
+    TravelBlockDraft,
+    TravelSyncResult,
     WeatherInfo,
     WeatherResult,
     WeatherStatus,
 )
 from app.planner import DeparturePlanner, Router
 from app.services.kma_client import KmaApiError
+from app.services.talk_calendar_client import EventLocation
 
 KST = ZoneInfo("Asia/Seoul")
 
@@ -112,6 +115,30 @@ class CalendarSource(Protocol):
     """
 
     async def fetch_events(self, day: date | None = None) -> list[ScheduleEvent]: ...
+
+
+class CalendarWriter(Protocol):
+    """일정 쓰기 포트(ADR-025 ⓑ/028). `KakaoTalkCalendarSource`만 구현(ManualCalendarSource는 미구현).
+
+    `create_event`=일반 user event 기본 캘린더 등록(등록 창구 핵심 진입점) / `upsert_travel_blocks`
+    =계산된 이동 블록을 전용 서브캘린더에 멱등 upsert(delete+create 보장, ADR-028 ④). 태그·get-or-
+    create·멱등 로직은 구현체 몫이고, place 지오코딩은 상위(TripService)에서 끝내 EventLocation으로
+    넘긴다(경계: writer는 순수 쓰기, 지오코딩 안 함). 사용자 명시 요청 후에만 호출(ADR-025 ⓐ).
+    """
+
+    async def create_event(
+        self,
+        *,
+        title: str,
+        start: datetime,
+        end: datetime,
+        location: EventLocation | None = None,
+        reminders: list[int] | None = None,
+    ) -> str: ...
+
+    async def upsert_travel_blocks(
+        self, day: date | None, blocks: list[TravelBlockDraft]
+    ) -> TravelSyncResult: ...
 
 
 class ManualCalendarSource:

@@ -15,10 +15,22 @@ from mcp.server.auth.middleware.auth_context import auth_context_var
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.auth.provider import AccessToken
 
-from app.models import ScheduleEvent
+import pytest
+
+from app.models import PlaceRef, ScheduleEvent, TravelBlockDraft
 from app.services.kakao_oauth_client import KakaoOAuthError, KakaoTokenResponse
-from app.services.talk_calendar_client import CalendarEvent, KakaoTalkCalendarError
-from app.services.talk_calendar_source import KakaoTalkCalendarSource
+from app.services.talk_calendar_client import (
+    CalendarEvent,
+    CalendarSummary,
+    EventLocation,
+    KakaoTalkCalendarError,
+)
+from app.services.talk_calendar_source import (
+    CalendarNotLinkedError,
+    KakaoTalkCalendarSource,
+    _content_sig,
+    _target_key,
+)
 from app.store import KakaoTokens
 
 FIXED_NOW = datetime(2026, 7, 7, 3, 0, tzinfo=UTC)  # = KST 2026-07-07 12:00
@@ -67,10 +79,19 @@ class _FakeOAuth:
 
 
 class _FakeClient:
-    def __init__(self, events: list[CalendarEvent] | None = None, error: bool = False) -> None:
+    def __init__(
+        self,
+        events: list[CalendarEvent] | None = None,
+        error: bool = False,
+        calendars: list[CalendarSummary] | None = None,
+    ) -> None:
         self._events = events or []
         self._error = error
+        self._calendars = list(calendars) if calendars is not None else []
         self.calls: list[dict] = []
+        self.created: list[dict] = []
+        self.deleted: list[str] = []
+        self.created_calendars: list[str] = []
 
     async def fetch_events(self, access_token, *, start, end, calendar_id=None):
         self.calls.append(
@@ -79,6 +100,48 @@ class _FakeClient:
         if self._error:
             raise KakaoTalkCalendarError("no permission", status=403)
         return self._events
+
+    async def create_event(
+        self,
+        access_token,
+        *,
+        title,
+        start,
+        end,
+        calendar_id=None,
+        location=None,
+        description=None,
+        reminders=None,
+    ):
+        eid = f"NEW{len(self.created) + 1}"
+        self.created.append(
+            {
+                "id": eid,
+                "calendar_id": calendar_id,
+                "title": title,
+                "start": start,
+                "end": end,
+                "location": location,
+                "description": description,
+                "reminders": reminders,
+            }
+        )
+        return eid
+
+    async def delete_event(self, access_token, event_id):
+        self.deleted.append(event_id)
+
+    async def create_calendar(self, access_token, *, name, color=None, reminder=None):
+        cid = f"user_{len(self.created_calendars) + 1}"
+        self.created_calendars.append(name)
+        self._calendars.append(CalendarSummary(id=cid, name=name))
+        return cid
+
+    async def list_calendars(self, access_token):
+        return list(self._calendars)
+
+    async def delete_calendar(self, access_token, calendar_id):
+        self._calendars = [c for c in self._calendars if c.id != calendar_id]
 
 
 _UNSET = object()  # 리터럴 None(만료시각 미상) 전달과 '기본 유효 토큰'을 구분하는 센티넬
@@ -333,3 +396,170 @@ async def test_missing_expiry_triggers_refresh():
     with _as_user("778899"):
         await src.fetch_events()
     assert oauth.calls == ["RF"]
+
+
+# --- _keep 필터 전환 (D2): type:travel_block 기준, created_by만으론 제외 안 함 --------------
+
+
+async def test_created_by_only_not_excluded():
+    # provenance만 있고 type:travel_block 없는 일반 등록분은 review에 노출(방향 B 핵심 교정).
+    client = _FakeClient(
+        [_cal_event("REG", title="우리 등록분", description="created_by:eonjenaga-mcp")]
+    )
+    with _as_user("778899"):
+        events = await _source(client=client).fetch_events()
+    assert [e.title for e in events] == ["우리 등록분"]  # created_by만으론 제외 안 됨
+
+
+# --- target_key / sig 결정론 (D2) — 순수 함수 -------------------------------------------
+
+
+def _draft(**kw):
+    defaults = dict(
+        title="이동: 집 → 강남역",
+        depart=datetime(2026, 7, 7, 13, 0),
+        arrive=datetime(2026, 7, 7, 14, 0),
+        route_summary="집-[2호선]-강남",
+        target_title="강남 미팅",
+        target_start=datetime(2026, 7, 7, 14, 0),
+        place=PlaceRef(name="강남역", x=127.0276, y=37.4979),
+        reminders=[0],
+    )
+    defaults.update(kw)
+    return TravelBlockDraft(**defaults)
+
+
+def test_target_key_prefers_event_id():
+    assert _target_key(_draft(target_event_id="E9")) == "evt:E9"
+
+
+def test_target_key_manual_hash_normalizes_start_tz():
+    # tz-aware(UTC)와 naive KST가 같은 시각이면 같은 target_key(start_iso 정규화 → 결정론).
+    naive = _draft(target_start=datetime(2026, 7, 7, 14, 0))
+    aware = _draft(target_start=datetime(2026, 7, 7, 5, 0, tzinfo=UTC))  # = 14:00 KST
+    key = _target_key(naive)
+    assert key.startswith("man:")
+    assert key == _target_key(aware)
+
+
+def test_content_sig_changes_with_departure():
+    base = _draft(depart=datetime(2026, 7, 7, 13, 0))
+    later = _draft(depart=datetime(2026, 7, 7, 13, 20))
+    assert _content_sig(base) != _content_sig(later)
+
+
+# --- CalendarWriter: create_event (일반 user event, 기본 캘린더·태그 없음) ----------------
+
+
+async def test_create_event_to_base_calendar_no_tag():
+    client = _FakeClient()
+    with _as_user("778899"):
+        eid = await _source(client=client).create_event(
+            title="강남 미팅",
+            start=datetime(2026, 7, 7, 14, 0),
+            end=datetime(2026, 7, 7, 15, 0),
+            location=EventLocation(name="강남역", latitude=37.4979, longitude=127.0276),
+        )
+    assert eid == "NEW1"
+    c = client.created[0]
+    assert c["calendar_id"] is None  # 기본 캘린더
+    assert c["description"] is None  # 머신 태그 없음(일반 등록분)
+    assert c["location"].name == "강남역"
+
+
+async def test_create_event_no_auth_raises():
+    with _as_user(None):
+        with pytest.raises(CalendarNotLinkedError):
+            await _source(client=_FakeClient()).create_event(
+                title="t", start=datetime(2026, 7, 7, 9, 0), end=datetime(2026, 7, 7, 10, 0)
+            )
+
+
+# --- CalendarWriter: upsert_travel_blocks (전용 서브캘린더·멱등) --------------------------
+
+_SUB = CalendarSummary(id="user_sub", name="언제나가 이동")
+
+
+async def test_upsert_creates_block_with_tags_in_subcalendar():
+    client = _FakeClient(calendars=[_SUB])
+    with _as_user("778899"):
+        result = await _source(client=client).upsert_travel_blocks(date(2026, 7, 7), [_draft()])
+    assert (result.created, result.updated, result.skipped, result.deleted) == (1, 0, 0, 0)
+    assert client.created_calendars == []  # 이미 있는 서브캘린더 재사용(get-or-create)
+    c = client.created[0]
+    assert c["calendar_id"] == "user_sub"  # 전용 서브캘린더
+    desc = c["description"]
+    assert "type:travel_block" in desc
+    assert "created_by:eonjenaga-mcp" in desc
+    assert "target:man:" in desc and "sig:" in desc
+    assert c["reminders"] == [0]
+    # place(PlaceRef x=경도·y=위도) → EventLocation(lat=y, lon=x) 변환(_to_location)
+    assert c["location"].latitude == 37.4979 and c["location"].longitude == 127.0276
+
+
+async def test_upsert_creates_subcalendar_when_absent():
+    client = _FakeClient(calendars=[])  # 전용 서브캘린더 없음 → 생성
+    with _as_user("778899"):
+        await _source(client=client).upsert_travel_blocks(date(2026, 7, 7), [_draft()])
+    assert client.created_calendars == ["언제나가 이동"]
+    assert client.created[0]["calendar_id"] == "user_1"
+
+
+def _existing_block(eid, *, description):
+    return _cal_event(
+        eid,
+        title="이동: 집 → 강남역",
+        description=description,
+        start=datetime(2026, 7, 7, 13, 0),
+        end=datetime(2026, 7, 7, 14, 0),
+    )
+
+
+async def _created_description(block):
+    """블록 1개를 한 번 upsert해 심어진 description을 얻는다(round-trip 검증용)."""
+    c = _FakeClient(calendars=[_SUB])
+    with _as_user("778899"):
+        await _source(client=c).upsert_travel_blocks(date(2026, 7, 7), [block])
+    return c.created[0]["description"]
+
+
+async def test_upsert_skips_when_sig_unchanged():
+    block = _draft()
+    desc = await _created_description(block)
+    existing = _existing_block("TB1", description=desc)
+    client = _FakeClient(events=[existing], calendars=[_SUB])
+    with _as_user("778899"):
+        result = await _source(client=client).upsert_travel_blocks(date(2026, 7, 7), [block])
+    assert (result.created, result.updated, result.skipped, result.deleted) == (0, 0, 1, 0)
+    assert client.created == [] and client.deleted == []  # write 0 (알림 보존)
+
+
+async def test_upsert_replaces_when_sig_changed():
+    old = _draft(depart=datetime(2026, 7, 7, 13, 0))
+    desc = await _created_description(old)
+    existing = _existing_block("TB1", description=desc)
+    # 같은 target(대상 일정 동일)인데 출발시각만 바뀜 → sig 달라짐 → delete+create.
+    new = _draft(depart=datetime(2026, 7, 7, 12, 40))
+    client = _FakeClient(events=[existing], calendars=[_SUB])
+    with _as_user("778899"):
+        result = await _source(client=client).upsert_travel_blocks(date(2026, 7, 7), [new])
+    assert (result.created, result.updated, result.skipped, result.deleted) == (0, 1, 0, 0)
+    assert client.deleted == ["TB1"]  # 기존 삭제
+    assert len(client.created) == 1  # 새로 생성
+
+
+async def test_upsert_deletes_stale_target():
+    # 오늘 계획에 없는 잔존 travel block(대상 일정이 사라짐) → 정리 삭제.
+    stale_desc = "type:travel_block\ncreated_by:eonjenaga-mcp\ntarget:man:deadbeef00\nsig:aaaa"
+    existing = _existing_block("TBSTALE", description=stale_desc)
+    client = _FakeClient(events=[existing], calendars=[_SUB])
+    with _as_user("778899"):
+        result = await _source(client=client).upsert_travel_blocks(date(2026, 7, 7), [])
+    assert (result.created, result.updated, result.skipped, result.deleted) == (0, 0, 0, 1)
+    assert client.deleted == ["TBSTALE"]
+
+
+async def test_upsert_no_auth_raises():
+    with _as_user(None):
+        with pytest.raises(CalendarNotLinkedError):
+            await _source(client=_FakeClient()).upsert_travel_blocks(date(2026, 7, 7), [_draft()])

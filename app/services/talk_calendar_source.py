@@ -23,22 +23,41 @@ need_events로 자연 폴백하고, 익명 모드는 100% 보존된다(무토큰
 
 from __future__ import annotations
 
+import hashlib
 from datetime import date, datetime, timedelta, timezone
 from typing import Callable, Protocol
 from zoneinfo import ZoneInfo
 
 from mcp.server.auth.middleware.auth_context import get_access_token
 
-from app.models import ScheduleEvent
+from app.models import PlaceRef, ScheduleEvent, TravelBlockDraft, TravelSyncResult
 from app.services.kakao_oauth_client import KakaoOAuthError
-from app.services.talk_calendar_client import CalendarEvent, KakaoTalkCalendarError
+from app.services.talk_calendar_client import (
+    CalendarEvent,
+    CalendarSummary,
+    EventLocation,
+    KakaoTalkCalendarError,
+)
 from app.store import KakaoTokens, UserStore
 
 KST = ZoneInfo("Asia/Seoul")
 _UTC = timezone.utc
 
-# C2 임시 travel block 태그(description). 최종 식별은 서브캘린더 calendar_id(Phase D, ADR-025 ⓓ).
-_TRAVEL_BLOCK_MARKERS = ("type:travel_block", "created_by:eonjenaga-mcp")
+# travel block 판별 태그(description). ADR-028 ①: 필터 키는 kind(`type:travel_block`)이며
+# provenance(`created_by:...`)만으로는 제외하지 않는다 — 일반 등록분(우리 생성 user event)이
+# review에서 걸러지지 않게. 서브캘린더 calendar_id가 1차, 이 태그가 보조(sync는 calendar_id로 조회).
+_TRAVEL_BLOCK_TAG = "type:travel_block"
+_PROVENANCE_TAG = "created_by:eonjenaga-mcp"
+# 전용 travel block 서브캘린더 이름(사용자 캘린더 앱 노출용). 서비스명 가칭 — 확정 시 일괄 치환.
+TRAVEL_CALENDAR_NAME = "언제나가 이동"
+
+
+class CalendarNotLinkedError(RuntimeError):
+    """쓰기 요청 시 인증 사용자/저장 토큰이 없거나 갱신에 실패했을 때(읽기와 달리 강등 대신 명시 실패).
+
+    도구 레이어(D3/D4)가 잡아 "캘린더 연결이 필요합니다" 안내로 변환한다 — 읽기는 graceful []
+    강등이지만, 쓰기는 사용자 의도된 부작용이라 조용히 삼키지 않는다.
+    """
 
 
 class _OAuthRefresher(Protocol):
@@ -48,11 +67,34 @@ class _OAuthRefresher(Protocol):
 
 
 class _CalendarClient(Protocol):
-    """이벤트 조회 포트(KakaoTalkCalendarClient.fetch_events)."""
+    """톡캘린더 transport 포트(KakaoTalkCalendarClient 부분집합 — 읽기+쓰기)."""
 
     async def fetch_events(
         self, access_token: str, *, start: datetime, end: datetime, calendar_id: str | None = None
     ) -> list[CalendarEvent]: ...
+
+    async def create_event(
+        self,
+        access_token: str,
+        *,
+        title: str,
+        start: datetime,
+        end: datetime,
+        calendar_id: str | None = None,
+        location: EventLocation | None = None,
+        description: str | None = None,
+        reminders: list[int] | None = None,
+    ) -> str: ...
+
+    async def delete_event(self, access_token: str, event_id: str) -> None: ...
+
+    async def create_calendar(
+        self, access_token: str, *, name: str, color: str | None = None, reminder: int | None = None
+    ) -> str: ...
+
+    async def list_calendars(self, access_token: str) -> list[CalendarSummary]: ...
+
+    async def delete_calendar(self, access_token: str, calendar_id: str) -> None: ...
 
 
 def _now_utc() -> datetime:
@@ -79,14 +121,8 @@ class KakaoTalkCalendarSource:
 
     async def fetch_events(self, day: date | None = None) -> list[ScheduleEvent]:
         """[오늘 or day] 창의 톡캘린더 이벤트를 ScheduleEvent[]로. 실패는 전부 []로 강등한다."""
-        subject = self._subject()
-        if subject is None:  # 무 auth(익명 세션) — 사용자 해석 불가
-            return []
-        tokens = await self._store.get_kakao_tokens(subject)
-        if tokens is None:  # 링크됐으나 저장 토큰 없음
-            return []
-        access = await self._valid_access_token(subject, tokens)
-        if access is None:  # refresh 실패(unlink·revoke) — 유효 토큰 확보 불가
+        access = await self._resolve_access()
+        if access is None:  # 무 auth·무토큰·refresh 실패 — 읽기는 graceful [] 강등(ADR-025 ⓔ)
             return []
         start, end = self._window(day)
         try:
@@ -94,6 +130,96 @@ class KakaoTalkCalendarSource:
         except KakaoTalkCalendarError:  # 권한 없음·무효 토큰 등 → best-effort 강등(ADR-025 ⓔ)
             return []
         return [self._to_schedule_event(e) for e in events if self._keep(e)]
+
+    async def create_event(
+        self,
+        *,
+        title: str,
+        start: datetime,
+        end: datetime,
+        location: EventLocation | None = None,
+        reminders: list[int] | None = None,
+    ) -> str:
+        """일반 user event를 **기본 캘린더**에 생성한다(등록 창구 핵심 진입점, ADR-028 ②).
+
+        머신 태그를 심지 않는다 — kapi가 우리 생성분을 풀 필드로 주므로 provenance 태그 불요이고,
+        태그가 있으면 review 필터가 되레 걸러낸다. place 지오코딩은 상위(TripService)의 몫이라
+        여기엔 이미 해소된 EventLocation(name-only ② 포함)이 들어온다. event_id를 돌려준다.
+        """
+        access = await self._require_access()
+        return await self._client.create_event(
+            access, title=title, start=start, end=end, location=location, reminders=reminders
+        )
+
+    async def upsert_travel_blocks(
+        self, day: date | None, blocks: list[TravelBlockDraft]
+    ) -> TravelSyncResult:
+        """계산된 이동 블록을 **전용 서브캘린더**에 멱등 upsert한다(ADR-028 ④, delete+create 보장).
+
+        기존 travel block을 target 키로 색인 → sig 동일=skip / 다름=delete+create / 신규=create.
+        계획에 없는 잔존 블록은 삭제(정리). 사용자 명시 요청 후에만 호출된다(도구 레이어 게이트).
+        """
+        access = await self._require_access()
+        calendar_id = await self._travel_calendar_id(access)
+        start, end = self._window(day)
+        existing = await self._client.fetch_events(
+            access, start=start, end=end, calendar_id=calendar_id
+        )
+        index = _index_travel_blocks(existing)  # {target_key: (event_id, sig)}
+        result = TravelSyncResult()
+        seen: set[str] = set()
+        for block in blocks:
+            key = _target_key(block)
+            sig = _content_sig(block)
+            seen.add(key)
+            prior = index.get(key)
+            if prior is not None and prior[1] == sig:  # 내용 동일 → write 0(알림 보존)
+                result.skipped += 1
+                continue
+            if prior is not None:  # sig 변경 → delete+create로 교체(update-in-place는 D6 이후)
+                await self._client.delete_event(access, prior[0])
+                result.updated += 1
+            else:
+                result.created += 1
+            await self._client.create_event(
+                access,
+                title=block.title,
+                start=block.depart,
+                end=block.arrive,
+                calendar_id=calendar_id,
+                location=_to_location(block.place),
+                description=_travel_description(key, sig),
+                reminders=list(block.reminders) if block.reminders else None,
+            )
+        for key, (event_id, _sig) in index.items():  # 계획에 없는 잔존 블록 정리
+            if key not in seen:
+                await self._client.delete_event(access, event_id)
+                result.deleted += 1
+        return result
+
+    async def _travel_calendar_id(self, access: str) -> str:
+        """전용 travel block 서브캘린더 get-or-create(이름 매칭, ADR-028 ①). 없으면 생성."""
+        for cal in await self._client.list_calendars(access):
+            if cal.name == TRAVEL_CALENDAR_NAME:
+                return cal.id
+        return await self._client.create_calendar(access, name=TRAVEL_CALENDAR_NAME)
+
+    async def _resolve_access(self) -> str | None:
+        """인증 사용자 해석 → 저장 토큰 조회 → 유효 access(만료 시 refresh). 실패는 None."""
+        subject = self._subject()
+        if subject is None:  # 무 auth(익명 세션) — 사용자 해석 불가
+            return None
+        tokens = await self._store.get_kakao_tokens(subject)
+        if tokens is None:  # 링크됐으나 저장 토큰 없음
+            return None
+        return await self._valid_access_token(subject, tokens)
+
+    async def _require_access(self) -> str:
+        """쓰기용 — 유효 access를 강제한다. 없으면 CalendarNotLinkedError(읽기 []강등과 대비)."""
+        access = await self._resolve_access()
+        if access is None:
+            raise CalendarNotLinkedError("calendar not linked or token unavailable")
+        return access
 
     def _subject(self) -> str | None:
         """호출 시점 인증 사용자(카카오 회원번호). 무 auth면 None(ADR-026 ⓒ seam)."""
@@ -142,9 +268,8 @@ class KakaoTalkCalendarSource:
             return False
         if event.all_day:  # 종일 일정은 이동 대상 아님(도착 시각 없음)
             return False
-        desc = event.description or ""
-        if any(marker in desc for marker in _TRAVEL_BLOCK_MARKERS):  # 되먹임 방지(C2 임시 태그)
-            return False
+        if _TRAVEL_BLOCK_TAG in (event.description or ""):  # 되먹임 방지(kind 태그 기준, ADR-028 ①)
+            return False  # created_by만으론 제외하지 않는다 — 일반 등록분은 review에 노출
         return True
 
     def _to_schedule_event(self, event: CalendarEvent) -> ScheduleEvent:
@@ -155,3 +280,71 @@ class KakaoTalkCalendarSource:
             start=event.start,
             end=event.end,
         )
+
+
+def _norm_iso(dt: datetime) -> str:
+    """datetime → 정규화된 naive KST isoformat(결정론적 해시 입력용, ADR-028 ④ 조건).
+
+    tz-aware면 KST로 변환 후 tz 제거, naive면 이미 KST 규약이라 그대로. 같은 순간은 같은 문자열.
+    """
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(KST).replace(tzinfo=None)
+    return dt.isoformat()
+
+
+def _target_key(block: TravelBlockDraft) -> str:
+    """이동이 향하는 대상 일정 identity(멱등 키). 우리 등록분=evt:<id>, manual=man:<hash>.
+
+    manual 해시는 (제목 | 정규화 start_iso)로 결정론(tz·형식 무관 — _norm_iso 고정).
+    """
+    if block.target_event_id:
+        return f"evt:{block.target_event_id}"
+    start = _norm_iso(block.target_start) if block.target_start else ""
+    digest = hashlib.sha256(f"{block.target_title or ''}|{start}".encode()).hexdigest()
+    return f"man:{digest[:10]}"
+
+
+def _content_sig(block: TravelBlockDraft) -> str:
+    """내용 서명(skip vs 교체 판정). depart·arrive·route_summary가 같으면 같은 sig."""
+    raw = f"{_norm_iso(block.depart)}|{_norm_iso(block.arrive)}|{block.route_summary}"
+    return hashlib.sha256(raw.encode()).hexdigest()[:10]
+
+
+def _travel_description(target_key: str, sig: str) -> str:
+    """travel block description 머신 태그 블록(ADR-028 태그 스키마). review 필터·멱등의 단일 소스."""
+    return "\n".join([_TRAVEL_BLOCK_TAG, _PROVENANCE_TAG, f"target:{target_key}", f"sig:{sig}"])
+
+
+def _index_travel_blocks(events: list[CalendarEvent]) -> dict[str, tuple[str, str | None]]:
+    """서브캘린더의 기존 travel block을 {target_key: (event_id, sig)}로 색인(멱등 판정용)."""
+    index: dict[str, tuple[str, str | None]] = {}
+    for event in events:
+        desc = event.description or ""
+        if _TRAVEL_BLOCK_TAG not in desc:
+            continue
+        tags = _parse_target_sig(desc)
+        target = tags.get("target")
+        if target:
+            index[target] = (event.id, tags.get("sig"))
+    return index
+
+
+def _parse_target_sig(description: str) -> dict[str, str]:
+    """description에서 `target:`·`sig:` 값을 추출(다른 태그 줄은 무시)."""
+    tags: dict[str, str] = {}
+    for line in description.splitlines():
+        line = line.strip()
+        for key in ("target", "sig"):
+            prefix = f"{key}:"
+            if line.startswith(prefix):
+                tags[key] = line[len(prefix):].strip()
+    return tags
+
+
+def _to_location(place: PlaceRef | None) -> EventLocation | None:
+    """PlaceRef(x=경도·y=위도) → 쓰기용 EventLocation. travel block 목적지 좌표는 이미 해소됨."""
+    if place is None:
+        return None
+    return EventLocation(
+        name=place.name, address=place.address, latitude=place.y, longitude=place.x
+    )
