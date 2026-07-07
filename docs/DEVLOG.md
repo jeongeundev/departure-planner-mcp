@@ -499,3 +499,29 @@ refresh 둘 다 **Fernet 암호문**(`gAAAAA…`, 복호 왕복 OK, 평문 부�
 **함의(설계 분기)**: ADR-024/025의 티어1("톡캘린더 REST 읽어 하루 정리") 전제가 kapi 정책으로 막힌다. `RESEARCH-talkcalendar.md §6`의 "톡캘린더 REST = 장소·좌표 포함"은 **앱 생성 일정 기준의 오판**(→ 정정 필요). C2 코드(client/source/wiring, **366 green**·계약대로 동작)는 겨냥한 use case(사용자 캘린더 자동 읽기)엔 무력하나, **우리가 만든 travel block 되읽기(Phase D sync)·구독 캘린더 읽기**엔 그대로 유효. 방향(A: manual 티어0 유지·자동 read 폐기 / B: write 중심 피벗 — 우리가 만든 일정은 우리가 읽을 수 있음 / C: 재조사) 결정은 사용자 몫으로 보류. **읽기 자동화의 라이브 반증.**
 
 **후속 원샷(비대화형, 저장 토큰으로 `KakaoTalkCalendarClient` 직접 — 터널·PlayMCP 불요, OAuth는 C1-4 증명)**: ⓐ **read 파싱 확인** — client가 실 kapi를 정확히 파싱(7/7: 우리 생성 travel block 2건 `place=신도림역·coords=None`, 7/8: 구독 `G2:T1·place=None`, 7/9: 0건 — 사용자 MCP 등록분은 time-only라 전부 skip). ⓑ **write 검증 PASS(Option B 실현성 실증)** — 우리 앱으로 `POST /v2/api/calendar/create/event`(location{name·address·lat/lon} 명시) → **200·event_id** → 되읽기 시 **좌표 round-trip 성공**(`lat=37.4979·lon=127.0276`, client도 동일 파싱) → `DELETE` 200 정리(테스트 이벤트 잔존 없음). **우리가 만든 일정은 좌표까지 완전 read/write 가능**(talk_calendar 단일 스코프가 조회·생성·삭제 모두 커버). ⓒ **MCP 등록분 caveat(사용자 명시 요청)**: 이번 사용자 테스트 일정은 손으로 앱에서 장소를 찍은 게 아니라 **톡캘린더 MCP(타 앱)로 등록**한 것 → 우리 앱엔 time-only. 위 좌표 round-trip은 **우리 앱이 명시 좌표로 만든 일정** 기준이며, **실사용자가 앱에서 장소를 검색·선택한 일정은 우리가 아예 못 읽는다**(문서: 서비스 생성 아니면 time만) — 실사용자 앱 등록분과 결과가 다를 수 있음을 명시한다. **결론: 읽기=우리 생성분·구독분만 / 쓰기=우리 생성분 좌표까지 OK ⇒ Option B(write 중심) 기술 실현성 확인.**
+
+## 2026-07-07 — Phase D 착수 전 4결정 확정 + 문서조회로 라이브 범위 축소 (D0, 코드 0)
+
+방향 B(ADR-027)로 write가 핵심 경로가 된 뒤 Phase D 착수 승인 시점에, 열린 4결정(① 우리
+생성분 식별·배치 / ② `create_calendar_event` 필드 계약 / ③ time-only 미등록 일정 처리 /
+④ `sync_travel_blocks` 멱등)을 사용자와 확정했다(ADR-028). 관건은 ①·④가 **미실측 API에
+걸리는가**였다 — C2 교훈("미실측 API에 구현을 걸지 않는다")을 지키려면 실측이 선행돼야 했다.
+
+**라이브보다 문서를 먼저** 뒀다(부작용 0). kakao REST 공식 문서 조회로 미측정 4항목 중 3항목이
+바로 해소됐다: ⓐ **① 서브캘린더는 이미 OAuth 스모크 #6(7/6)에서 라이브 PASS**(create/calendar→
+event 귀속→calendar_id echo→delete round-trip) — 재측정 불요. get-or-create도 문서로 해결
+(Calendar `name`은 "생성 시 입력한 값만 응답 포함" → 이름 붙여 만들면 `GET /calendars`가 name
+echo → 이름 매칭 가능). ⓑ **③ time-only**: EventBrief `time`={start_at,end_at,time_zone?,
+all_day,lunar} → time-only도 start/end가 있어 busy block 구성 가능. ⓒ **reminders**=
+`Integer[]`(분단위·5분 간격·최대 2). ⓓ **④ update**: `POST /v2/api/calendar/update/event/host`
+(`event_id` 필수 = update-in-place 문서상 지원)는 **존재하나 런타임 동작(event_id 보존·reminders
+생존)은 문서가 보장 안 함** → 유일하게 남은 미실측.
+
+**결정 ④ = B(delete+create 보장, update는 D6 확정 최적화).** 남은 미실측(update 런타임)에
+D2~D5 구현을 걸지 않는다 — **스모크 #6에서 검증된 delete+create를 유일 보장 갱신 경로**로 두고
+D2~D5를 완결(update 가정 금지), update-in-place는 플래그(기본 off) 최적화로만 넣고 **D6 라이브
+E2E에서 round-trip 실측 후** 켠다. 이로써 **라이브를 D6 한 번으로 합쳐** D0 토큰 재확보 사이클
+(콘솔 임시 Redirect URI + 재로그인)을 생략하고 D1(로컬 TDD)부터 자율 진행한다. 브랜치는 마감
+임박으로 스택 전략 — C2(`feat/talk-calendar-read`) 위에 `feat/calendar-write-tools`(main 분기
+안 함, 머지는 대회 후). D0는 문서 커밋만(이 서사 + ADR-028 + PROGRESS/ARCHITECTURE + DEPLOY
+메모: 프로덕션 UserStore = Supabase vs KC 관리형 DB 비교 후 확정, Fernet·삭제 정책 유지).

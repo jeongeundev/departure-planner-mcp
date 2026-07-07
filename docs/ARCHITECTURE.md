@@ -80,9 +80,9 @@ server.py (FastMCP 글루)             도구 7개 등록·annotations·transpor
 - `review_schedule(events?, start_from?, buffer_minutes?) -> Itinerary{items[], unresolved[], status(ok|need_events), message?, disclaimer}` — 메인 일정 비서 tool. **읽기 전용 — 분석·이동 후보 생성만, 쓰기 실행 안 함**(ADR-025 ⓐ). **calendar mode = 병합**(목표, 아래 Calendar integration + ADR-027 ⓓ): 읽을 수 있는 이벤트(우리 등록분+구독분)와 manual `events`를 **시간순 병합**(제목+시작시각 완전중복만 제거·배타 아님 — events 계약 동작 변경). 익명(무인증)은 events-only 그대로. location 없는 일정은 search_place 폴백 또는 되묻기.
 - `find_available_slot(place, duration_minutes, events?, buffer_minutes?) -> SlotResult{place?, slots[AvailableSlot{start,end}], unresolved[], status, message?, disclaimer}` — review_schedule과 동일 dual source(목표).
 
-### 쓰기 (목표 — 미구현)
-- `create_calendar_event(...)` — 사용자가 명시 요청한 **일반 user event** 생성("내일 10시 신도림 미팅 등록해줘"). travel block metadata 없음.
-- `sync_travel_blocks(...)` — review_schedule이 계산한 **이동 일정(travel block)만** 처리. 그날 기존 travel block 조회 후 **upsert**(중복 방지·멱등). reminders 명시 설정. metadata `created_by:eonjenaga-mcp`·`type:travel_block`. writable source(KakaoTalkCalendarSource) 전용.
+### 쓰기 (목표 — 미구현, 필드 계약 확정 ADR-028)
+- `create_calendar_event(title, start, end?, place?, reminders?)` — 사용자가 명시 요청한 **일반 user event** 생성("내일 10시 신도림 미팅 등록해줘"). **필수 `title`·`start`**, `end` 미제공 시 **+1h 기본**. `place`는 **선택** 문자열 → 서버 지오코딩(스모크 4 경로) → `location{name·address·latitude·longitude}` 등록, 단일특정 실패 시 **name-only 등록 + 응답에 후보·안내**(② name-only round-trip 라이브 정상). 좌표는 tool 입력 아님. **기본 캘린더**에 쓴다(travel block metadata 없음). place 필수 아님(무장소 일정도 등록 창구가 수용 = 방향 B).
+- `sync_travel_blocks(events?, start_from?, buffer_minutes?, date?)` — review_schedule이 계산한 **이동 일정(travel block)만** 처리. **전용 서브캘린더**(get-or-create — 이름 매칭 또는 UserStore 저장)에 넣어 `fetch_events` 되먹임을 calendar_id로 자연 제외(①). 멱등(④): 대상 일정 키(우리 등록분 `event_id` / manual `title+start`)+내용 비교 → 동일=skip, 다름=**delete+create(보장 경로, B-결정)**. update-in-place는 D6 실측 후 플래그(기본 off). reminders(`Integer[]`, 분단위 최대 2) 명시 설정. metadata `created_by:eonjenaga-mcp`·`type:travel_block`(태그는 calendar_id 보조). writable source(KakaoTalkCalendarSource) 전용.
 - **User confirmation(ADR-025 ⓐ)**: 두 도구 모두 **사용자 명시 요청 후에만** 실행 — 서버 instructions·description으로 못박는다("일정 정리해줘" 단독 호출로는 캘린더 변경 없음).
 
 ### 이벤트 소스/엔진 분리 (구현됨: `events` 인자 / 목표: CalendarSource)

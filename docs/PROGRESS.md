@@ -89,12 +89,21 @@
 - [x] 커밋: `feat(services):`(`d50f00d`) client → `feat(calendar):`(`ec26e7f`) source → `feat(server):`(`d832181`) 주입 배선 → `find_available_slot` date(`eae86ad`) → bare-time 제외 fix(`354e666`) → 라이브 발견 docs 3건.
 - **⚠️ 목표 전환(ADR-027)**: 겨냥한 use case("사용자 캘린더 자동 read")는 kapi 정책으로 폐기. 코드는 **존치** — `KakaoTalkCalendarSource`가 읽는 것은 이제 ① 우리 앱 생성분(travel block·`create_calendar_event` 등록분) ② 구독 공개 캘린더. `review_schedule` 병합(위 방향 B) 배선은 Phase D에서 확정.
 
-### Phase D — 쓰기 2도구 (티어 2) — **방향 B 핵심 경로(ADR-027)** `feat/calendar-write-tools`
+### Phase D — 쓰기 2도구 (티어 2) — **방향 B 핵심 경로(ADR-027)** `feat/calendar-write-tools`(C2 위 스택)
 > **위상 승격**: 방향 B에서 write는 부가 기능이 아니라 read/정리/동선/알림을 성립시키는 **핵심 진입점**이다. `create_calendar_event`로 등록해야 kapi로 되읽을 수 있다.
-- [ ] 변경범위: `CalendarWriter` Protocol + `KakaoTalkCalendarSource` 쓰기 구현 + 쓰기 도구 2개 신설 — `create_calendar_event`(**일반 user event 등록 = 등록 창구 핵심 진입점**, `idempotentHint=false`) / `sync_travel_blocks`(이동 일정 멱등 upsert, `idempotentHint=true`, 사용자 명시 요청 후에만). server.py annotations 분기(`_write_kwargs`), `EXPECTED_TOOL_NAMES` 7개.
-- [ ] **`review_schedule` 병합 전환(ADR-027 ⓓ)**: `_events_or_fetch`를 배타→병합으로 — 읽을 수 있는 이벤트(등록분+구독분)+manual `events`를 합치고 **제목+시작시각 완전중복만 제거**(유사도 없음·결정론). **동작 변경**이므로 기존 events-only 테스트 기대값 갱신(TDD 먼저). 익명(무 auth·무 캘린더)은 events-only 그대로 = 회귀 0.
-- [ ] gate: 전체 pytest(**의도적 갱신** test_server: `len==7`·annotations 읽기5/쓰기2 분리 + `_events_or_fetch` 병합 테스트)·ruff · **라이브**(테스트 계정/전용 캘린더): 생성→되읽기 좌표 round-trip→재실행 중복 0→travel block fetch 제외 확인 · PlayMCP 재등록 심사.
-- [ ] 커밋: `feat(calendar):` writer/client → `feat(server):` create_calendar_event → `feat(server):` sync_travel_blocks → `feat(review):` 병합 전환.
+> **브랜치 스택**(마감 임박, 머지는 대회 후): B→C0→C1→C2 미머지, `feat/talk-calendar-read`(C2) 위에 `feat/calendar-write-tools` 스택(main 분기 안 함).
+
+**4대 설계 결정 확정(2026-07-07, ADR-028)** — ① 식별=전용 서브캘린더 1차+태그 보조(travel block만 서브캘린더, 일반 등록분은 기본 캘린더) / ② `create_calendar_event` 필드=`title`·`start` 필수·`end` 미제공 시 +1h·place 선택(서버 지오코딩, 실패 시 name-only) / ③ time-only(미등록 일정)=busy 표시+재등록 유도(slot 충돌 계산 포함, 시작시각 일치 시 time-only drop·manual 우선) / ④ 멱등=대상 키+내용 비교·**갱신은 delete+create 보장 경로(B-결정), update-in-place는 D6 확정 최적화(플래그 off)**.
+**D0 문서조회(라이브 0)**: ①서브캘린더 스모크 #6 검증됨·③ EventBrief `time`에 start/end 존재·reminders=`Integer[]`·get-or-create는 name echo로 가능·④ update 엔드포인트 존재하나 런타임 미실측 → **라이브는 D6 한 번으로 합침(D0 토큰 재확보 생략), D1(로컬)부터 자율**.
+
+- [x] **D0 — 문서 전용(코드 0·라이브 0)**: ADR-028(4결정+B-결정+D0 문서조회) + ARCHITECTURE 쓰기 시그니처 확정 + DEPLOY 메모(Supabase vs KC 관리형 DB) + DEVLOG. 커밋 `docs(adr):`.
+- [ ] **D1 — client write 메서드**(MockTransport TDD): `create_event`·`delete_event`·서브캘린더 `create/list/delete_calendar`·(플래그용)`update_event`. `_utc_iso` 재사용. 커밋 `feat(services):`.
+- [ ] **D2 — `CalendarWriter` Protocol + Source 쓰기 + 식별 최종 전환**: `create_event`(기본 캘린더)/`upsert_travel_blocks`(전용 서브캘린더 get-or-create·키 태그·동일 skip/다름 **delete+create**). travel block 식별을 임시 태그→calendar_id 1차+태그 보조로 전환. 멱등 unit(delete+create만으로 재실행 순변화 0). 커밋 `feat(calendar):`.
+- [ ] **D3 — `create_calendar_event` tool**: ② 계약·annotations(`readOnlyHint=false`·`destructiveHint=false`·`idempotentHint=false`). `EXPECTED_TOOL_NAMES` 6(의도적 갱신). 커밋 `feat(server):`.
+- [ ] **D4 — `sync_travel_blocks` tool**: ④ upsert(delete+create 보장)·reminders 명시·annotations(`idempotentHint=true`·`destructiveHint=true`). `EXPECTED_TOOL_NAMES` 7. 커밋 `feat(server):`.
+- [ ] **D5 — time-only busy + `review_schedule` 병합 전환(ADR-027 ⓓ+결정 ③)**: `_events_or_fetch` 배타→병합(등록분+구독분+manual `events`, 제목+시작시각 완전중복만 제거·결정론+③ 보조 규칙). time-only busy 유지·slot 충돌 포함. 기존 events-only 테스트 기대값 **의도적 갱신**(TDD 먼저). 익명은 events-only=회귀 0. 커밋 `feat(calendar):`→`feat(review):`.
+- [ ] **D6 — 라이브 E2E + 문서 + PlayMCP 재등록**(본인 계정+전용 테스트 서브캘린더): 생성→좌표 round-trip→재실행 중복 0→delete+create 갱신 확인→travel block fetch 제외→병합 확인→teardown. **④ update 실측(B-결정 게이트)**: `update/event/host` round-trip·event_id 보존·reminders 생존 → PASS면 플래그 on. ⚠️ **D6 진입 전 PlayMCP 재등록 심사 리드타임 확인**(마감 대비 역산).
+- **각 subphase: TDD → gate(pytest·ruff·읽기5도구 계약 diff 0·익명 회귀 0) → conventional commit.** 세부 계획서 = `~/.claude/plans/progress-adr-027-architecture-claude-md-radiant-rabin.md`.
 
 ### Phase E 후보 — `plan_route_schedule` (미착수·아이디어만) — 상세 `docs/ideas/route-planning.md`
 - **방향 B 연계(ADR-027 ⓖ)**: 장소 후보 → 동선 최적 하루 계획을 생성하면, 그 계획을 **등록 창구(`create_calendar_event`)로 등록**해 read/정리/알림 흐름에 진입시킨다. E3+(write-after-approval)가 방향 B에서 더 중심적 경로가 된다(Phase D 완료가 선결).
@@ -111,8 +120,10 @@
 - **출발지(집) 처리** = UserStore 프로필 home location 있으면 `start_from` 기본값, 없으면 기존 넛지(ADR-021) 유지.
 
 ### 미결 이월
-- `sync_travel_blocks`의 **update vs skip 멱등 세부 기준**(동일 leg 재계산 시) — Phase D 착수 승인 시 질의.
-- **[DEPLOY gate] 프로덕션 UserStore 백엔드·암호화 키 관리** — 현재의 "KC 볼륨 없음·런타임 env 주입 불가"는 **확정 사실이 아니라 미검증 제약**으로 취급한다(사용자 지시, 2026-07-07). 배포 전 KC 실측(persistent volume / managed DB / runtime env·secret 주입 / KMS 가용성)이 확정 조건 — 이 결과가 UserStore 프로덕션 백엔드와 키 관리 방식을 좌우한다.
+- ~~`sync_travel_blocks`의 update vs skip 멱등 세부 기준~~ **→ 확정(ADR-028 ④, 2026-07-07)**: 키=대상 일정 identity+내용 비교, 동일=skip·다름=**delete+create 보장 경로**(update-in-place는 D6 실측 후 플래그). 미결 해소.
+- **[D6 미실측] `update/event/host` 런타임 동작** — 문서상 존재하나 event_id 보존·reminders 생존 미검증 → D6 라이브에서 실측(B-결정 게이트). PASS면 update-in-place 플래그 on.
+- **[DEPLOY gate] 프로덕션 UserStore 백엔드·암호화 키 관리** — 현재의 "KC 볼륨 없음·런타임 env 주입 불가"는 **확정 사실이 아니라 미검증 제약**으로 취급한다(사용자 지시, 2026-07-07). 후보 = **Supabase vs KC(Kakao Cloud) 관리형 DB 비교 후 확정**(현재 SQLite는 개발용, ADR-028 DEPLOY 메모). 배포 전 실측(persistent volume / managed DB / runtime env·secret 주입 / KMS 가용성)이 확정 조건. **Fernet at-rest 암호화·unlink 삭제 정책은 백엔드 무관하게 유지.**
+- **[D6] PlayMCP 재등록 심사 리드타임** — D6 진입 전 심사 소요 시간 확인해 마감 대비 역산(사용자 지시).
 
 **future consideration (이번 범위 밖)**: 내부 시간 규약을 naive KST에서 tz-aware(Asia/Seoul)로 전환하는 마이그레이션. 현재는 톡캘린더 UTC ISO timestamp를 `KakaoTalkCalendarSource` 경계에서 기존 naive KST 규약으로 변환하는 방식을 유지한다(ADR-025 ⓖ).
 
