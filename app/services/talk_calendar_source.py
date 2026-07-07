@@ -165,7 +165,7 @@ class KakaoTalkCalendarSource:
         existing = await self._client.fetch_events(
             access, start=start, end=end, calendar_id=calendar_id
         )
-        index = _index_travel_blocks(existing)  # {target_key: (event_id, sig)}
+        index = _index_travel_blocks(existing)  # {target_key: (event_id, sig, start)}
         result = TravelSyncResult()
         seen: set[str] = set()
         for block in blocks:
@@ -191,10 +191,17 @@ class KakaoTalkCalendarSource:
                 description=_travel_description(key, sig),
                 reminders=list(block.reminders) if block.reminders else None,
             )
-        for key, (event_id, _sig) in index.items():  # 계획에 없는 잔존 블록 정리
-            if key not in seen:
-                await self._client.delete_event(access, event_id)
-                result.deleted += 1
+        # 잔존 정리는 **이번 sync가 커버하는 시간 범위 내로 한정**한다(ADR-028 ④): 부분 리뷰(하루 중
+        # 일부만 sync)에서 범위 밖 블록을 지우지 않기 위해, 이번에 만든 블록들의 [최소 출발, 최대 도착]
+        # 범위 안에 있으면서 이번 계획에 없는(seen 아님) 블록만 삭제한다. 블록이 없으면 범위가 없어
+        # 아무것도 지우지 않는다(빈 계획=삭제 안 함, 안전).
+        if blocks:
+            scope_start = min(b.depart for b in blocks)
+            scope_end = max(b.arrive for b in blocks)
+            for key, (event_id, _sig, block_start) in index.items():
+                if key not in seen and scope_start <= block_start <= scope_end:
+                    await self._client.delete_event(access, event_id)
+                    result.deleted += 1
         return result
 
     async def _travel_calendar_id(self, access: str) -> str:
@@ -315,17 +322,19 @@ def _travel_description(target_key: str, sig: str) -> str:
     return "\n".join([_TRAVEL_BLOCK_TAG, _PROVENANCE_TAG, f"target:{target_key}", f"sig:{sig}"])
 
 
-def _index_travel_blocks(events: list[CalendarEvent]) -> dict[str, tuple[str, str | None]]:
-    """서브캘린더의 기존 travel block을 {target_key: (event_id, sig)}로 색인(멱등 판정용)."""
-    index: dict[str, tuple[str, str | None]] = {}
+def _index_travel_blocks(
+    events: list[CalendarEvent],
+) -> dict[str, tuple[str, str | None, datetime]]:
+    """기존 travel block을 {target_key: (event_id, sig, start)}로 색인(멱등·범위한정 잔존정리용)."""
+    index: dict[str, tuple[str, str | None, datetime]] = {}
     for event in events:
         desc = event.description or ""
         if _TRAVEL_BLOCK_TAG not in desc:
             continue
         tags = _parse_target_sig(desc)
         target = tags.get("target")
-        if target:
-            index[target] = (event.id, tags.get("sig"))
+        if target and event.start is not None:
+            index[target] = (event.id, tags.get("sig"), event.start)
     return index
 
 

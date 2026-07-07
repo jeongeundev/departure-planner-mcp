@@ -191,12 +191,19 @@ class TravelBlockDraft(BaseModel):
 
 
 class TravelSyncResult(BaseModel):
-    """sync_travel_blocks 결과 요약(멱등 카운트). 동일=skip / 다름=delete+create(updated)."""
+    """sync_travel_blocks 결과 요약(멱등 카운트). 동일=skip / 다름=delete+create(updated).
 
+    status: synced(수행) | not_linked(캘린더 미연결) | need_events(정리할 일정 없음). count는
+    source(upsert)가 채우고, status·message·briefing은 service(오케스트레이션)가 얹는다.
+    """
+
+    status: str = "synced"
     created: int = 0
     updated: int = 0  # sig 변경 → delete+create로 교체된 수
     skipped: int = 0  # sig 동일 → write 0(알림 보존)
-    deleted: int = 0  # 계획에 없는 잔존 travel block 정리
+    deleted: int = 0  # 이번 sync 범위 내 잔존 travel block 정리(범위 밖은 보존)
+    message: str | None = None
+    briefing: str = ""
     disclaimer: str = DISCLAIMER
 
 

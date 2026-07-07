@@ -548,15 +548,44 @@ async def test_upsert_replaces_when_sig_changed():
     assert len(client.created) == 1  # 새로 생성
 
 
-async def test_upsert_deletes_stale_target():
-    # 오늘 계획에 없는 잔존 travel block(대상 일정이 사라짐) → 정리 삭제.
-    stale_desc = "type:travel_block\ncreated_by:eonjenaga-mcp\ntarget:man:deadbeef00\nsig:aaaa"
-    existing = _existing_block("TBSTALE", description=stale_desc)
+_STALE_DESC = "type:travel_block\ncreated_by:eonjenaga-mcp\ntarget:man:deadbeef00\nsig:aaaa"
+
+
+async def test_upsert_deletes_stale_target_within_scope():
+    # 이번 sync가 만든 블록 시간 범위 안의 잔존 블록(대상 사라짐)은 정리 삭제.
+    existing = _existing_block("TBSTALE", description=_STALE_DESC)  # start 13:00
+    client = _FakeClient(events=[existing], calendars=[_SUB])
+    covering = _draft(  # 범위 [12:00, 15:00]가 잔존(13:00)을 감싼다
+        depart=datetime(2026, 7, 7, 12, 0), arrive=datetime(2026, 7, 7, 15, 0),
+        target_title="오후 미팅", target_start=datetime(2026, 7, 7, 15, 0),
+    )
+    with _as_user("778899"):
+        result = await _source(client=client).upsert_travel_blocks(date(2026, 7, 7), [covering])
+    assert (result.created, result.deleted) == (1, 1)  # 새 블록 생성 + 범위 내 잔존 삭제
+    assert client.deleted == ["TBSTALE"]
+
+
+async def test_upsert_keeps_stale_target_out_of_scope():
+    # 부분 리뷰: 오전만 sync → 범위 밖(오후 13:00) 잔존 블록은 보존(범위 밖 삭제 금지, ADR-028 ④).
+    existing = _existing_block("TBSTALE", description=_STALE_DESC)  # start 13:00(오후)
+    client = _FakeClient(events=[existing], calendars=[_SUB])
+    morning = _draft(  # 범위 [08:00, 09:00] — 13:00 미포함
+        depart=datetime(2026, 7, 7, 8, 0), arrive=datetime(2026, 7, 7, 9, 0),
+        target_title="오전 미팅", target_start=datetime(2026, 7, 7, 9, 0),
+    )
+    with _as_user("778899"):
+        result = await _source(client=client).upsert_travel_blocks(date(2026, 7, 7), [morning])
+    assert result.deleted == 0
+    assert client.deleted == []  # 범위 밖 → 보존
+
+
+async def test_upsert_empty_plan_deletes_nothing():
+    # 빈 계획(blocks=[])은 범위가 없어 아무것도 지우지 않는다(안전).
+    existing = _existing_block("TBSTALE", description=_STALE_DESC)
     client = _FakeClient(events=[existing], calendars=[_SUB])
     with _as_user("778899"):
         result = await _source(client=client).upsert_travel_blocks(date(2026, 7, 7), [])
-    assert (result.created, result.updated, result.skipped, result.deleted) == (0, 0, 0, 1)
-    assert client.deleted == ["TBSTALE"]
+    assert result.deleted == 0 and client.deleted == []
 
 
 async def test_upsert_no_auth_raises():

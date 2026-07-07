@@ -108,30 +108,34 @@ async def test_write_tools_exposed_only_in_auth_build(tmp_path: Path):
         )
         names = {t.name for t in await server.list_tools()}
         assert names == EXPECTED_TOOL_NAMES | EXPECTED_WRITE_TOOL_NAMES
-        assert "create_calendar_event" in names
-        assert len(names) == 6  # 읽기 5 + 쓰기 1(D3)
+        assert {"create_calendar_event", "sync_travel_blocks"} <= names
+        assert len(names) == 7  # 읽기 5 + 쓰기 2(D3·D4)
     finally:
         await store.close()
 
 
-async def test_create_event_tool_write_annotations_and_description(tmp_path: Path):
+async def test_write_tools_annotations_and_descriptions(tmp_path: Path):
+    # create=비멱등·비파괴 / sync=멱등·파괴. 둘 다 readOnly=false·브랜드 병기·1024 이내·"kakao" 부재.
     store, provider = await _provider(tmp_path)
     try:
         server = build_server(
             _service(),
             auth=AuthWiring(provider=provider, issuer_url=ISSUER, resource_url=RESOURCE),
         )
-        tool = next(
-            t for t in await server.list_tools() if t.name == "create_calendar_event"
-        )
-        a = tool.annotations
-        assert a.readOnlyHint is False  # 쓰기 프로파일(_write_kwargs)
-        assert a.destructiveHint is False  # create는 순수 추가(비파괴)
-        assert a.idempotentHint is False  # 비멱등
-        assert a.openWorldHint is True and a.title
-        assert tool.description and len(tool.description) <= 1024
-        assert "Eonjenaga" in tool.description  # 서비스명 병기
-        assert "kakao" not in tool.description.lower() and "kakao" not in tool.name.lower()
+        tools = {t.name: t for t in await server.list_tools()}
+        for name in ("create_calendar_event", "sync_travel_blocks"):
+            tool = tools[name]
+            a = tool.annotations
+            assert a.readOnlyHint is False and a.openWorldHint is True and a.title
+            assert tool.description and len(tool.description) <= 1024
+            assert "Eonjenaga" in tool.description
+            assert "kakao" not in tool.description.lower() and "kakao" not in name.lower()
+        # create_calendar_event = 비멱등·비파괴(순수 추가)
+        assert tools["create_calendar_event"].annotations.destructiveHint is False
+        assert tools["create_calendar_event"].annotations.idempotentHint is False
+        # sync_travel_blocks = 멱등·파괴(기존 블록 갱신·정리)
+        assert tools["sync_travel_blocks"].annotations.destructiveHint is True
+        assert tools["sync_travel_blocks"].annotations.idempotentHint is True
     finally:
         await store.close()
 

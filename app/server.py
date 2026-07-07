@@ -29,6 +29,7 @@ from app.models import (
     PlaceResult,
     ScheduleEvent,
     SlotResult,
+    TravelSyncResult,
     WeatherResult,
 )
 from app.service import CalendarSource, CalendarWriter, TripService
@@ -69,6 +70,7 @@ EXPECTED_TOOL_NAMES = {
 # 쓰기 도구는 **auth build에서만** 노출된다(익명 모드는 읽기 5도구만, ADR-028). D3=+1, D4=+2.
 EXPECTED_WRITE_TOOL_NAMES = {
     "create_calendar_event",
+    "sync_travel_blocks",
 }
 
 # 설명은 영문 + 서비스명 병기(PlayMCP 권장), 1,024자 이내, "언제 호출/비호출" 명시.
@@ -138,6 +140,17 @@ _CREATE_EVENT_DESC = (
     "Registers to the user's base calendar (this is a real event, not a travel block). This CREATES "
     "data — show the title/start/end summary and confirm with the user before calling. Do NOT use "
     "to compute a departure time (plan_departure) or to sync travel blocks (sync_travel_blocks)."
+)
+_SYNC_DESC = (
+    "Sync computed travel blocks (the legs between the user's events) into a dedicated calendar with "
+    "언제나가(Eonjenaga). Call ONLY when the user explicitly asks to put their travel/departure times "
+    "on the calendar — never as a side effect of reviewing a day. Given the day's events "
+    "({title, place, start, end?}) and start_from, it computes each leg and idempotently upserts one "
+    "travel block per leg into a dedicated sub-calendar: unchanged legs are kept (no rewrite), "
+    "changed legs are replaced, and stale blocks WITHIN the synced time span are cleared — blocks "
+    "outside this sync's span are left untouched, so partial-day syncs are safe. This MODIFIES the "
+    "calendar (creates/updates/deletes travel blocks) — confirm with the user first. Do NOT use to "
+    "register a real appointment (create_calendar_event) or to just review a day (review_schedule)."
 )
 
 
@@ -298,6 +311,34 @@ def _register_write_tools(server: FastMCP, service: TripService) -> None:
         place: str | None = None,
     ) -> CreateEventResult:
         return await service.create_calendar_event(title, start, end, place)
+
+    @server.tool(
+        name="sync_travel_blocks",
+        description=_SYNC_DESC,
+        annotations=ToolAnnotations(
+            title="Sync travel blocks",
+            **_write_kwargs(destructive=True, idempotent=True),  # 기존 블록 갱신·정리(파괴)·멱등
+        ),
+    )
+    async def sync_travel_blocks(
+        events: list[ScheduleEvent] | None = None,
+        start_from: Annotated[
+            str | None,
+            Field(description=(
+                "Where the user departs from before the first event (station/place name or "
+                "address, e.g. home). Without it the leg to the first event is skipped."
+            )),
+        ] = None,
+        buffer_minutes: int | None = None,
+        date: Annotated[
+            date | None,
+            Field(description=(
+                "The KST calendar date to sync, e.g. 2026-07-08. Defaults to today when omitted. "
+                "Only used when events are read from a connected calendar; ignored if you pass events."
+            )),
+        ] = None,
+    ) -> TravelSyncResult:
+        return await service.sync_travel_blocks(events, start_from, buffer_minutes, date)
 
 
 def _register_auth_routes(server: FastMCP, provider: "KakaoOAuthProvider") -> None:

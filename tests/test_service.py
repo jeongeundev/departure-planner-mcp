@@ -99,11 +99,13 @@ class FakeWeather:
 
 
 class FakeWriter:
-    """CalendarWriter 가짜 — create_event 인자 기록·event_id 반환(또는 미연결 예외)."""
+    """CalendarWriter 가짜 — create/upsert 인자 기록(또는 미연결 예외)."""
 
     def __init__(self, *, not_linked=False):
         self.not_linked = not_linked
         self.created = []
+        self.upserted = []
+        self.upsert_day = None
 
     async def create_event(self, *, title, start, end, location=None, reminders=None):
         if self.not_linked:
@@ -115,8 +117,16 @@ class FakeWriter:
         )
         return "EVID-1"
 
-    async def upsert_travel_blocks(self, day, blocks):  # D4에서 사용(D3 미사용)
-        raise NotImplementedError
+    async def upsert_travel_blocks(self, day, blocks):
+        from app.models import TravelSyncResult
+
+        if self.not_linked:
+            from app.services.talk_calendar_source import CalendarNotLinkedError
+
+            raise CalendarNotLinkedError("not linked")
+        self.upserted = list(blocks)
+        self.upsert_day = day
+        return TravelSyncResult(created=len(blocks))
 
 
 def _service(
@@ -1153,4 +1163,69 @@ async def test_create_event_not_linked_returns_status():
 async def test_create_event_no_writer_returns_not_linked():
     # 익명/미배선(writer 없음) — 방어적으로 not_linked(도구는 auth build에만 노출).
     res = await _service().create_calendar_event("약속", datetime(2026, 7, 8, 14, 0))
+    assert res.status == "not_linked"
+
+
+# --- sync_travel_blocks (D4) — review와 동일 leg 계산 → travel block upsert -------------
+
+
+async def test_sync_builds_travel_blocks_from_legs():
+    writer = FakeWriter()
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(
+        geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]), calendar_writer=writer
+    )
+    res = await svc.sync_travel_blocks(events, start_from="집")
+    assert res.status == "synced" and res.created == 2
+    assert len(writer.upserted) == 2  # 집→신림, 신림→판교
+    b0 = writer.upserted[0]
+    assert b0.title == "이동: 집 → 신림역"
+    assert b0.depart == datetime(2026, 6, 30, 12, 33)  # review와 동일 역산(19+8 버퍼)
+    assert b0.arrive == datetime(2026, 6, 30, 13, 0)
+    assert b0.target_title == "신림 미팅" and b0.target_start == datetime(2026, 6, 30, 13, 0)
+    assert b0.place.name == "신림역" and b0.reminders == [0]
+    assert b0.route_summary == "신정 -[수도권 2호선]- 신도림"
+    assert "동기화" in res.briefing
+
+
+async def test_sync_first_leg_skipped_without_start_from():
+    # start_from 없으면 첫 일정까지의 구간이 없다 → 그 travel block 미생성(신림→판교만).
+    writer = FakeWriter()
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역", start=datetime(2026, 6, 30, 13, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(
+        geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]), calendar_writer=writer
+    )
+    await svc.sync_travel_blocks(events)  # start_from 없음
+    assert [b.title for b in writer.upserted] == ["이동: 신림역 → 판교역"]
+
+
+async def test_sync_no_writer_not_linked():
+    events = [ScheduleEvent(title="x", place="신림역", start=datetime(2026, 6, 30, 13, 0))]
+    res = await _service().sync_travel_blocks(events)  # writer 없음
+    assert res.status == "not_linked"
+
+
+async def test_sync_no_events_need_events():
+    res = await _service(calendar_writer=FakeWriter()).sync_travel_blocks(None)
+    assert res.status == "need_events"
+
+
+async def test_sync_writer_not_linked_returns_status():
+    writer = FakeWriter(not_linked=True)
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(
+        geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]), calendar_writer=writer
+    )
+    res = await svc.sync_travel_blocks(events, start_from="집")
     assert res.status == "not_linked"

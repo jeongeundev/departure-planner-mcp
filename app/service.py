@@ -178,6 +178,21 @@ def _create_event_briefing(title: str, start: datetime, name_only: bool) -> str:
     return briefing
 
 
+def _sync_briefing(result: TravelSyncResult) -> str:
+    """sync_travel_blocks 사용자 문장(멱등 카운트 요약)."""
+    parts = []
+    if result.created:
+        parts.append(f"{result.created}건 등록")
+    if result.updated:
+        parts.append(f"{result.updated}건 갱신")
+    if result.skipped:
+        parts.append(f"{result.skipped}건 유지")
+    if result.deleted:
+        parts.append(f"{result.deleted}건 정리")
+    body = ", ".join(parts) if parts else "변경 없음"
+    return f"이동 일정을 캘린더에 동기화했어요 — {body}."
+
+
 class TripService:
     """언제나가 도구의 오케스트레이션. client 3종과 시계를 주입받는다."""
 
@@ -574,6 +589,77 @@ class TripService:
             candidates=candidates,
             briefing=_create_event_briefing(title, start, name_only),
         )
+
+    async def sync_travel_blocks(
+        self,
+        events: list[ScheduleEvent] | None = None,
+        start_from: str | None = None,
+        buffer_minutes: int | None = None,
+        date: date | None = None,
+    ) -> TravelSyncResult:
+        """계산된 이동(travel block)만 전용 서브캘린더에 멱등 upsert한다(ADR-028, 명시 요청 후에만).
+
+        review_schedule과 **동일한 이동 계산**(planner)으로 leg를 구하고, 이동 구간만 travel block
+        으로 동기화한다 — 읽기 전용 review와 달리 실제 쓰기가 일어난다. 멱등·잔존 정리(범위 한정)는
+        writer(source)가 수행. 지오코딩은 여기서 끝내 draft의 place(PlaceRef)로 넘긴다(경계).
+        """
+        if self._calendar_writer is None:  # 익명/미배선 방어(도구는 auth build에만 노출)
+            return TravelSyncResult(
+                status="not_linked", message="캘린더 연결이 필요해요. 먼저 캘린더를 연결해 주세요."
+            )
+        events = await self._events_or_fetch(events, day=date)
+        if not events:
+            return TravelSyncResult(
+                status="need_events",
+                message="동기화할 일정(장소·시각)을 알려주시면 이동 일정을 만들어 캘린더에 넣어드릴게요.",
+            )
+        ordered = sorted(events, key=lambda e: _as_naive_kst(e.start))
+        queries = [e.place for e in ordered if e.place] + ([start_from] if start_from else [])
+        resolved = await self._resolve_places(queries)
+        refs = [resolved.get(e.place) if e.place else None for e in ordered]
+        froms = [resolved.get(start_from) if start_from else None, *refs[:-1]]
+        policy = BufferPolicy(base_min=buffer_minutes) if buffer_minutes is not None else None
+        chosen = await asyncio.gather(
+            *(
+                self._planner.leg_route(froms[i], refs[i], _as_naive_kst(ordered[i].start))
+                for i in range(len(ordered))
+            )
+        )
+        legs = [
+            LegInput(
+                arrive_by=_as_naive_kst(e.start),
+                end=_as_naive_kst(e.end) if e.end else None,
+                travel_min=ch.total_time_min if ch else None,
+                transfer_count=ch.transfer_count if ch else 0,
+            )
+            for e, ch in zip(ordered, chosen)
+        ]
+        timings = build_itinerary(legs, self._clock(), policy)
+        blocks: list[TravelBlockDraft] = []
+        for e, ref, frm, ch, t in zip(ordered, refs, froms, chosen, timings):
+            if ch is None or ref is None or frm is None or t.depart_at is None:
+                continue  # 이동 구간 없음(첫 일정·좌표 미해소·무경로) → travel block 없음
+            blocks.append(
+                TravelBlockDraft(
+                    title=f"이동: {frm.name} → {ref.name}",
+                    depart=t.depart_at,
+                    arrive=_as_naive_kst(e.start),
+                    route_summary=ch.path_summary or f"{frm.name} → {ref.name}",
+                    target_title=e.title,
+                    target_start=_as_naive_kst(e.start),
+                    place=ref,
+                    reminders=[0],  # 출발 시각 알림
+                )
+            )
+        try:
+            result = await self._calendar_writer.upsert_travel_blocks(date, blocks)
+        except CalendarNotLinkedError:
+            return TravelSyncResult(
+                status="not_linked", message="캘린더 연결이 필요해요. 먼저 캘린더를 연결해 주세요."
+            )
+        result.status = "synced"
+        result.briefing = _sync_briefing(result)
+        return result
 
     async def _events_or_fetch(
         self, events: list[ScheduleEvent] | None, day: date | None = None
