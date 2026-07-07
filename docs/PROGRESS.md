@@ -79,6 +79,8 @@
 - [ ] gate: 전체 pytest(**의도적 갱신** test_server: `len==7`·annotations 읽기5/쓰기2 분리)·ruff · **라이브**(테스트 계정/전용 캘린더): 생성→재실행 중복 0→fetch 제외 확인 · PlayMCP 재등록 심사.
 - [ ] 커밋: `feat(calendar):` writer/client → `feat(server):` create_calendar_event → `feat(server):` sync_travel_blocks.
 
+### Phase E 후보 — `plan_route_schedule` (미착수·아이디어만) — 상세 `docs/ideas/route-planning.md`
+
 ### 확정 결정 (2026-07-06 사용자 확정 · 2026-07-07 γ 반영)
 - **인증 구조 = γ(ADR-026, 2026-07-07)** — 우리 서버가 OAuth AS 겸임·카카오는 upstream IdP. **UserStore 토큰 저장 필수 + at-rest 암호화(Fernet) 필수**(β "PlayMCP가 매 요청 전달 시 저장 불필요" 가정 폐기).
 - **UserStore 백엔드 = Protocol + SQLite(aiosqlite) 우선(2026-07-07)** — 목적은 로컬/터널 OAuth E2E 검증까지. **개발용 adapter — 이 상태로 프로덕션 배포 금지.** 프로덕션 백엔드는 DEPLOY gate의 KC 실측(persistent volume·managed DB·runtime env/secret 주입·KMS) 후 확정.
