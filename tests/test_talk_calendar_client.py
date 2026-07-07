@@ -275,17 +275,44 @@ async def test_time_from_brief_location_from_detail():
     assert ev.location_name == "판교역"
 
 
-async def test_skips_brief_without_id():
-    # 실 kapi는 반복 인스턴스 등을 id·title 없는 bare-time 항목으로 반환(라이브 발견) → 제외.
-    handler = _router(
-        events=[
-            _brief("E1", start_at="2026-07-07T03:00:00Z", end_at="2026-07-07T04:00:00Z"),
-            {"time": {"start_at": "2026-07-07T13:00:00Z", "end_at": "2026-07-07T14:00:00Z"}},
-        ],
-        details={"E1": _detail("E1", start_at="2026-07-07T03:00:00Z", end_at="2026-07-07T04:00:00Z")},
-    )
+async def test_bare_time_becomes_busy_event():
+    # id 없는 bare-time = 사용자 본인/타 서비스 일정(kapi가 time만 줌) → busy 블록으로 유지(③).
+    detail_calls = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == LIST_PATH:
+            return httpx.Response(
+                200,
+                json={
+                    "events": [
+                        _brief("E1", start_at="2026-07-07T03:00:00Z", end_at="2026-07-07T04:00:00Z"),
+                        {"time": {"start_at": "2026-07-07T13:00:00Z", "end_at": "2026-07-07T14:00:00Z"}},
+                    ],
+                    "has_next": False,
+                },
+            )
+        detail_calls.append(request.url.params.get("event_id"))
+        return httpx.Response(
+            200,
+            json=_detail("E1", start_at="2026-07-07T03:00:00Z", end_at="2026-07-07T04:00:00Z"),
+        )
+
     events = await _fetch(handler)
-    assert [e.id for e in events] == ["E1"]  # id 없는 bare-time 제외, 상세 조회 안 함
+    assert len(events) == 2
+    busy = [e for e in events if e.id.startswith("busy:")]  # synthetic id(외부 event_id 아님)
+    assert len(busy) == 1
+    assert busy[0].title is None and busy[0].location_name is None
+    assert busy[0].start == datetime(2026, 7, 7, 22, 0)  # 13:00Z + 9 = 22:00 KST
+    assert busy[0].end == datetime(2026, 7, 7, 23, 0)
+    assert detail_calls == ["E1"]  # busy는 상세 조회 안 함(id 없음)
+
+
+def test_busy_id_is_deterministic():
+    from app.services.talk_calendar_client import _busy_id
+
+    a = _busy_id(datetime(2026, 7, 7, 22, 0), datetime(2026, 7, 7, 23, 0))
+    b = _busy_id(datetime(2026, 7, 7, 22, 0), datetime(2026, 7, 7, 23, 0))
+    assert a == b and a.startswith("busy:")  # 같은 시각 창 → 같은 id(dedup 안정)
 
 
 async def test_empty_list_returns_empty():

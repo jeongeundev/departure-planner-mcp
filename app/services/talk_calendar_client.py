@@ -20,6 +20,7 @@ per-인스턴스 정합을 위해 **목록 brief에서** 취하고, 상세는 lo
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -124,16 +125,23 @@ class KakaoTalkCalendarClient:
         C2는 단일 페이지(하루 <100건 가정) — has_next 페이지네이션은 미구현(필요 시 후속).
         """
         briefs = await self._list_briefs(access_token, start, end, calendar_id)
-        # 실 kapi는 반복 일정 인스턴스 등을 id·title 없는 bare-time 항목으로 반환한다(라이브 발견) —
-        # event_id가 없어 상세 조회도 식별도 불가하므로 제외한다.
-        briefs = [b for b in briefs if b.get("id")]
+        with_id = [b for b in briefs if b.get("id")]
         details = await asyncio.gather(
-            *(self._get_detail(access_token, str(b["id"])) for b in briefs),
+            *(self._get_detail(access_token, str(b["id"])) for b in with_id),
             return_exceptions=True,
         )
-        return [
-            _merge(b, d if isinstance(d, dict) else None) for b, d in zip(briefs, details)
+        events = [
+            _merge(b, d if isinstance(d, dict) else None) for b, d in zip(with_id, details)
         ]
+        # id 없는 bare-time brief = 사용자 본인/타 서비스가 만든 일정(kapi가 time만 준다, ADR-027).
+        # 상세 조회·식별은 불가라 내용은 못 읽지만, 시각은 있으니 **busy 블록으로 유지**한다 —
+        # find_available_slot 충돌 계산에 반드시 포함돼야 하기 때문(③). start_at 없는 항목만 버린다.
+        busy = [
+            _busy_event(b)
+            for b in briefs
+            if not b.get("id") and (b.get("time") or {}).get("start_at")
+        ]
+        return events + busy
 
     async def create_event(
         self,
@@ -307,6 +315,38 @@ def _merge(brief: dict, detail: dict | None) -> CalendarEvent:
         longitude=loc.get("longitude"),
         description=detail.get("description"),
     )
+
+
+def _busy_event(brief: dict) -> CalendarEvent:
+    """id 없는 bare-time brief → busy CalendarEvent(제목·장소 없음, 상세 조회 없음).
+
+    id는 **결정론적 synthetic**(`busy:<hash(start|end)>`) — 내부 dedup·테스트 안정용이며 외부
+    kapi event_id가 아니다(kapi id는 숫자열). busy 여부는 `id.startswith("busy:")`로 구분한다.
+    """
+    time = brief.get("time") or {}
+    all_day = bool(time.get("all_day"))
+    start = _event_dt(time.get("start_at"), all_day)
+    end = _event_dt(time.get("end_at"), all_day)
+    return CalendarEvent(
+        id=_busy_id(start, end),
+        title=None,
+        start=start,  # type: ignore[arg-type]  # start_at 있는 brief만 들어옴(호출부 필터)
+        end=end,
+        all_day=all_day,
+        type=brief.get("type"),
+        calendar_id=brief.get("calendar_id"),
+        location_name=None,
+        location_address=None,
+        latitude=None,
+        longitude=None,
+        description=None,
+    )
+
+
+def _busy_id(start: datetime | None, end: datetime | None) -> str:
+    """busy 블록 synthetic id(내부용, 외부 event_id 아님). 같은 시각 창은 같은 id(결정론)."""
+    raw = f"{start.isoformat() if start else ''}|{end.isoformat() if end else ''}"
+    return "busy:" + hashlib.sha256(raw.encode()).hexdigest()[:10]
 
 
 def _event_dt(iso: str | None, all_day: bool) -> datetime | None:
