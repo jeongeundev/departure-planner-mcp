@@ -157,6 +157,17 @@ def test_server_instructions_ask_start_from():
     assert "departure point" in SERVER_INSTRUCTIONS
 
 
+async def test_review_date_param_optional_with_description():
+    # C2: review_schedule에 옵셔널 date 파라미터(CalendarSource 조회 날짜) — additive, 기본 today.
+    tools = await _server().list_tools()
+    review = next(t for t in tools if t.name == "review_schedule")
+    props = review.inputSchema["properties"]
+    assert "date" in props
+    assert "date" not in review.inputSchema.get("required", [])  # 옵셔널 — 기존 계약 불변
+    assert "today" in props["date"].get("description", "").lower()
+    assert any(s.get("format") == "date" for s in props["date"].get("anyOf", []))  # date 포맷
+
+
 class _EchoService:
     """도구 글루가 서비스로 인자를 제대로 넘기는지 검증용(쿼리 echo)."""
 
@@ -169,7 +180,8 @@ class _EchoService:
     async def get_weather(self, place, at_time):
         return WeatherResult(place=PlaceRef(name=place, x=1.0, y=2.0))
 
-    async def review_schedule(self, events=None, start_from=None, buffer_minutes=None):
+    async def review_schedule(self, events=None, start_from=None, buffer_minutes=None, date=None):
+        # date는 C2에서 추가된 옵셔널 파라미터(인터페이스 미러링) — 계약·응답 불변.
         return Itinerary(status="need_events", message=start_from or "no-start")
 
     async def find_available_slot(self, place, duration_minutes, events=None, buffer_minutes=None):
@@ -226,3 +238,12 @@ def test_create_service_with_keys(monkeypatch):
     for k in ("KAKAO_REST_KEY", "ODSAY_API_KEY", "KMA_SERVICE_KEY"):
         monkeypatch.setenv(k, "dummy")
     assert isinstance(create_service(), TripService)
+
+
+def test_create_service_injects_calendar_source(monkeypatch):
+    # C2 배선: calendar_source가 TripService로 전달된다. 인자 없으면 None(익명 모드 100% 보존).
+    for k in ("KAKAO_REST_KEY", "ODSAY_API_KEY", "KMA_SERVICE_KEY"):
+        monkeypatch.setenv(k, "dummy")
+    sentinel = object()
+    assert create_service(calendar_source=sentinel)._calendar_source is sentinel
+    assert create_service()._calendar_source is None  # 기본 = 익명(소스 없음)

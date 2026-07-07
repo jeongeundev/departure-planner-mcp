@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Annotated
 
 from mcp.server.auth.settings import AuthSettings
@@ -30,7 +30,7 @@ from app.models import (
     SlotResult,
     WeatherResult,
 )
-from app.service import TripService
+from app.service import CalendarSource, TripService
 from app.services.kakao_client import KakaoClient
 from app.services.kma_client import KmaClient
 from app.services.odsay_client import OdsayClient
@@ -139,6 +139,9 @@ class AuthWiring:
     resource_url: str
     required_scopes: tuple[str, ...] = ()
     allowed_hosts: tuple[str, ...] = ()
+    # 인증 세션에서 events 미제공 시 톡캘린더를 읽는 소스(C2). provider와 **같은 store**로
+    # 조립돼야 콜백이 저장한 토큰을 읽는다(create_auth_wiring). 익명 모드(auth=None)엔 없음.
+    calendar_source: CalendarSource | None = None
 
 
 def build_server(service: TripService, *, auth: AuthWiring | None = None) -> FastMCP:
@@ -218,8 +221,16 @@ def build_server(service: TripService, *, auth: AuthWiring | None = None) -> Fas
             )),
         ] = None,
         buffer_minutes: int | None = None,
+        date: Annotated[
+            date | None,
+            Field(description=(
+                "The KST calendar date to review, e.g. 2026-07-08. Defaults to today "
+                "when omitted. Only used when events are read from a connected calendar; "
+                "ignored if you pass events explicitly."
+            )),
+        ] = None,
     ) -> Itinerary:
-        return await service.review_schedule(events, start_from, buffer_minutes)
+        return await service.review_schedule(events, start_from, buffer_minutes, date)
 
     @server.tool(
         name="find_available_slot",
@@ -279,13 +290,16 @@ def _read_only_kwargs() -> dict[str, bool]:
     }
 
 
-def create_service() -> TripService:
+def create_service(*, calendar_source: CalendarSource | None = None) -> TripService:
     """환경설정(.env)에서 실제 client 3종으로 서비스를 만든다(키 하드코딩 금지).
 
     - KAKAO_REST_KEY: 카카오 로컬(지오코딩)
     - ODSAY_API_KEY: ODsay(경로)
     - KMA_SERVICE_KEY: 기상청 단기예보(날씨)
     로컬 DB 없음 — 경로·날씨는 라이브, 지오코딩만 인메모리 메모이즈(추후).
+
+    calendar_source(옵션): 인증 세션의 톡캘린더 소스(C2). 없으면 events 인자만 쓰는 익명 모드
+    (기본·기존 계약 100% 보존) — main()의 익명 경로는 인자 없이 호출한다.
     """
     missing = [k for k in ("KAKAO_REST_KEY", "ODSAY_API_KEY", "KMA_SERVICE_KEY") if not os.environ.get(k)]
     if missing:
@@ -294,6 +308,7 @@ def create_service() -> TripService:
         geocoder=KakaoClient(os.environ["KAKAO_REST_KEY"]),
         router=OdsayClient(os.environ["ODSAY_API_KEY"]),
         weather=KmaClient(os.environ["KMA_SERVICE_KEY"]),
+        calendar_source=calendar_source,
     )
 
 
@@ -313,6 +328,8 @@ async def create_auth_wiring() -> AuthWiring | None:
     from app.auth.provider import KakaoOAuthProvider
     from app.auth.tokens import AccessTokenIssuer
     from app.services.kakao_oauth_client import KakaoOAuthClient
+    from app.services.talk_calendar_client import KakaoTalkCalendarClient
+    from app.services.talk_calendar_source import KakaoTalkCalendarSource
     from app.store import SqliteUserStore
 
     required = (
@@ -335,8 +352,10 @@ async def create_auth_wiring() -> AuthWiring | None:
         os.environ.get("USERSTORE_DB_PATH", "userstore.db"),
         cipher=TokenCipher(os.environ["MCP_TOKEN_CIPHER_KEY"]),
     )
+    # 카카오 OAuth client는 provider(토큰 교환·refresh)와 calendar_source(만료 refresh)가 공유한다.
+    kakao_oauth = KakaoOAuthClient(os.environ["KAKAO_REST_KEY"], os.environ["KAKAO_CLIENT_SECRET"])
     provider = KakaoOAuthProvider(
-        kakao=KakaoOAuthClient(os.environ["KAKAO_REST_KEY"], os.environ["KAKAO_CLIENT_SECRET"]),
+        kakao=kakao_oauth,
         issuer=token_issuer,
         store=store,
         client_id=os.environ["MCP_OAUTH_CLIENT_ID"],
@@ -354,12 +373,19 @@ async def create_auth_wiring() -> AuthWiring | None:
     allowed_hosts = tuple(
         h.strip() for h in os.environ.get("MCP_ALLOWED_HOSTS", "").split(",") if h.strip()
     )
+    # 톡캘린더 read 소스(C2) — provider와 **같은 store**·같은 카카오 OAuth client로 조립.
+    calendar_source = KakaoTalkCalendarSource(
+        client=KakaoTalkCalendarClient(),
+        store=store,
+        oauth=kakao_oauth,
+    )
     return AuthWiring(
         provider=provider,
         issuer_url=issuer,
         resource_url=resource_url,
         required_scopes=(),  # 결정3: scope 강제 안 함(유효 토큰만)
         allowed_hosts=allowed_hosts,
+        calendar_source=calendar_source,
     )
 
 
@@ -375,7 +401,8 @@ async def _run_http_with_auth() -> None:
     from app.auth.middleware import BasicAuthFormMiddleware
 
     auth = await create_auth_wiring()
-    server = build_server(create_service(), auth=auth)
+    service = create_service(calendar_source=auth.calendar_source if auth else None)
+    server = build_server(service, auth=auth)
     app = BasicAuthFormMiddleware(server.streamable_http_app())
     config = uvicorn.Config(
         app,

@@ -6,7 +6,7 @@
 
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -986,3 +986,47 @@ async def test_find_slot_uses_calendar_source_when_no_events():
     res = await svc.find_available_slot("강남역", 60, events=None)
     assert res.status == "ok"  # need_events가 아니라 실제 계산
     assert res.place is not None and res.place.name == "강남역"
+
+
+# --- review_schedule date 파라미터 → CalendarSource 조회 날짜(C2 ③) -------------
+class _SpyCalendarSource:
+    """fetch_events에 넘어온 day를 기록하는 스파이(date 스레딩·events 우선 계약 검증용)."""
+
+    def __init__(self, events):
+        self._events = events
+        self.days = []
+
+    async def fetch_events(self, day=None):
+        self.days.append(day)
+        return self._events
+
+
+def _spy_svc(spy):
+    return _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]), calendar_source=spy)
+
+
+async def test_review_schedule_threads_date_to_calendar_source():
+    events = [ScheduleEvent(title="신림", place="신림역",
+                            start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0))]
+    spy = _SpyCalendarSource(events)
+    await _spy_svc(spy).review_schedule(None, start_from="집", date=date(2026, 7, 10))
+    assert spy.days == [date(2026, 7, 10)]  # 지정 날짜가 소스로 그대로 전달
+
+
+async def test_review_schedule_date_defaults_none_to_source():
+    events = [ScheduleEvent(title="신림", place="신림역",
+                            start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0))]
+    spy = _SpyCalendarSource(events)
+    await _spy_svc(spy).review_schedule(None, start_from="집")
+    assert spy.days == [None]  # 미지정 → 소스가 오늘로 기본 처리(day=None)
+
+
+async def test_review_schedule_explicit_events_skip_source_even_with_date():
+    # events 명시 시 date가 있어도 소스는 조회하지 않는다(events 우선 계약 불변 — 익명 모드 보존).
+    passed = [ScheduleEvent(title="신림 미팅", place="신림역", start=datetime(2026, 6, 30, 13, 0))]
+    spy = _SpyCalendarSource(
+        [ScheduleEvent(title="딴 일정", place="강남역", start=datetime(2026, 6, 30, 15, 0))]
+    )
+    plan = await _spy_svc(spy).review_schedule(passed, date=date(2026, 7, 10))
+    assert spy.days == []  # 소스 미조회
+    assert [it.title for it in plan.items] == ["신림 미팅"]

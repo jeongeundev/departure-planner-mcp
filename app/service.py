@@ -278,14 +278,17 @@ class TripService:
         events: list[ScheduleEvent] | None = None,
         start_from: str | None = None,
         buffer_minutes: int | None = None,
+        date: date | None = None,
     ) -> Itinerary:
         """하루 일정 → 이동 구간 끼운 타임라인(구간별 추천 출발시각·실현가능성).
 
         events는 옵션(듀얼모드): 없으면 need_events로 호스트가 채워 재호출하도록 안내.
         ⓐ익명: 사용자가 말한 일정 ⓑ호스트 캘린더MCP ⓒ(본선)서버 OAuth — 소스 무관, 동일 처리.
         (확장점: 인증 세션이면 CalendarSource가 events를 채워 동일 엔진에 주입 — ADR-012.)
+        date는 CalendarSource 조회 날짜(없으면 오늘, KST). events를 명시하면 무시된다(호스트가
+        고른 일정이 우선). 함수 스코프 내 `date`는 이 파라미터(모듈 date 타입은 미사용).
         """
-        events = await self._events_or_fetch(events)
+        events = await self._events_or_fetch(events, day=date)
         if not events:
             return Itinerary(
                 status="need_events",
@@ -469,17 +472,18 @@ class TripService:
         )
 
     async def _events_or_fetch(
-        self, events: list[ScheduleEvent] | None
+        self, events: list[ScheduleEvent] | None, day: date | None = None
     ) -> list[ScheduleEvent] | None:
         """events 미제공 시 주입된 CalendarSource가 채운다(없으면 그대로 → 호출부가 need_events).
 
         events 인자가 있으면 그대로 우선(익명·수동 모드 100% 보존). 소스는 events가 비었고
-        calendar_source가 주입됐을 때만 조회한다(ADR-025 ⓑ/ⓔ dual source).
+        calendar_source가 주입됐을 때만 조회한다(ADR-025 ⓑ/ⓔ dual source). day는 소스 조회
+        날짜(없으면 소스가 오늘로 기본, KST) — events 인자 우선 계약은 불변.
         """
         if events:
             return events
         if self._calendar_source is not None:
-            return await self._calendar_source.fetch_events()
+            return await self._calendar_source.fetch_events(day)
         return events
 
     async def _match_place(self, query: str) -> MatchResult:
