@@ -20,7 +20,12 @@ import httpx
 from app.auth.crypto import TokenCipher
 from app.auth.provider import KakaoOAuthProvider
 from app.auth.tokens import AccessTokenIssuer
-from app.server import AuthWiring, build_server
+from app.server import (
+    EXPECTED_TOOL_NAMES,
+    EXPECTED_WRITE_TOOL_NAMES,
+    AuthWiring,
+    build_server,
+)
 from app.services.kakao_oauth_client import KakaoOAuthClient
 from app.store import KakaoTokens, SqliteUserStore
 from app.service import TripService
@@ -84,6 +89,51 @@ def test_build_server_auth_off_has_no_auth_wiring():
     server = build_server(_service())
     assert server._auth_server_provider is None
     assert server.settings.auth is None
+
+
+async def test_anonymous_build_has_no_write_tools():
+    # 익명(auth off) — 읽기 5도구만, 쓰기 도구 미노출(회귀 방지, ADR-028).
+    names = {t.name for t in await build_server(_service()).list_tools()}
+    assert names == EXPECTED_TOOL_NAMES
+    assert "create_calendar_event" not in names
+    assert len(names) == 5
+
+
+async def test_write_tools_exposed_only_in_auth_build(tmp_path: Path):
+    store, provider = await _provider(tmp_path)
+    try:
+        server = build_server(
+            _service(),
+            auth=AuthWiring(provider=provider, issuer_url=ISSUER, resource_url=RESOURCE),
+        )
+        names = {t.name for t in await server.list_tools()}
+        assert names == EXPECTED_TOOL_NAMES | EXPECTED_WRITE_TOOL_NAMES
+        assert "create_calendar_event" in names
+        assert len(names) == 6  # 읽기 5 + 쓰기 1(D3)
+    finally:
+        await store.close()
+
+
+async def test_create_event_tool_write_annotations_and_description(tmp_path: Path):
+    store, provider = await _provider(tmp_path)
+    try:
+        server = build_server(
+            _service(),
+            auth=AuthWiring(provider=provider, issuer_url=ISSUER, resource_url=RESOURCE),
+        )
+        tool = next(
+            t for t in await server.list_tools() if t.name == "create_calendar_event"
+        )
+        a = tool.annotations
+        assert a.readOnlyHint is False  # 쓰기 프로파일(_write_kwargs)
+        assert a.destructiveHint is False  # create는 순수 추가(비파괴)
+        assert a.idempotentHint is False  # 비멱등
+        assert a.openWorldHint is True and a.title
+        assert tool.description and len(tool.description) <= 1024
+        assert "Eonjenaga" in tool.description  # 서비스명 병기
+        assert "kakao" not in tool.description.lower() and "kakao" not in tool.name.lower()
+    finally:
+        await store.close()
 
 
 # --- 2. auth on 배선 ----------------------------------------------------------

@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Callable, Protocol
 from zoneinfo import ZoneInfo
 
@@ -43,6 +43,7 @@ from app.matching import SUBWAY_CATEGORY, MatchResult, match_place
 from app.models import (
     AvailableSlot,
     CalendarSuggestion,
+    CreateEventResult,
     DISCLAIMER,
     DeparturePlan,
     Itinerary,
@@ -63,6 +64,7 @@ from app.models import (
 from app.planner import DeparturePlanner, Router
 from app.services.kma_client import KmaApiError
 from app.services.talk_calendar_client import EventLocation
+from app.services.talk_calendar_source import CalendarNotLinkedError
 
 KST = ZoneInfo("Asia/Seoul")
 
@@ -167,6 +169,15 @@ def _as_naive_kst(dt: datetime) -> datetime:
     return dt.replace(tzinfo=None)
 
 
+def _create_event_briefing(title: str, start: datetime, name_only: bool) -> str:
+    """create_calendar_event 사용자 문장(호스트 LLM 인용용). 등록 확인 + name-only 안내."""
+    when = f"{start.month}월 {start.day}일 {start.hour:02d}:{start.minute:02d}"
+    briefing = f"'{title}' 일정을 {when}에 등록했어요."
+    if name_only:
+        briefing += " 장소를 정확히 특정하지 못해 이름으로만 등록했으니 후보에서 확인해 주세요."
+    return briefing
+
+
 class TripService:
     """언제나가 도구의 오케스트레이션. client 3종과 시계를 주입받는다."""
 
@@ -179,6 +190,7 @@ class TripService:
         clock: Callable[[], datetime] = _now_kst,
         weather_budget_s: float = _HOTPATH_WEATHER_BUDGET_S,
         calendar_source: CalendarSource | None = None,
+        calendar_writer: CalendarWriter | None = None,
     ) -> None:
         self._geocoder = geocoder
         self._router = router
@@ -188,6 +200,8 @@ class TripService:
         # 일정 이벤트 소스(ADR-025 ⓑ). None이면 events 인자만 쓰는 익명 모드(기존 계약). 주입되면
         # events 미제공 시 이 소스가 채운다 — Phase C에서 KakaoTalkCalendarSource로 실연동.
         self._calendar_source = calendar_source
+        # 일정 쓰기 포트(ADR-028). auth build에서만 주입 — 익명 모드엔 없음(쓰기 도구 미노출).
+        self._calendar_writer = calendar_writer
         # 이동 계산/route option 조립은 공통 레이어에 위임(ADR-025 ⓗ) — router·시계를 공유한다.
         # 날씨 병렬·격리(return_exceptions)는 이동 계산이 아니라 여기(TripService) 몫으로 남긴다.
         self._planner = DeparturePlanner(router=router, clock=clock)
@@ -499,6 +513,66 @@ class TripService:
             slots=slots,
             message=message,
             briefing=slot_briefing(slots, duration_minutes),
+        )
+
+    async def create_calendar_event(
+        self,
+        title: str,
+        start: datetime,
+        end: datetime | None = None,
+        place: str | None = None,
+        reminders: list[int] | None = None,
+    ) -> CreateEventResult:
+        """일반 user event를 기본 캘린더에 등록한다(등록 창구 진입점, ADR-028 ②).
+
+        end 미제공 시 +1h. place는 지오코딩해 좌표를 붙이되(단일특정), 모호하면 이름만으로
+        등록하고 후보를 돌려준다(등록 자체는 성공). 무장소도 수용. 지오코딩은 여기(서비스)서 끝내
+        writer엔 해소된 EventLocation만 넘긴다(경계: writer는 순수 쓰기). 미연결이면 not_linked.
+        """
+        start = _as_naive_kst(start)
+        end = _as_naive_kst(end) if end is not None else start + timedelta(hours=1)
+        location: EventLocation | None = None
+        place_ref: PlaceRef | None = None
+        name_only = False
+        candidates: list[PlaceRef] = []
+        if place and place.strip():
+            match = await self._match_place(place)
+            if match.confident is not None:  # 단일특정 → 좌표까지 등록
+                place_ref = match.confident
+                location = EventLocation(
+                    name=place_ref.name,
+                    address=place_ref.address,
+                    latitude=place_ref.y,  # PlaceRef y=위도, x=경도(ADR-006)
+                    longitude=place_ref.x,
+                )
+            else:  # 모호 → 이름만으로 등록 + 후보 안내(등록은 성공, ②)
+                name_only = True
+                candidates = match.candidates
+                location = EventLocation(name=place)
+        if self._calendar_writer is None:  # 익명/미배선 — 도구는 auth build에만 노출되나 방어
+            return CreateEventResult(
+                status="not_linked", title=title, start=start, end=end,
+                briefing="캘린더 연결이 필요해요. 먼저 캘린더를 연결해 주세요.",
+            )
+        try:
+            event_id = await self._calendar_writer.create_event(
+                title=title, start=start, end=end, location=location, reminders=reminders
+            )
+        except CalendarNotLinkedError:
+            return CreateEventResult(
+                status="not_linked", title=title, start=start, end=end,
+                briefing="캘린더 연결이 필요해요. 먼저 캘린더를 연결해 주세요.",
+            )
+        return CreateEventResult(
+            status="created",
+            event_id=event_id,
+            title=title,
+            start=start,
+            end=end,
+            place=place_ref,
+            name_only=name_only,
+            candidates=candidates,
+            briefing=_create_event_briefing(title, start, name_only),
         )
 
     async def _events_or_fetch(

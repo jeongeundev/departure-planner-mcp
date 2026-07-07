@@ -200,6 +200,25 @@ class TravelSyncResult(BaseModel):
     disclaimer: str = DISCLAIMER
 
 
+class CreateEventResult(BaseModel):
+    """create_calendar_event 응답 — 등록 확인 + 장소 해소 결과(ADR-028 ②).
+
+    status: created(등록됨) | not_linked(캘린더 미연결). place가 모호해 좌표를 못 붙이면
+    name_only=True로 이름만 등록하고 candidates로 사용자 확인을 유도한다(등록 자체는 성공).
+    """
+
+    status: str = "created"
+    event_id: str | None = None
+    title: str | None = None
+    start: KstDateTime | None = None
+    end: KstDateTime | None = None
+    place: PlaceRef | None = None  # 좌표까지 해소돼 등록된 장소(단일특정 성공 시)
+    name_only: bool = False  # 단일특정 실패 → 이름만으로 등록(좌표 없음)
+    candidates: list[PlaceRef] = Field(default_factory=list)  # name_only일 때 사용자 확인용 후보
+    briefing: str = ""
+    disclaimer: str = DISCLAIMER
+
+
 class ItineraryItem(BaseModel):
     """타임라인 1칸 — 일정 + 직전 위치에서의 이동·추천 출발."""
 

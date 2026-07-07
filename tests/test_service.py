@@ -98,7 +98,36 @@ class FakeWeather:
         return self.items
 
 
-def _service(*, geocoder=None, router=None, weather=None, weather_budget_s=None, calendar_source=None):
+class FakeWriter:
+    """CalendarWriter 가짜 — create_event 인자 기록·event_id 반환(또는 미연결 예외)."""
+
+    def __init__(self, *, not_linked=False):
+        self.not_linked = not_linked
+        self.created = []
+
+    async def create_event(self, *, title, start, end, location=None, reminders=None):
+        if self.not_linked:
+            from app.services.talk_calendar_source import CalendarNotLinkedError
+
+            raise CalendarNotLinkedError("not linked")
+        self.created.append(
+            {"title": title, "start": start, "end": end, "location": location}
+        )
+        return "EVID-1"
+
+    async def upsert_travel_blocks(self, day, blocks):  # D4에서 사용(D3 미사용)
+        raise NotImplementedError
+
+
+def _service(
+    *,
+    geocoder=None,
+    router=None,
+    weather=None,
+    weather_budget_s=None,
+    calendar_source=None,
+    calendar_writer=None,
+):
     kwargs = {} if weather_budget_s is None else {"weather_budget_s": weather_budget_s}
     return TripService(
         geocoder=geocoder or FakeGeocoder({}),
@@ -106,6 +135,7 @@ def _service(*, geocoder=None, router=None, weather=None, weather_budget_s=None,
         weather=weather or FakeWeather(),
         clock=lambda: CLOCK,
         calendar_source=calendar_source,
+        calendar_writer=calendar_writer,
         **kwargs,
     )
 
@@ -1065,3 +1095,62 @@ async def test_find_slot_explicit_events_skip_source_even_with_date():
     res = await _spy_svc(spy).find_available_slot("강남역", 60, events=events, date=date(2026, 7, 10))
     assert spy.days == []  # events 우선 — 소스 미조회(date 무관)
     assert res.status == "ok"
+
+
+# --- create_calendar_event (D3, ②) -------------------------------------------
+
+# 모호(단일특정 실패) 케이스용: 같은 이름 두 곳, 좌표가 멀어 클러스터 2개 → candidates.
+CITYHALL_A = PlaceRef(name="시청역", x=126.9784, y=37.5665)
+CITYHALL_B = PlaceRef(name="시청역", x=129.0756, y=35.1796)
+
+
+async def test_create_event_geocodes_place_and_attaches_coords():
+    writer = FakeWriter()
+    svc = _service(geocoder=FakeGeocoder({"강남역": [GANGNAM]}), calendar_writer=writer)
+    res = await svc.create_calendar_event(
+        "강남 미팅", datetime(2026, 7, 8, 14, 0), place="강남역"
+    )
+    assert res.status == "created" and res.event_id == "EVID-1"
+    assert res.name_only is False and res.place is not None and res.place.name == "강남역"
+    loc = writer.created[0]["location"]  # 좌표까지 붙여 등록(PlaceRef y=위도→lat)
+    assert loc.latitude == GANGNAM.y and loc.longitude == GANGNAM.x
+
+
+async def test_create_event_default_end_plus_one_hour():
+    writer = FakeWriter()
+    svc = _service(calendar_writer=writer)
+    await svc.create_calendar_event("약속", datetime(2026, 7, 8, 14, 0))  # end 미제공
+    c = writer.created[0]
+    assert c["end"] == datetime(2026, 7, 8, 15, 0)  # +1h
+
+
+async def test_create_event_placeless_accepted():
+    writer = FakeWriter()
+    svc = _service(calendar_writer=writer)
+    res = await svc.create_calendar_event("무장소 약속", datetime(2026, 7, 8, 14, 0))
+    assert res.status == "created"
+    assert writer.created[0]["location"] is None  # 무장소 수용
+
+
+async def test_create_event_ambiguous_place_registers_name_only_with_candidates():
+    writer = FakeWriter()
+    svc = _service(
+        geocoder=FakeGeocoder({"시청역": [CITYHALL_A, CITYHALL_B]}), calendar_writer=writer
+    )
+    res = await svc.create_calendar_event("회의", datetime(2026, 7, 8, 14, 0), place="시청역")
+    assert res.status == "created"  # 등록은 성공(②)
+    assert res.name_only is True and len(res.candidates) >= 2  # 후보 안내
+    loc = writer.created[0]["location"]
+    assert loc.name == "시청역" and loc.latitude is None  # 이름만(좌표 없음)
+
+
+async def test_create_event_not_linked_returns_status():
+    svc = _service(calendar_writer=FakeWriter(not_linked=True))
+    res = await svc.create_calendar_event("약속", datetime(2026, 7, 8, 14, 0))
+    assert res.status == "not_linked" and res.event_id is None
+
+
+async def test_create_event_no_writer_returns_not_linked():
+    # 익명/미배선(writer 없음) — 방어적으로 not_linked(도구는 auth build에만 노출).
+    res = await _service().create_calendar_event("약속", datetime(2026, 7, 8, 14, 0))
+    assert res.status == "not_linked"

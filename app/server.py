@@ -23,6 +23,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from app.models import (
+    CreateEventResult,
     DeparturePlan,
     Itinerary,
     PlaceResult,
@@ -30,7 +31,7 @@ from app.models import (
     SlotResult,
     WeatherResult,
 )
-from app.service import CalendarSource, TripService
+from app.service import CalendarSource, CalendarWriter, TripService
 from app.services.kakao_client import KakaoClient
 from app.services.kma_client import KmaClient
 from app.services.odsay_client import OdsayClient
@@ -64,6 +65,10 @@ EXPECTED_TOOL_NAMES = {
     "get_weather",
     "review_schedule",
     "find_available_slot",
+}
+# 쓰기 도구는 **auth build에서만** 노출된다(익명 모드는 읽기 5도구만, ADR-028). D3=+1, D4=+2.
+EXPECTED_WRITE_TOOL_NAMES = {
+    "create_calendar_event",
 }
 
 # 설명은 영문 + 서비스명 병기(PlayMCP 권장), 1,024자 이내, "언제 호출/비호출" 명시.
@@ -123,6 +128,17 @@ _SLOT_DESC = (
     "call to plan a fixed trip (plan_departure) or to organize a whole day (review_schedule). "
     "Timetable-based estimates. Routing powered by ODsay."
 )
+_CREATE_EVENT_DESC = (
+    "Register a real appointment on the user's calendar with 언제나가(Eonjenaga). Call ONLY when "
+    "the user explicitly asks to add/register/save an event (e.g. '내일 10시 신도림 미팅 등록해줘') "
+    "— never as a side effect of organizing or reviewing a day. Requires title and start (KST); "
+    "end defaults to +1 hour when omitted. place is optional — when given it is geocoded to attach "
+    "coordinates, and if the name is ambiguous the event is still registered by name with "
+    "candidates returned for the user to confirm (name_only=true). A placeless event is accepted. "
+    "Registers to the user's base calendar (this is a real event, not a travel block). This CREATES "
+    "data — show the title/start/end summary and confirm with the user before calling. Do NOT use "
+    "to compute a departure time (plan_departure) or to sync travel blocks (sync_travel_blocks)."
+)
 
 
 @dataclass(frozen=True)
@@ -142,6 +158,8 @@ class AuthWiring:
     # 인증 세션에서 events 미제공 시 톡캘린더를 읽는 소스(C2). provider와 **같은 store**로
     # 조립돼야 콜백이 저장한 토큰을 읽는다(create_auth_wiring). 익명 모드(auth=None)엔 없음.
     calendar_source: CalendarSource | None = None
+    # 쓰기 포트(D3/D4). KakaoTalkCalendarSource가 source·writer 둘 다라 보통 같은 객체다.
+    calendar_writer: CalendarWriter | None = None
 
 
 def build_server(service: TripService, *, auth: AuthWiring | None = None) -> FastMCP:
@@ -256,8 +274,30 @@ def build_server(service: TripService, *, auth: AuthWiring | None = None) -> Fas
         )
 
     if auth is not None:
+        _register_write_tools(server, service)  # 쓰기 도구는 auth build에만(익명은 읽기 5도구)
         _register_auth_routes(server, auth.provider)
     return server
+
+
+def _register_write_tools(server: FastMCP, service: TripService) -> None:
+    """쓰기 도구를 **auth build에서만** 등록한다(ADR-028). 익명 모드엔 노출되지 않는다.
+
+    annotations는 읽기(readOnly)와 달리 쓰기 프로파일(_write_kwargs) — create는 비멱등·비파괴.
+    사용자 명시 요청 후에만 실행(description·서버 instructions로 못박음, ADR-025 ⓐ).
+    """
+
+    @server.tool(
+        name="create_calendar_event",
+        description=_CREATE_EVENT_DESC,
+        annotations=ToolAnnotations(title="Create calendar event", **_write_kwargs()),
+    )
+    async def create_calendar_event(
+        title: str,
+        start: datetime,
+        end: datetime | None = None,
+        place: str | None = None,
+    ) -> CreateEventResult:
+        return await service.create_calendar_event(title, start, end, place)
 
 
 def _register_auth_routes(server: FastMCP, provider: "KakaoOAuthProvider") -> None:
@@ -300,7 +340,21 @@ def _read_only_kwargs() -> dict[str, bool]:
     }
 
 
-def create_service(*, calendar_source: CalendarSource | None = None) -> TripService:
+def _write_kwargs(*, destructive: bool = False, idempotent: bool = False) -> dict[str, bool]:
+    """쓰기 도구 hint 4종. create_calendar_event=비멱등·비파괴 / sync_travel_blocks(D4)=멱등·파괴."""
+    return {
+        "readOnlyHint": False,
+        "destructiveHint": destructive,
+        "idempotentHint": idempotent,
+        "openWorldHint": True,
+    }
+
+
+def create_service(
+    *,
+    calendar_source: CalendarSource | None = None,
+    calendar_writer: CalendarWriter | None = None,
+) -> TripService:
     """환경설정(.env)에서 실제 client 3종으로 서비스를 만든다(키 하드코딩 금지).
 
     - KAKAO_REST_KEY: 카카오 로컬(지오코딩)
@@ -319,6 +373,7 @@ def create_service(*, calendar_source: CalendarSource | None = None) -> TripServ
         router=OdsayClient(os.environ["ODSAY_API_KEY"]),
         weather=KmaClient(os.environ["KMA_SERVICE_KEY"]),
         calendar_source=calendar_source,
+        calendar_writer=calendar_writer,
     )
 
 
@@ -383,7 +438,8 @@ async def create_auth_wiring() -> AuthWiring | None:
     allowed_hosts = tuple(
         h.strip() for h in os.environ.get("MCP_ALLOWED_HOSTS", "").split(",") if h.strip()
     )
-    # 톡캘린더 read 소스(C2) — provider와 **같은 store**·같은 카카오 OAuth client로 조립.
+    # 톡캘린더 소스(C2 read + D3/D4 write) — provider와 **같은 store**·같은 카카오 OAuth client로
+    # 조립. KakaoTalkCalendarSource가 CalendarSource·CalendarWriter 둘 다라 source=writer(동일 객체).
     calendar_source = KakaoTalkCalendarSource(
         client=KakaoTalkCalendarClient(),
         store=store,
@@ -396,6 +452,7 @@ async def create_auth_wiring() -> AuthWiring | None:
         required_scopes=(),  # 결정3: scope 강제 안 함(유효 토큰만)
         allowed_hosts=allowed_hosts,
         calendar_source=calendar_source,
+        calendar_writer=calendar_source,
     )
 
 
@@ -411,7 +468,10 @@ async def _run_http_with_auth() -> None:
     from app.auth.middleware import BasicAuthFormMiddleware
 
     auth = await create_auth_wiring()
-    service = create_service(calendar_source=auth.calendar_source if auth else None)
+    service = create_service(
+        calendar_source=auth.calendar_source if auth else None,
+        calendar_writer=auth.calendar_writer if auth else None,
+    )
     server = build_server(service, auth=auth)
     app = BasicAuthFormMiddleware(server.streamable_http_app())
     config = uvicorn.Config(
