@@ -14,10 +14,11 @@
 2. 환경: `.venv` 없으면 `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"`.
 3. API 키 3종(`.env`, gitignore) — 아래 "핵심 컨텍스트" 참고. 자동로드 없음 → API 명령 앞 `set -a; source .env; set +a`.
 4. 상태 확인: `.venv/bin/pytest -q && .venv/bin/ruff check .`
-5. **다음 = 확장 로드맵 Phase C** — 단, **진입 게이트(OAuth 스모크, docs 커밋만·코드 착수 금지)** 통과가 선행. Phase A(`DeparturePlanner` 추출)·B(`TimelineItem[]`+`CalendarSource` seam) 완료. 아래 "확장 로드맵"을 **TDD(테스트 먼저)** 로, Phase마다 gate 통과 → 커밋 → **STOP·승인 대기**(다음 Phase 자동 진행 금지).
+5. **다음 = 확장 로드맵 Phase C1-1**(Store+crypto+token primitives — 새 브랜치 `feat/oauth-authorization-server`). Phase A(`DeparturePlanner` 추출)·B(`TimelineItem[]`+`CalendarSource` seam)·**진입 게이트(OAuth 스모크 → γ 확정, ADR-026)**·C0(γ 문서 정렬) 완료. 아래 "확장 로드맵"을 **TDD(테스트 먼저)** 로, **subphase마다** gate 통과 → 커밋 → **STOP·승인 대기**(다음 subphase 자동 진행 금지).
 
 ## 현재 상태 (스냅샷)
-- **읽기 5도구 구현·배포 완료**: `search_place`·`plan_departure`·`get_weather`·`review_schedule`·`find_available_slot`. 241 tests green, ruff clean.
+- **읽기 5도구 구현·배포 완료**: `search_place`·`plan_departure`·`get_weather`·`review_schedule`·`find_available_slot`. 250 tests green, ruff clean.
+- **Phase C 진입 게이트(OAuth 스모크) 통과 — 인증 구조 γ 확정**(우리 서버=OAuth AS 겸임, ADR-026·`docs/RESEARCH-oauth-smoke.md`). UserStore 토큰 저장+at-rest 암호화 필수로 전환.
 - **배포 파이프라인 가동 중** — ghcr(private, 키 baked) → KC(Kakao Cloud) digest 지정 재배포 → 공개 Endpoint. 절차는 `docs/DEPLOY.md`.
 - **핫패스 SLA**: 실측 ~0.5–0.7s(p99 3s 여유), 라이브 검증 반복 완료.
 - 상세 문제 해결 서사(발견 1~20, R1~R4 실측 라운드, display v1→v3 반복)는 `docs/DEVLOG.md` 참조 — 이 파일은 그 결과만 요약한다.
@@ -46,27 +47,46 @@
 - [x] gate: 기존 전체 무수정 통과(특히 display 스냅샷) · 응답 diff=`timeline` 필드 추가뿐(inputSchema·server.py 불변) · ruff clean(총 250 tests).
 - [x] 커밋: `feat(review):`(a8b4e3d) TimelineItem → `feat(calendar):`(f2f4d5e) CalendarSource seam.
 
-### Phase C — [진입 게이트: OAuth 스모크] → 캘린더 실연동 (티어 1) `feat/talk-calendar-read`
-- [ ] **진입 게이트(코드 아님·docs 커밋만)**: OAuth 토큰 획득 → `talk_calendar` scope 확인 → calendar list 조회 → events location·UTC포맷 실측 → **PlayMCP→서버 토큰 전달 방식** 실측 → 서브캘린더 API·description 반환 범위 실측 → unlink 콜백 지원 확인 → `stateless_http`+auth 미들웨어 공존 확인. **통과 전 구현 착수 금지.**
-- [ ] 변경범위: `app/services/talk_calendar_client.py`(`KakaoTalkCalendarClient` — REST 조회, **UTC ISO→naive KST 변환은 이 경계에서**, ADR-025 ⓖ) + `KakaoTalkCalendarSource`(CalendarSource, travel block 기본 제외) + `app/store.py`(`UserStore` Protocol + 구현 + `UserProfile`) + server.py auth 배선 + `review_schedule` optional `day` 파라미터(익명 모드 100% 보존).
-- [ ] gate: 전체 pytest(기존 무수정)·ruff · **라이브** 실토큰 E2E(이벤트 자동 공급→타임라인)·무토큰 익명 모드 회귀 없음.
-- [ ] 커밋: `feat(services):` client → `feat(store):` UserStore → `feat(auth):` 실연동.
+### Phase C — 캘린더 실연동 (티어 1) — 진입 게이트 ✅ 통과·γ 확정, C0~C2 분할
+- [x] **진입 게이트(OAuth 스모크, docs 산출물 = `docs/RESEARCH-oauth-smoke.md`)**: 항목 1~4·6·8 PASS · 7 docs-PASS(웹훅 발화 실증은 배포 시 잔여) · **5 = γ 확정** — 우리 서버가 OAuth AS 겸임, 카카오는 upstream IdP 위임(**ADR-026**). β "토큰 미저장 가능" 폐기 → **UserStore 토큰 저장 + at-rest 암호화 필수.**
+- 잔여 미검증(구현 중 확인): 실사용자가 카카오톡 앱에서 장소 찍어 만든 일정의 좌표 유무(스모크 4 파생) — 없으면 name/address → 기존 지오코딩 폴백(ADR-009/015/018/022).
+
+#### Phase C0 — γ 문서 정렬 (코드 0) ✅ 완료
+- [x] ADR-026 신설(β→γ 전환 근거·보안 결정 4건) + ADR-025 갱신 노트(본문 보존) + PROGRESS C1 분할 반영 + ARCHITECTURE OAuth AS 계층 + CLAUDE.md 문구 + `RESEARCH-oauth-smoke.md` 커밋.
+
+#### Phase C1 — OAuth Authorization Server `feat/oauth-authorization-server`
+> **subphase마다: tests 먼저 → 구현 → pytest/ruff → commit → STOP**(다음 subphase 자동 진행 금지). **실행 제약: C1-4 전까지 PlayMCP/KC/카카오 콘솔 변경이 걸린 live smoke 금지** — C1-1~3은 로컬 unit/integration만. 모든 gate 공통: **기존 5도구 계약(inputSchema·응답·display) diff 0 · 익명 경로 회귀 없음 · 기존 250 tests 무수정 유지.**
+- [ ] **C1-1. Store + crypto + token primitives**: `app/store.py`(`UserStore` Protocol + SQLite(aiosqlite) adapter — **개발용, 이 상태로 프로덕션 배포 금지**) · Fernet 암호화 · `app/auth/tokens.py` JWT mint/verify(HS256·`kid`) · auth code/state 저장 정책(state=CSPRNG·code TTL 5분·1회성). **외부 OAuth 엔드포인트 배선 없음.**
+  - gate: unit tests + 기존 250 무수정 + ruff. **보안 gate(필수 테스트)**: JWT **aud 불일치·만료·서명 위조 거부** / auth code **원자적 consume(delete+return) — 동시 교환에도 1회만 성공** / SQLite 파일 원문에 refresh token **평문 부재 단언**.
+- [ ] **C1-2. Kakao OAuth client**: `app/services/kakao_oauth_client.py` — code→token(`KAKAO_CLIENT_SECRET` 필수, KOE010)·refresh·access_token_info(회원번호). MockTransport 테스트. **실제 서버 배선 없음.**
+  - gate: unit tests + 기존 250 무수정 + ruff.
+- [ ] **C1-3. OAuth provider core**: `app/auth/provider.py`(authorize state 저장→카카오 URL / kakao callback 처리 로직 / auth code 발급 / token exchange) + `app/auth/middleware.py`(**HTTP Basic+body client 인증** — SDK가 client_id를 form body에서만 읽는 함정 해결, ADR-026 ⓓ). 가능하면 ASGI 인메모리 E2E(스모크 8 패턴).
+  - gate: unit/integration + 기존 250 무수정 + ruff. **보안 gate(필수 테스트)**: PKCE S256 실패 시 invalid_grant · state 불일치·재사용 거부 / 카카오 왕복 중 **원본 AuthorizationParams(code_challenge·redirect_uri·resource) 보존** / **HTTP Basic 단독 요청(PlayMCP 재현)이 미들웨어로 통과되는 ASGI 테스트**.
+- [ ] **C1-4. server.py 배선 + live smoke**: `/.well-known`·`/authorize`·`/token`·`/kakao/callback`·unlink 웹훅 라우트(`build_server` optional 인자 — 기존 테스트 무수정) → **PlayMCP 인증 완주 테스트**(터널). ⚠️ **외부 등록(터널·카카오 콘솔 Redirect URI·PlayMCP) 필요 — 실행 전 무엇을 어디에 등록하는지 보고·승인 대기.** 검증 후 **teardown(임시 Redirect URI·등록 해제)까지 완료 조건.** 토큰·시크릿·키 원문 로그·기록 금지.
+  - gate: 전체 pytest(기존 무수정) + ruff + **라이브 인증 완주** + 5도구 계약 diff 0·익명 회귀 없음.
+
+#### Phase C2 — 톡캘린더 read 실연동 `feat/talk-calendar-read`
+- [ ] 변경범위: `app/services/talk_calendar_client.py`(`KakaoTalkCalendarClient` — 목록+**상세 N+1 `asyncio.gather` 병렬**(location은 상세에만, 스모크 4), **UTC ISO→naive KST 변환은 이 경계에서**, ADR-025 ⓖ) + `KakaoTalkCalendarSource`(CalendarSource — **호출 시점 `get_access_token().subject`로 사용자 해석** → UserStore 카카오 토큰 조회·만료 시 refresh, travel block 캘린더 기본 제외) + `create_service()` 주입 배선(익명 모드 100% 보존 — events 인자 우선 계약 불변).
+- [ ] gate: 전체 pytest(기존 무수정)·ruff · **라이브** 실토큰 E2E(이벤트 자동 공급→타임라인) · 무토큰 익명 모드 회귀 없음·5도구 계약 diff 0 · 실사용자 일정 좌표 유무 실측 기록.
+- [ ] 커밋: `feat(services):` client → `feat(calendar):` source → `feat(server):` 주입 배선.
 
 ### Phase D — 쓰기 2도구 (티어 2) `feat/calendar-write-tools`
 - [ ] 변경범위: `CalendarWriter` Protocol + `KakaoTalkCalendarSource` 쓰기 구현 + 쓰기 도구 2개 신설 — `create_calendar_event`(일반 user event, `idempotentHint=false`) / `sync_travel_blocks`(이동 일정 멱등 upsert, `idempotentHint=true`, 사용자 명시 요청 후에만). server.py annotations 분기(`_write_kwargs`), `EXPECTED_TOOL_NAMES` 7개.
 - [ ] gate: 전체 pytest(**의도적 갱신** test_server: `len==7`·annotations 읽기5/쓰기2 분리)·ruff · **라이브**(테스트 계정/전용 캘린더): 생성→재실행 중복 0→fetch 제외 확인 · PlayMCP 재등록 심사.
 - [ ] 커밋: `feat(calendar):` writer/client → `feat(server):` create_calendar_event → `feat(server):` sync_travel_blocks.
 
-### 확정 결정 (2026-07-06 사용자 확정)
-- **UserStore 백엔드 = Phase C 스모크 후 확정** — 지금은 Protocol + InMemory만. 스모크에서 "PlayMCP가 토큰을 매 요청 전달·갱신"이 확인되면 토큰 저장 불필요 → 프로필 전용으로 축소.
-- **at-rest 암호화 = 백엔드 결정과 함께**(Phase C 스모크 후 동시 확정).
+### 확정 결정 (2026-07-06 사용자 확정 · 2026-07-07 γ 반영)
+- **인증 구조 = γ(ADR-026, 2026-07-07)** — 우리 서버가 OAuth AS 겸임·카카오는 upstream IdP. **UserStore 토큰 저장 필수 + at-rest 암호화(Fernet) 필수**(β "PlayMCP가 매 요청 전달 시 저장 불필요" 가정 폐기).
+- **UserStore 백엔드 = Protocol + SQLite(aiosqlite) 우선(2026-07-07)** — 목적은 로컬/터널 OAuth E2E 검증까지. **개발용 adapter — 이 상태로 프로덕션 배포 금지.** 프로덕션 백엔드는 DEPLOY gate의 KC 실측(persistent volume·managed DB·runtime env/secret 주입·KMS) 후 확정.
+- **JWT = HS256 대칭 + env 주입, `kid` 포함(회전 여지만 확보)** — 발급자=검증자=우리 서버라 대칭 충분, RS256/JWKS는 외부 verifier 부재로 과잉. **인가 단기 상태(state·auth code·PKCE 관련)도 동일 SQLite(인메모리 불용)** — state=CSPRNG·code TTL 5분·1회 사용·**원자적 consume(delete+return)**·재사용 시 invalid_grant.
+- **refresh token 암호화 키 = C1은 env 주입** — build-arg로 이미지에 굽기는 **임시 검증용만 허용(프로덕션 확정 아님)**. 프로덕션 배포 전 필수 실측: KC Secret Manager(유사 기능)/runtime env injection/KMS.
 - **삭제 경로 = 카카오 unlink 콜백**(연결 해제 시 해당 사용자 데이터 자동 삭제, 도구 수 7개 불변 — 콜백 수신 지원 여부는 스모크 확인 항목).
 - **Travel block 식별 = 전용 서브캘린더 + description 태그 병행**(서브캘린더 소속=1차 식별, 태그=보조 — 일괄 조회·삭제 용이, `fetch_events` 되먹임 방지도 캘린더 id로 자연 해결). 서브캘린더 생성 API·scope는 Phase C 스모크에서 실측 후 최종 확정.
 - **출발지(집) 처리** = UserStore 프로필 home location 있으면 `start_from` 기본값, 없으면 기존 넛지(ADR-021) 유지.
 
 ### 미결 이월
 - `sync_travel_blocks`의 **update vs skip 멱등 세부 기준**(동일 leg 재계산 시) — Phase D 착수 승인 시 질의.
-- **UserStore 백엔드·암호화** — Phase C 진입 게이트(OAuth 스모크) 통과 후 확정.
+- **[DEPLOY gate] 프로덕션 UserStore 백엔드·암호화 키 관리** — 현재의 "KC 볼륨 없음·런타임 env 주입 불가"는 **확정 사실이 아니라 미검증 제약**으로 취급한다(사용자 지시, 2026-07-07). 배포 전 KC 실측(persistent volume / managed DB / runtime env·secret 주입 / KMS 가용성)이 확정 조건 — 이 결과가 UserStore 프로덕션 백엔드와 키 관리 방식을 좌우한다.
 
 **future consideration (이번 범위 밖)**: 내부 시간 규약을 naive KST에서 tz-aware(Asia/Seoul)로 전환하는 마이그레이션. 현재는 톡캘린더 UTC ISO timestamp를 `KakaoTalkCalendarSource` 경계에서 기존 naive KST 규약으로 변환하는 방식을 유지한다(ADR-025 ⓖ).
 

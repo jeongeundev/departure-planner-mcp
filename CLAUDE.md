@@ -20,7 +20,7 @@
 - **로컬 DB 없음** — 경로·날씨는 본질적으로 라이브라 복제 불가(약손과 결정적 차이, ADR 참조). 지오코딩만 인메모리 메모이즈.
 
 ## 아키텍처 규칙
-- CRITICAL: **MCP는 무상태(stateless, no session) — Stateless 모드 기준.** 출발지·목적지·도착시각은 매 호출 시 인자로 받는다. 자연어("내일 2시") → 구조화 인자 추출은 **호스트 LLM의 몫**(PlayMCP 권장이자 핵심 설계). (Calendar-backed 모드: 상태는 **OAuth 토큰 스토어에 국한** — 경로·날씨·일정 내용은 계속 비저장, ADR-024.)
+- CRITICAL: **MCP는 무상태(stateless, no session) — Stateless 모드 기준.** 출발지·목적지·도착시각은 매 호출 시 인자로 받는다. 자연어("내일 2시") → 구조화 인자 추출은 **호스트 LLM의 몫**(PlayMCP 권장이자 핵심 설계). (Calendar-backed 모드: **우리 서버가 OAuth AS 겸임·카카오는 upstream IdP**(γ, ADR-026), 상태는 **UserStore(카카오 토큰 — 저장 필수·at-rest 암호화 필수 + opt-in 프로필)에 국한** — 경로·날씨·일정 내용은 계속 비저장, ADR-024/026.)
 - CRITICAL: **근거 없으면 단정하지 않는다.** 장소를 좌표로 특정 못 하면 임의 선택 금지 → `unresolved`(확인 불가). 날씨가 예보 지평 밖이면 `None`(날조 금지). 도착 역산은 "추천"이지 보장이 아니다.
 - CRITICAL: **추천 출발시각은 "시간표 기반 참고치"** — ODsay는 시간 파라미터가 없어 실시간 교통·연착·미래 배차/막차/급행 미반영(평균값). 모든 응답에 디스클레이머. (v1.1: `subwayPathSchedule`로 지하철 시간 인지)
 - CRITICAL: **버퍼 = base(발권·승강장 등 현실 오차) + 배차대기(headway, ODsay `intervalTime` 기반 — 첫 승차=배차 전체·환승=절반·임계값10 미만 0·leg당 상한15; `plan_departure` 한정, 배차 정보 없으면 환승가산 폴백 — ADR-014).** 도보는 ODsay totalTime에 이미 포함(실측), **날씨는 가산하지 않고 정보로 안내만** — 걷기는 날씨에 둔감·대중교통은 시간표 기반이라 분 환산은 근거 없는 추측(ADR-007). 버퍼의 모든 분(分)은 설명 가능해야 한다.
@@ -32,7 +32,7 @@
 - ⚠️ **시간은 KST(Asia/Seoul)**. naive datetime은 KST로 간주. 자정 넘김(내일 도착) 경계 처리. (한국은 DST 없음) **내부 규약은 유지** — 톡캘린더 UTC ISO timestamp는 `KakaoTalkCalendarSource`(client 경계)에서 변환해 이 규약으로 진입시킨다(tz-aware 내부 마이그레이션은 범위 밖, `docs/PROGRESS.md` future consideration).
 
 ## PlayMCP 준수 (CRITICAL)
-- Streamable HTTP / Remote 공개 URL. **Stateless는 배포 채널 권장 사항** — 현재(읽기 5도구)는 개인정보 미보유·인증 불필요. Calendar-backed 확장(쓰기 2도구+UserStore) 시 OAuth 도입은 플랫폼이 지원하는 범위(요건 위반 아님, ADR-024/025).
+- Streamable HTTP / Remote 공개 URL. **Stateless는 배포 채널 권장 사항** — 현재(읽기 5도구)는 개인정보 미보유·인증 불필요. Calendar-backed 확장(쓰기 2도구+UserStore) 시 OAuth 도입은 플랫폼이 지원하는 범위(요건 위반 아님, ADR-024/025). 단 **인증 지원 시 표준 MCP OAuth 스펙 전체 플로우 구현 필수 + PlayMCP 폼에는 우리 서버의 authorize/token URL 등록**(카카오 endpoint 직접 등록은 구조적 불가 — γ, ADR-026).
 - **MCP 프로토콜 버전**: 최소 `2025-03-26` ~ 최대 `2025-11-25` 지원. 사용 SDK(FastMCP/`mcp`)가 이 범위를 만족하는지 **버전 확인 필수**(안 맞으면 "정보 불러오기" 실패 → 등록 실패).
 - **서버명·tool명에 "kakao" 포함 금지** (위치·대소문자 무관). 내부에서 카카오 로컬/톡캘린더 API를 쓰는 것은 무방 — 식별자·설명에만 노출 금지(내부 클래스·파일명은 예외, ADR-024 ⓕ).
 - tool 이름: `[A-Za-z0-9_-]`, 고유, case-sensitive. tool **3~10개 권장**(현재 5개, 목표 7개 — 읽기 5 + 쓰기 2). **툴 이름엔 서비스명(언제나가/Eonjenaga) 포함 불필요** — 카카오가 PlayMCP 지정 prefix를 자동 부여(단 description엔 병기, 아래).

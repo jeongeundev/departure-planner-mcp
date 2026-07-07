@@ -19,8 +19,14 @@ server.py (FastMCP 글루)             도구 7개 등록·annotations·transpor
        ├─ matching.py                장소명 단일특정 (순수)
        └─ engine/*.py                역산·격자·예보·버퍼 (순수, 외부 의존 0)
   └─ models.py                       Pydantic 응답(전부 disclaimer) + TimelineItem[] (목표, ADR-025 ⓕ)
-  └─ UserStore (목표, ADR-025 ⓒ)     유일한 persistent state: OAuth 토큰 + opt-in 프로필
-                                     (home location·기본 buffer·선호 교통수단 — 명시 동의로만 저장)
+  └─ OAuth AS (목표, ADR-026 γ)      우리 서버가 Authorization Server 겸임 — /.well-known/oauth-authorization-server
+                                     · /authorize(RFC 8707 resource·PKCE 수신 → 카카오 로그인 redirect)
+                                     · /kakao/callback(카카오=upstream IdP — code 교환·회원번호 획득·우리 auth code 발급)
+                                     · /token(PKCE 검증 → JWT 발급, client 인증은 HTTP Basic+body 둘 다).
+                                     MCP access token = JWT(aud=우리 MCP 서버, sub=카카오 회원번호)
+  └─ UserStore (목표, ADR-025 ⓒ/026) 유일한 persistent state: ① 카카오 access/refresh 토큰(kapi 호출용,
+                                     at-rest 암호화 필수 — 저장은 필수, ADR-026 ⓔ) ② 인가 단기 상태(state·auth code)
+                                     ③ opt-in 프로필(home location·기본 buffer·선호 교통수단 — 명시 동의로만 저장)
 ```
 - **핫패스 = 라이브 외부 API.** 독립 호출은 `asyncio.gather` 병렬, 콜별 timeout, 지오코딩 메모이즈로 SLA 방어.
 - **계산 경로엔 store/sync 없음.** 경로·날씨·캘린더 일정 내용은 캐시 불가, 좌표만 인메모리 메모이즈. Persistent state는 **UserStore**(OAuth 토큰 + opt-in 프로필)에 한정된다 — 계산 자체는 계속 무상태(ADR-003 갱신·ADR-025 ⓒ).
@@ -88,7 +94,8 @@ server.py (FastMCP 글루)             도구 7개 등록·annotations·transpor
 - **읽기/쓰기 Protocol 분리**: `CalendarSource`(읽기: `fetch_events(day) -> list[ScheduleEvent]`) / `CalendarWriter`(쓰기: `create_event(...)`·`upsert_travel_blocks(day, blocks)`) — 별도 Protocol 2개(기존 Geocoder/Router/WeatherSource 주입 패턴과 동일). `ManualCalendarSource`는 `CalendarSource`만, `KakaoTalkCalendarSource`는 둘 다 구현. talk_calendar는 **단일 스코프**(조회·생성·수정·삭제 포함) — 도구별 차이는 스코프가 아니라 수행 동작이다.
 - **Event 분류**: **User event**(사용자가 만든 실제 일정 — 수정·삭제 대상 아님) vs **Travel block**(MCP가 만든 이동 일정 — `created_by:eonjenaga-mcp`·`type:travel_block` metadata, 재계산 가능, sync 대상). `fetch_events`는 **travel block을 기본 제외**하고 반환(되먹임 방지).
 - **Fallback**: OAuth 없음 → manual mode 유지 또는 연결 요청 / talk_calendar 권한 없음 → 권한 요청(scope 승인은 진행 중인 외부 블로커) / location 없음 → search_place 폴백 → 실패 시 사용자 clarification.
-- **UserStore**: 유일한 persistent state = ① OAuth 토큰 ② opt-in 프로필(home location·기본 buffer·선호 교통수단, PII 포함 → 명시 동의로만 저장, 조회·삭제 수단 제공). 프로필의 home location이 있으면 `start_from` 기본값, 없으면 매 요청 입력(ADR-021 넛지 불변).
+- **인증(γ, ADR-026)**: 우리 서버가 OAuth AS 겸임, 카카오는 upstream IdP. 플로우 = PlayMCP → 우리 `/authorize`(RFC 8707 `resource`·PKCE) → 카카오 로그인 → `/kakao/callback`(code 교환·회원번호·카카오 토큰 획득 → 우리 auth code) → `/token`(PKCE 검증 → JWT: `aud`=우리 서버·`sub`=회원번호). 매 tool 호출: JWT 검증 → `sub`로 UserStore에서 카카오 토큰 조회(만료 시 refresh) → kapi 호출. PlayMCP 등록 폼 = 우리 endpoint(카카오 endpoint 아님), 카카오 콘솔 Redirect URI = 우리 `/kakao/callback`. 삭제 경로 = unlink 웹훅(`user_id`=회원번호).
+- **UserStore**: 유일한 persistent state = ① 카카오 access/refresh 토큰(**저장 필수·at-rest 암호화 필수**, ADR-026 ⓔ — β "미저장 가능" 폐기) ② 인가 단기 상태(state·auth code — 인메모리 불용) ③ opt-in 프로필(home location·기본 buffer·선호 교통수단, PII 포함 → 명시 동의로만 저장, 조회·삭제 수단 제공). 백엔드 = Protocol + SQLite(aiosqlite, **개발용 adapter — 프로덕션 배포 금지**; 프로덕션은 DEPLOY gate의 KC 실측 후 확정, ADR-026 ⓕ). 프로필의 home location이 있으면 `start_from` 기본값, 없으면 매 요청 입력(ADR-021 넛지 불변).
 - **응답 구조화 — TimelineItem**: `review_schedule`의 구조화 응답에 schedule item과 travel item을 시간순 병합한 `TimelineItem[]`을 추가한다. 파이프라인: `TimelineItem[] → itinerary_display(renderer) → LLM/user response` — **`itinerary_display`는 렌더러로 존속**(ADR-019/020/023 display 포맷은 supersede 안 됨), `TimelineItem[]`은 그 입력 데이터 모델로 추가된다.
 - **시간대 변환**: 톡캘린더 UTC ISO timestamp → `KakaoTalkCalendarSource`(client 경계)에서 변환 → 기존 내부 시간 규약(naive KST, 아래 "좌표·시간 규약" 및 ADR-006)에 진입. **내부 규약 자체는 바뀌지 않는다** — 클라이언트 경계 변환 원칙을 톡캘린더 UTC에도 그대로 적용. tz-aware 내부 마이그레이션은 이번 범위 밖(`docs/PROGRESS.md` future consideration).
 - **이동 계산 공통 레이어**: `plan_departure`·`review_schedule`·`find_available_slot`이 `DeparturePlanner`(구현됨, `app/planner.py` — 명명된 서비스 레이어)를 공유 — MCP tool끼리 서로 호출하지 않는다.
