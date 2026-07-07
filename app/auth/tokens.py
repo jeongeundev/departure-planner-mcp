@@ -18,9 +18,15 @@ import jwt
 
 _ALG = "HS256"
 DEFAULT_TTL_SECONDS = 3600  # 1h — 짧게(카카오 상태 폐기 반영 지연 상한, ADR-026 ⓖ①)
+DEFAULT_REFRESH_TTL_SECONDS = 2592000  # 30d — 재인증 없이 유지 가능한 상한(카카오 refresh 수명 이내)
 
 # 우리 발급 규약상 반드시 존재해야 하는 claim (누락 시 위조·비정상 토큰으로 거부).
 _REQUIRED_CLAIMS = ("exp", "iat", "sub", "aud", "iss")
+
+# 토큰 종류(`typ`) — access/refresh 혼동 방지. refresh JWT를 Bearer access로 제시하면
+# verify()가 거부한다(refresh는 장수명이라 access로 통용되면 안 됨, ADR-026 ⓖ②).
+_ACCESS_TYP = "access"
+_REFRESH_TYP = "refresh"
 
 
 class InvalidAccessToken(Exception):
@@ -62,16 +68,18 @@ class AccessTokenIssuer:
         issuer: str,
         kid: str,
         ttl_seconds: int = DEFAULT_TTL_SECONDS,
+        refresh_ttl_seconds: int = DEFAULT_REFRESH_TTL_SECONDS,
     ) -> None:
         if not secret:
             raise ValueError("secret is required")
-        if ttl_seconds <= 0:
+        if ttl_seconds <= 0 or refresh_ttl_seconds <= 0:
             raise ValueError("ttl_seconds must be positive")
         self._secret = secret
         self._audience = audience
         self._issuer = issuer
         self._kid = kid
         self.ttl_seconds = ttl_seconds
+        self.refresh_ttl_seconds = refresh_ttl_seconds
 
     def mint(
         self,
@@ -84,16 +92,50 @@ class AccessTokenIssuer:
 
         `now`를 주면 그 시각 기준으로 iat/exp를 계산한다(테스트에서 만료 재현용).
         """
+        return self._encode(
+            subject, scopes=scopes, now=now, typ=_ACCESS_TYP, ttl_seconds=self.ttl_seconds
+        )
+
+    def mint_refresh(
+        self,
+        subject: str,
+        *,
+        scopes: tuple[str, ...] = (),
+        now: datetime | None = None,
+    ) -> str:
+        """MCP refresh token(`typ=refresh` JWT)을 발급한다(장수명·self-encoding).
+
+        회수 테이블이 없으므로 무효화는 `exchange_refresh_token`의 카카오 상태 실검증에 의존한다
+        (불변식 B, ADR-026 ⓖ②). subject만 검증 가능하게 담고 저장하지 않는다.
+        """
+        return self._encode(
+            subject,
+            scopes=scopes,
+            now=now,
+            typ=_REFRESH_TYP,
+            ttl_seconds=self.refresh_ttl_seconds,
+        )
+
+    def _encode(
+        self,
+        subject: str,
+        *,
+        scopes: tuple[str, ...],
+        now: datetime | None,
+        typ: str,
+        ttl_seconds: int,
+    ) -> str:
         issued = now or datetime.now(timezone.utc)
         if issued.tzinfo is None:
             issued = issued.replace(tzinfo=timezone.utc)
-        expires = issued + timedelta(seconds=self.ttl_seconds)
+        expires = issued + timedelta(seconds=ttl_seconds)
         payload: dict[str, object] = {
             "sub": subject,
             "aud": self._audience,
             "iss": self._issuer,
             "iat": int(issued.timestamp()),
             "exp": int(expires.timestamp()),
+            "typ": typ,
         }
         if scopes:
             payload["scope"] = " ".join(scopes)
@@ -102,8 +144,16 @@ class AccessTokenIssuer:
     def verify(self, token: str) -> AccessTokenClaims:
         """access token을 검증하고 claim을 돌려준다. 실패 시 `InvalidAccessToken`.
 
-        서명(HS256만 허용)·`aud`·`iss`·만료·필수 claim 존재를 모두 강제한다.
+        서명(HS256만 허용)·`aud`·`iss`·만료·필수 claim·`typ=access`를 모두 강제한다
+        (refresh JWT를 Bearer로 제시하면 거부).
         """
+        return self._decode(token, expected_typ=_ACCESS_TYP)
+
+    def verify_refresh(self, token: str) -> AccessTokenClaims:
+        """MCP refresh token(`typ=refresh`)을 검증한다. access token은 거부."""
+        return self._decode(token, expected_typ=_REFRESH_TYP)
+
+    def _decode(self, token: str, *, expected_typ: str) -> AccessTokenClaims:
         try:
             payload = jwt.decode(
                 token,
@@ -124,6 +174,10 @@ class AccessTokenIssuer:
         except jwt.InvalidTokenError as exc:
             # 서명 없는 alg=none·필수 claim 누락·형식 오류 등 나머지 전부.
             raise InvalidAccessToken("invalid", str(exc)) from exc
+
+        if payload.get("typ") != expected_typ:
+            # access↔refresh 혼동 방지(예: refresh JWT를 Bearer access로 제시).
+            raise InvalidAccessToken("invalid", f"expected typ={expected_typ}")
 
         scope = str(payload.get("scope") or "")
         return AccessTokenClaims(

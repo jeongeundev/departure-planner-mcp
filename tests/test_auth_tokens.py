@@ -14,6 +14,7 @@ import jwt
 import pytest
 
 from app.auth.tokens import (
+    DEFAULT_REFRESH_TTL_SECONDS,
     DEFAULT_TTL_SECONDS,
     AccessTokenIssuer,
     InvalidAccessToken,
@@ -139,3 +140,37 @@ def test_reject_missing_required_claim() -> None:
 def test_empty_secret_rejected_at_construction() -> None:
     with pytest.raises(ValueError):
         _issuer(secret="")
+
+
+# --- refresh token(typ=refresh) + access↔refresh 혼동 방지 (C1-3b) ----------
+
+
+def test_refresh_mint_verify_roundtrip() -> None:
+    issuer = _issuer()
+    token = issuer.mint_refresh("kakao-1", scopes=("calendar.read",))
+    claims = issuer.verify_refresh(token)
+    assert claims.subject == "kakao-1"
+    assert claims.scopes == ("calendar.read",)
+
+
+def test_refresh_ttl_is_longer_than_access() -> None:
+    # refresh는 재인증 없이 유지되는 상한이라 access보다 길다.
+    assert DEFAULT_REFRESH_TTL_SECONDS > DEFAULT_TTL_SECONDS
+    issuer = _issuer()
+    refresh = issuer.verify_refresh(issuer.mint_refresh("u"))
+    assert (refresh.expires_at - refresh.issued_at).total_seconds() == DEFAULT_REFRESH_TTL_SECONDS
+
+
+def test_access_verify_rejects_refresh_token() -> None:
+    # refresh JWT를 Bearer access로 제시 → typ 불일치로 거부(장수명 토큰 오용 차단).
+    issuer = _issuer()
+    refresh = issuer.mint_refresh("kakao-1")
+    with pytest.raises(InvalidAccessToken):
+        issuer.verify(refresh)
+
+
+def test_refresh_verify_rejects_access_token() -> None:
+    issuer = _issuer()
+    access = issuer.mint("kakao-1")
+    with pytest.raises(InvalidAccessToken):
+        issuer.verify_refresh(access)

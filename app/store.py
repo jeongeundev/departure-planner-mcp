@@ -186,6 +186,8 @@ class UserStore(Protocol):
 
     async def save_auth_code(self, auth_code: AuthCode) -> None: ...
 
+    async def get_auth_code(self, code: str) -> AuthCode | None: ...
+
     async def consume_auth_code(
         self, code: str, *, now: datetime | None = None
     ) -> AuthCode | None: ...
@@ -281,6 +283,35 @@ class SqliteUserStore:
                 " ".join(auth_code.scopes),
                 _iso(auth_code.expires_at),
             ),
+        )
+
+    async def get_auth_code(self, code: str) -> AuthCode | None:
+        """auth code를 **소비하지 않고 읽기만** 한다(SDK가 PKCE·redirect 검증에 먼저 사용).
+
+        SDK 토큰 핸들러는 load(읽기)→PKCE/redirect 검증→exchange(consume) 순으로 호출한다.
+        원자적 1회 consume은 `consume_auth_code`(exchange)에 두고, 여기선 순수 조회만 한다
+        (결정 A, ADR-026). 만료 판정은 SDK가 `expires_at`로 수행하므로 여기선 거르지 않는다.
+        """
+        async with self._db.execute(
+            """
+            SELECT code, subject, code_challenge, code_challenge_method,
+                   redirect_uri, resource, scopes, expires_at
+            FROM auth_codes WHERE code=?
+            """,
+            (code,),
+        ) as cursor:
+            row = await cursor.fetchone()
+        if row is None:
+            return None
+        return AuthCode(
+            code=row[0],
+            subject=row[1],
+            code_challenge=row[2],
+            code_challenge_method=row[3],
+            redirect_uri=row[4],
+            resource=row[5],
+            scopes=tuple(row[6].split()) if row[6] else (),
+            expires_at=_parse(row[7]),  # type: ignore[arg-type]  # NOT NULL 스키마
         )
 
     async def consume_auth_code(
