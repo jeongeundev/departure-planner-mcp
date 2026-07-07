@@ -91,6 +91,7 @@ class KakaoOAuthProvider:
         callback_url: str,
         kakao_authorize_endpoint: str = DEFAULT_KAKAO_AUTHORIZE_ENDPOINT,
         kakao_scopes: tuple[str, ...] = (),
+        client_scopes: tuple[str, ...] = (),
         pending_ttl_seconds: int = PENDING_STATE_TTL_SECONDS,
         clock=_utcnow,
     ) -> None:
@@ -113,6 +114,10 @@ class KakaoOAuthProvider:
             # SDK가 client 자격을 form body에서 읽도록 고정한다. PlayMCP의 Basic 헤더는
             # BasicAuthFormMiddleware가 form으로 투영하므로 단일 경로로 수렴한다(ADR-026 ⓓ).
             token_endpoint_auth_method="client_secret_post",
+            # PlayMCP가 요청하는 scope(예: calendar)를 client에 등록해야 SDK가 /authorize에서
+            # 통과시킨다(validate_scope: 요청 scope ⊆ client.scope). 미등록 시 invalid_scope.
+            # /mcp 강제는 별개(AuthSettings.required_scopes=[]) — 등록≠강제(ADR-026, 결정3).
+            scope=" ".join(client_scopes) if client_scopes else None,
         )
 
     # --- client (정적 단일) --------------------------------------------------

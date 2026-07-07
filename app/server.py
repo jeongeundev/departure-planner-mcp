@@ -345,6 +345,11 @@ async def create_auth_wiring() -> AuthWiring | None:
         kakao_client_id=os.environ["KAKAO_REST_KEY"],
         callback_url=os.environ["KAKAO_REDIRECT_URI"],
         kakao_scopes=("talk_calendar",),
+        # PlayMCP 폼 Scope(명목 calendar)를 client에 등록 — /authorize invalid_scope 방지.
+        # /mcp 강제는 안 함(required_scopes=[], 결정3).
+        client_scopes=tuple(
+            s.strip() for s in os.environ.get("MCP_CLIENT_SCOPES", "calendar").split(",") if s.strip()
+        ),
     )
     allowed_hosts = tuple(
         h.strip() for h in os.environ.get("MCP_ALLOWED_HOSTS", "").split(",") if h.strip()

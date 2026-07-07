@@ -72,6 +72,7 @@ async def _provider(tmp_path: Path, issuer: AccessTokenIssuer | None = None):
         kakao_client_id="KREST",
         callback_url="https://mcp.example/kakao/callback",
         kakao_scopes=("talk_calendar",),
+        client_scopes=("calendar",),
     )
     return store, provider
 
@@ -114,6 +115,44 @@ async def test_auth_on_mounts_metadata_and_gates_mcp(tmp_path: Path):
             # /kakao/callback 존재 — state 없으면 400(위조 콜백 open-redirector 방지).
             cb = await c.get("/kakao/callback", params={"code": "x"})
             assert cb.status_code == 400
+    finally:
+        await store.close()
+
+
+# --- 2b. client scope 등록 (라이브 스모크 회귀: PlayMCP scope=calendar invalid_scope) ---
+
+
+async def test_authorize_accepts_registered_client_scope(tmp_path: Path):
+    # PlayMCP가 scope=calendar를 요청하므로 client에 그 scope가 등록돼야 /authorize가 통과한다.
+    # 미등록이면 SDK가 invalid_scope로 거부(라이브에서 겪은 실패). /mcp 강제와는 별개(required=[]).
+    store, provider = await _provider(tmp_path)
+    try:
+        client = await provider.get_client("mcp-playmcp-client")
+        assert client is not None and client.scope == "calendar"
+
+        server = build_server(
+            _service(),
+            auth=AuthWiring(provider=provider, issuer_url=ISSUER, resource_url=RESOURCE),
+        )
+        transport = httpx.ASGITransport(app=server.streamable_http_app())
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://localhost", follow_redirects=False
+        ) as c:
+            r = await c.get(
+                "/authorize",
+                params={
+                    "response_type": "code",
+                    "client_id": "mcp-playmcp-client",
+                    "redirect_uri": "https://playmcp.example/oauth/callback",
+                    "scope": "calendar",
+                    "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+                    "code_challenge_method": "S256",
+                    "state": "s",
+                    "resource": RESOURCE,
+                },
+            )
+            assert r.status_code == 302, r.text
+            assert "kauth.kakao.com" in r.headers["location"]  # scope 수락 → 카카오 로그인으로
     finally:
         await store.close()
 
