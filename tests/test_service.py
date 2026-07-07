@@ -1030,3 +1030,38 @@ async def test_review_schedule_explicit_events_skip_source_even_with_date():
     plan = await _spy_svc(spy).review_schedule(passed, date=date(2026, 7, 10))
     assert spy.days == []  # 소스 미조회
     assert [it.title for it in plan.items] == ["신림 미팅"]
+
+
+async def test_find_slot_threads_date_to_calendar_source():
+    # find_available_slot도 review_schedule과 동일 규칙 — date를 소스 조회 날짜로 전달.
+    events = [
+        ScheduleEvent(title="신림", place="신림역",
+                      start=datetime(2026, 6, 30, 10, 0), end=datetime(2026, 6, 30, 11, 0)),
+        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    spy = _SpyCalendarSource(events)
+    await _spy_svc(spy).find_available_slot("강남역", 60, events=None, date=date(2026, 7, 10))
+    assert spy.days == [date(2026, 7, 10)]
+
+
+async def test_find_slot_date_defaults_none_to_source():
+    events = [
+        ScheduleEvent(title="신림", place="신림역",
+                      start=datetime(2026, 6, 30, 10, 0), end=datetime(2026, 6, 30, 11, 0)),
+        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    spy = _SpyCalendarSource(events)
+    await _spy_svc(spy).find_available_slot("강남역", 60, events=None)
+    assert spy.days == [None]  # 미지정 → 오늘(소스 기본)
+
+
+async def test_find_slot_explicit_events_skip_source_even_with_date():
+    events = [
+        ScheduleEvent(title="신림", place="신림역",
+                      start=datetime(2026, 6, 30, 10, 0), end=datetime(2026, 6, 30, 11, 0)),
+        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    spy = _SpyCalendarSource([ScheduleEvent(title="딴거", place="강남역", start=datetime(2026, 6, 30, 12, 0))])
+    res = await _spy_svc(spy).find_available_slot("강남역", 60, events=events, date=date(2026, 7, 10))
+    assert spy.days == []  # events 우선 — 소스 미조회(date 무관)
+    assert res.status == "ok"

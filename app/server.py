@@ -242,8 +242,18 @@ def build_server(service: TripService, *, auth: AuthWiring | None = None) -> Fas
         duration_minutes: int,
         events: list[ScheduleEvent] | None = None,
         buffer_minutes: int | None = None,
+        date: Annotated[
+            date | None,
+            Field(description=(
+                "The KST calendar date to search, e.g. 2026-07-08. Defaults to today "
+                "when omitted. Only used when events are read from a connected calendar; "
+                "ignored if you pass events explicitly."
+            )),
+        ] = None,
     ) -> SlotResult:
-        return await service.find_available_slot(place, duration_minutes, events, buffer_minutes)
+        return await service.find_available_slot(
+            place, duration_minutes, events, buffer_minutes, date
+        )
 
     if auth is not None:
         _register_auth_routes(server, auth.provider)

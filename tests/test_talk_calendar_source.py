@@ -297,6 +297,34 @@ async def test_window_uses_given_day():
     assert call["end"] == datetime(2026, 7, 11, 0, 0)
 
 
+async def test_date_window_maps_to_utc_day_bounds_end_to_end():
+    # 자가 검증(자율): date → [KST 00:00, 다음날 00:00) → UTC from/to. 앞뒤 날이 섞이면 안 된다.
+    # source._window(KST) → 실 client가 UTC로 변환하는 경계까지 end-to-end로 확인한다.
+    import httpx
+
+    from app.services.talk_calendar_client import KakaoTalkCalendarClient
+
+    seen = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v2/api/calendar/events":
+            seen["from"] = request.url.params["from"]
+            seen["to"] = request.url.params["to"]
+            return httpx.Response(200, json={"events": [], "has_next": False})
+        return httpx.Response(404)
+
+    client = KakaoTalkCalendarClient(client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    src = KakaoTalkCalendarSource(
+        client=client, store=_FakeStore({"778899": _tokens()}), oauth=_FakeOAuth(),
+        clock=lambda: FIXED_NOW,
+    )
+    with _as_user("778899"):
+        await src.fetch_events(day=date(2026, 7, 8))
+    # KST 2026-07-08 00:00 = UTC 2026-07-07T15:00:00Z ; 다음날 00:00 = 2026-07-08T15:00:00Z
+    assert seen["from"] == "2026-07-07T15:00:00Z"
+    assert seen["to"] == "2026-07-08T15:00:00Z"
+
+
 async def test_missing_expiry_triggers_refresh():
     # access_expires_at=None(만료시각 미상)이면 안전하게 갱신한다.
     store = _FakeStore({"778899": _tokens(expires_at=None)})

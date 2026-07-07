@@ -395,13 +395,16 @@ class TripService:
         duration_minutes: int,
         events: list[ScheduleEvent] | None = None,
         buffer_minutes: int | None = None,
+        date: date | None = None,
     ) -> SlotResult:
         """기존 일정 사이에서 새 약속(place·duration)을 끼울 수 있는 빈 시간대를 찾는다.
 
         각 인접 일정 빈틈마다 직전 장소→place·place→다음 장소 이동을 역산해 가능한 창을 구한다.
         events 없으면 need_events. place 특정 실패면 unresolved.
+        date는 review_schedule과 **동일 규칙** — CalendarSource 조회 날짜(없으면 오늘, KST),
+        events 명시 시 무시. 함수 스코프 내 `date`는 이 파라미터(모듈 date 타입은 미사용).
         """
-        events = await self._events_or_fetch(events)
+        events = await self._events_or_fetch(events, day=date)
         if not events:
             return SlotResult(
                 status="need_events",

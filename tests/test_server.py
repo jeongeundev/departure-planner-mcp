@@ -168,6 +168,29 @@ async def test_review_date_param_optional_with_description():
     assert any(s.get("format") == "date" for s in props["date"].get("anyOf", []))  # date 포맷
 
 
+async def test_find_slot_date_param_optional_with_description():
+    # C2 ④: find_available_slot도 review_schedule과 동일 규칙 — 옵셔널 date(additive).
+    tools = await _server().list_tools()
+    slot = next(t for t in tools if t.name == "find_available_slot")
+    props = slot.inputSchema["properties"]
+    assert "date" in props
+    assert "date" not in slot.inputSchema.get("required", [])  # 옵셔널
+    assert any(s.get("format") == "date" for s in props["date"].get("anyOf", []))
+
+
+async def test_bad_date_raises_explicit_error_no_silent_today():
+    # 잘못된 날짜 형식은 명시적 에러(ToolError) — 조용한 today 폴백 금지(두 도구 동일 규칙).
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    server = build_server(_EchoService())
+    with pytest.raises(ToolError):
+        await server.call_tool("review_schedule", {"date": "garbage"})
+    with pytest.raises(ToolError):
+        await server.call_tool(
+            "find_available_slot", {"place": "강남역", "duration_minutes": 60, "date": "13월"}
+        )
+
+
 class _EchoService:
     """도구 글루가 서비스로 인자를 제대로 넘기는지 검증용(쿼리 echo)."""
 
@@ -184,7 +207,10 @@ class _EchoService:
         # date는 C2에서 추가된 옵셔널 파라미터(인터페이스 미러링) — 계약·응답 불변.
         return Itinerary(status="need_events", message=start_from or "no-start")
 
-    async def find_available_slot(self, place, duration_minutes, events=None, buffer_minutes=None):
+    async def find_available_slot(
+        self, place, duration_minutes, events=None, buffer_minutes=None, date=None
+    ):
+        # date는 C2에서 추가된 옵셔널 파라미터(review_schedule과 동일 규칙, 인터페이스 미러링).
         return SlotResult(message=f"{place}:{duration_minutes}")
 
 
