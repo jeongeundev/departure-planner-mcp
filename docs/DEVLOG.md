@@ -477,3 +477,21 @@ refresh 둘 다 **Fernet 암호문**(`gAAAAA…`, 복호 왕복 OK, 평문 부�
 완료: PlayMCP 임시 등록 제거 · 카카오 콘솔 임시 Redirect URI 제거 · 테스트계정 앱 연결 해제(카카오
 토큰 원본 무효화) · 터널/서버 종료 · 개발용 SQLite DB 삭제 · `.env` 터널 종속 OAuth 키 정리(실키 4종
 보존, 다음 실행 익명). 진단 스크립트·터널 로그는 비커밋(scratch). **B→γ 전환의 라이브 종결.**
+
+## 2026-07-07 — C2 라이브 스모크: 톡캘린더 read — **kapi는 "서비스가 만든 일정"만 상세 공개** (읽기 전제 붕괴)
+
+**목표**: OAuth 인증(C1-4 완주 재현) 후 `review_schedule`(events 없이)로 톡캘린더 이벤트 자동 공급 → 타임라인. 검증 A(date 없이 오늘)/B(date=지정일)/C(좌표 유무). 인증·토큰 저장은 재확인 PASS(회원번호 `4977944420`·access/refresh Fernet 암호문·평문 부재·scopes=`talk_calendar`).
+
+**발견 C2 — [치명] kapi 목록/상세는 "우리 앱이 만든 일정"과 "구독 공개 캘린더"에만 풀 필드(id·title·location)를 주고, 그 외(사용자·타 서비스 생성)는 `time`만 준다.** 카카오 공식 문서 명시: *"서비스에서 만든 일정이 아닌 경우 일정 정보는 `time` 파라미터만 응답에 포함됩니다."* 소유·생성주체 기준이라 **scope로 못 바꾼다.**
+
+실측(라이브 원 JSON):
+- **검증 A(7/7, date 없이)** → `need_events`. 원 kapi 3건 = travel block 2(우리 API 생성 `created_by:…-mcp`·`type:travel_block`, 풀 필드 → 소스가 되먹임 방지로 제외) + **bare-time 1**(`{"time":{…}}`, id·title 없음 → 상세 조회·식별 불가라 client가 skip). → 오늘 실 일정 0.
+- **검증 B(date=2026-07-08)** → `ok` **1건**, 근데 그건 구독 캘린더 **"G2 : T1"(type `SUBSCRIBE`, T1 esports)** — location 없어 일정만 표시. **date=2026-07-09** → `need_events`. ⇒ **date 파라미터는 정상 라우팅**(그 날짜 창 조회), 다만 사용자 본인 일정은 time-only라 안 읽힘.
+- **검증 C(좌표)** → 읽을 수 있었던 어떤 이벤트에도 좌표 없음: 사용자 일정=내용 자체 부재(time만), 우리 생성 travel block=`location.name`만(lat/lon 없음), 구독분=location 없음.
+- **폴백 증명(엔진 정상)** → 명시 `events`(신림역·판교역, **좌표 없이 장소명만**)+`start_from` → 라이브 지오코딩→ODsay 경로→이동 타임라인 성공: *"16:15 🚶 신림역 → 판교역 (지하철 37분 · 여유 8분) / 경로: 신림-[2호선]-강남-[신분당선]-판교"*. **엔진·지오코딩·이동계산은 정상, 캘린더-읽기 공급만 막힘.**
+
+**MCP 등록분 명시(측정 조건)**: 이번 테스트 일정은 **손으로 앱에서 장소를 찍은 게 아니라 별개 톡캘린더 MCP(다른 카카오 앱)로 등록**한 것이다. 우리 앱 기준 "타 서비스 생성"이라 time-only가 되는 것이며, **실사용자가 앱에서 장소를 검색·선택한 경우도 문서상 동일**(우리 서비스 생성이 아니므로 time만) — 즉 두 경우 모두 우리 앱은 사용자 일정 상세를 못 읽는다. 검증 C의 "좌표 X"는 그래서 좌표 유무 이전에 **일정 내용 접근 자체가 불가**한 문제다.
+
+**함의(설계 분기)**: ADR-024/025의 티어1("톡캘린더 REST 읽어 하루 정리") 전제가 kapi 정책으로 막힌다. `RESEARCH-talkcalendar.md §6`의 "톡캘린더 REST = 장소·좌표 포함"은 **앱 생성 일정 기준의 오판**(→ 정정 필요). C2 코드(client/source/wiring, **366 green**·계약대로 동작)는 겨냥한 use case(사용자 캘린더 자동 읽기)엔 무력하나, **우리가 만든 travel block 되읽기(Phase D sync)·구독 캘린더 읽기**엔 그대로 유효. 방향(A: manual 티어0 유지·자동 read 폐기 / B: write 중심 피벗 — 우리가 만든 일정은 우리가 읽을 수 있음 / C: 재조사) 결정은 사용자 몫으로 보류. **읽기 자동화의 라이브 반증.**
+
+**후속 원샷(비대화형, 저장 토큰으로 `KakaoTalkCalendarClient` 직접 — 터널·PlayMCP 불요, OAuth는 C1-4 증명)**: ⓐ **read 파싱 확인** — client가 실 kapi를 정확히 파싱(7/7: 우리 생성 travel block 2건 `place=신도림역·coords=None`, 7/8: 구독 `G2:T1·place=None`, 7/9: 0건 — 사용자 MCP 등록분은 time-only라 전부 skip). ⓑ **write 검증 PASS(Option B 실현성 실증)** — 우리 앱으로 `POST /v2/api/calendar/create/event`(location{name·address·lat/lon} 명시) → **200·event_id** → 되읽기 시 **좌표 round-trip 성공**(`lat=37.4979·lon=127.0276`, client도 동일 파싱) → `DELETE` 200 정리(테스트 이벤트 잔존 없음). **우리가 만든 일정은 좌표까지 완전 read/write 가능**(talk_calendar 단일 스코프가 조회·생성·삭제 모두 커버). ⓒ **MCP 등록분 caveat(사용자 명시 요청)**: 이번 사용자 테스트 일정은 손으로 앱에서 장소를 찍은 게 아니라 **톡캘린더 MCP(타 앱)로 등록**한 것 → 우리 앱엔 time-only. 위 좌표 round-trip은 **우리 앱이 명시 좌표로 만든 일정** 기준이며, **실사용자가 앱에서 장소를 검색·선택한 일정은 우리가 아예 못 읽는다**(문서: 서비스 생성 아니면 time만) — 실사용자 앱 등록분과 결과가 다를 수 있음을 명시한다. **결론: 읽기=우리 생성분·구독분만 / 쓰기=우리 생성분 좌표까지 OK ⇒ Option B(write 중심) 기술 실현성 확인.**
