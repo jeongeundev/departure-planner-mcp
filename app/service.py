@@ -719,9 +719,11 @@ class TripService:
             cands, has_start=has_start, has_end=has_end, max_edges=_ROUTE_MAX_MATRIX_CALLS
         )
 
-        depart_eff = _as_naive_kst(depart_at) if depart_at is not None else self._clock()
-        finish_eff = _as_naive_kst(finish_by) if finish_by is not None else None
+        # now를 한 번만 읽어 depart 기본값으로 재사용한다 — depart_eff와 now를 각각 읽으면 실 클럭이
+        # 그 사이 수 µs 진행해 depart_eff < now가 되고 첫 leg가 거짓 '과거'로 찍힌다(E1-5 라이브 발견).
         now = self._clock()
+        depart_eff = _as_naive_kst(depart_at) if depart_at is not None else now
+        finish_eff = _as_naive_kst(finish_by) if finish_by is not None else None
 
         node_ref: dict[int, PlaceRef | None] = {START: start_ref, END: end_ref}
         node_ref.update({i: visit_refs[i] for i in range(len(visit_refs))})

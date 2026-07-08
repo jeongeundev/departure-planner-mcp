@@ -6,7 +6,7 @@
 
 import asyncio
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -1461,6 +1461,34 @@ async def test_route_with_start_and_end_anchors():
     )
     assert plan.timeline[0].kind.value == "travel"
     assert plan.timeline[0].origin.name == "집출발"
+
+
+async def test_route_default_depart_not_spuriously_past_with_advancing_clock():
+    # 실 클럭은 호출마다 진행 → depart_eff와 now를 각각 읽으면 depart_eff < now(µs)로 첫 leg가
+    # 거짓 '과거'가 된다(E1-5 라이브 발견). now를 한 번만 읽어 재사용하면 첫 leg가 정상 feasible.
+    class AdvancingClock:
+        def __init__(self, base):
+            self.t = base
+
+        def __call__(self):
+            v = self.t
+            self.t += timedelta(seconds=1)  # 매 호출 1초 진행
+            return v
+
+    geo = _route_geocoder({"A역": [RP_A], "B역": [RP_B], "집출발": [RP_HOME]})
+    svc = TripService(
+        geocoder=geo, router=CoordRouter(default=[_leg(19)]), weather=FakeWeather(),
+        clock=AdvancingClock(datetime(2026, 6, 29, 20, 0)),
+    )
+    svc._planner._matrix_pace_seconds = 0
+    plan = await svc.plan_route_schedule(
+        [RouteVisit(place="A역"), RouteVisit(place="B역")], start_from="집출발"
+    )
+    first_travel = plan.timeline[0]
+    assert first_travel.kind.value == "travel"
+    assert first_travel.feasible is True  # 거짓 '과거' 아님
+    assert first_travel.note is None
+    assert plan.feasible is True
 
 
 async def test_route_no_route_leg_shows_note_zero_advance():
