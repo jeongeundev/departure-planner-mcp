@@ -589,3 +589,39 @@ Postgres로 선행하되 프로덕션 사용은 V2·V3·V5 게이트 뒤**로 �
 443 경유 `HttpUserStore`)**를 사전 확정했다. C2 교훈("미실측에 구현을 걸지 않는다")·ADR-028 ④ 패턴(결정+
 게이트+사전 폴백)의 계승이다. **이번 P0 = 문서 정렬만(코드·pyproject·CI 변경 0)** — 어댑터 구현(P1)은 별도
 계획 승인 후.
+
+---
+
+## 2026-07-08 — V2 egress 실측: KC 컨테이너 → Supabase 풀러/REST 도달성 (ADR-029 V2 PASS)
+
+ADR-029는 Supabase를 프로덕션 UserStore로 **지금 결정**하되 프로덕션 투입은 egress 실측 게이트(V2/V3/V5)
+뒤로 묶었다. 그 V2를 실측했다. **핵심 함정을 먼저 못박자면 — 로컬에서 풀러 5432/6543·443이 다 열린다는 건
+DSN이 유효하다는 증명일 뿐, KC 배포 컨테이너의 아웃바운드를 증명하지 못한다**(Track A ≠ Track B). 그래서
+"KC 안에서 재는" 프로브가 필요했다.
+
+**방식 — throwaway 프로브.** 최종 배포가 아니라 일회성 확인이라, 앱 이미지 파이프라인(amd64 buildx →
+sandbox-off로 ghcr push → private 자격증명 → `:latest` 캐시)을 통째로 우회했다. 표준 라이브러리만 쓰는
+`probe.py`(TCP connect + Postgres SSLRequest `S` 확인 / HTTPS GET)를 **시크릿 0**(공개값만 하드코딩: 풀러
+host·project ref·port)으로 짜고, public GitHub repo(`jeongeundev/kc-egress-probe`)에 텍스트 2파일만 올려
+**PlayMCP in KC Git 소스 빌드**로 배포했다. 결과는 콘솔에 로그 뷰가 없어 HTTP `GET`으로 회수하도록 설계
+(기동 즉시 바인딩 + 측정은 백그라운드 스레드 → Knative readiness 통과).
+
+**함정 실현 — cold-start egress 갭.** 첫 `GET`은 **3종 모두 실패**했다: 6543/5432 = `ConnectionRefusedError`,
+443 = `URLError`. 여기서 "egress 차단"으로 단정할 뻔했으나 앞뒤가 안 맞았다 — 프로덕션 앱은 KC에서 ODsay·
+Kakao·KMA를 **443으로 정상 호출**하므로 443 아웃바운드 자체는 열려 있다. 게다가 `ConnectionRefusedError`는
+타임아웃(방화벽 드롭)이 아니라 **DNS는 풀렸고 TCP가 능동 거부(RST)** 된 것. 컨테이너가 지금은 warm이니
+`/rerun`(동기 재측정)을 때렸더니 **3종 모두 reachable**로 뒤집혔다. 즉 첫 all-fail은 **기동 직후 KC egress
+네트워킹(NAT/메시)이 준비되기 전에 백그라운드 스레드가 측정한 아티팩트**였다. warm 5회 연속 재측정도 전부
+reachable(connect RTT p50 ≈ 6543:5ms / 5432:5ms / 443:23ms, 첫 connect만 130~450ms 웜업 스파이크) —
+서울↔서울 intra-region다운 수 ms.
+
+**판정 = V2 PASS.** 6543/5432 도달 → **1순위(Supavisor 세션 모드 5432 직결·asyncpg 무설정) 채택**, 6543
+transaction은 슬롯 소진 시 폴백(ADR-029 ⓑ·`store_postgres.py` 현행 그대로). 443도 도달하나 **Plan B(PostgREST
+443)는 불필요**. `SELECT 1` 인증 쿼리 RTT는 DSN·비번이 필요해 이 no-secret 프로브 범위 밖 → **V3/V5(자격증명
+단계)로 이월**. 겸사겸사 **V1 콘솔 재실측**도 확정: 무상 채널 등록 화면에 런타임 env 필드·시크릿 주입·볼륨·
+stdout 로그 뷰가 **모두 없음** → ⓕ는 키 **굽기·private 이미지** 현행 유지(런타임 주입 전환 불가).
+
+**앱에 남긴 실질 함의(신규).** cold-start egress 갭 → `PostgresUserStore` 풀을 **기동/import 시점에 eager
+connect하면 첫 요청이 깨질 수 있다.** asyncpg 지연 연결 + 재시도로 두거나 readiness 이후 첫 연결이 되게 해야
+안전하다. 무상태 읽기 앱(V1)엔 없던, DB 도입으로 새로 생긴 리스크다. 프로브 repo·KC 서비스는 측정 후 teardown.
+

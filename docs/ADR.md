@@ -221,7 +221,7 @@
 
 | 후보 | 서울 | R1/R2 | 채널 도달성 | pause/가용성 | 백업 | 비용 | 판정 |
 |---|---|---|---|---|---|---|---|
-| **Supabase Pro** | ✅ | ✅ | 풀러 IPv4 — TCP **미실측(V2)**·443 Plan B | no-pause | 일 7d | $25/mo | **채택** |
+| **Supabase Pro** | ✅ | ✅ | 풀러 IPv4 — **5432/6543·443 도달 실측(V2 PASS, 2026-07-08)** | no-pause | 일 7d | $25/mo | **채택** |
 | Supabase Free | ✅ | ✅ | 상동 | ⚠️ ~1주 무활동 pause=전면 장애 | 없음 | 0 | 베타 한정+외부 keep-alive |
 | KC 관리형 PG | ✅ | ✅ | **미검증**(VPC 격리 — 무상 채널 도달·공개 엔드포인트 미확인) | ✅ | ✅ | ≈178,560원/mo+스토리지(5×+) | 기각(비용+도달성·at-rest 암호화 미검증) |
 | SQLite+Litestream | n/a | ⚠️ 단일 writer·비동기 복제 손실 창 | 볼륨·restore-on-boot 전제 — 채널에 볼륨 미관측 | 재기동 복원 의존 | 객체스토리지 | 저 | 기각(채널이 전제 미충족) |
@@ -229,8 +229,8 @@
 | SQLite(현행) | n/a | ❌ FS 휘발·비공유 | — | — | — | 0 | 개발 전용(ADR-026 ⓕ) |
 
 - **검증 게이트 (구현 선행 가능·프로덕션 사용은 게이트 뒤 — C2 교훈 "미실측에 구현을 걸지 않는다")**: 어댑터 코드는 로컬 Postgres로 완결 검증 가능하므로 egress 실측 전 **선행 구현 허용**. 단 **프로덕션 사용(실 배포 투입)은 V2·V3·V5 통과 후**로 한정한다.
-  - **V1 콘솔 재실측**(D6 Track2 편승): 재등록 화면의 런타임 env 필드·볼륨·로그 뷰 유무 → 결과를 본 ADR **갱신**으로 기록(env 필드 있으면 ⓕ를 굽기→주입으로 전환).
-  - **V2 egress 실측**: 배포 컨테이너에서 풀러 host TCP **5432·6543** + `https://<proj>.supabase.co`(**443**, 401=도달) 3종 probe + RTT(connect+`SELECT 1` p50/p95). 3종 모두 실패해야만 결정 재개.
+  - **V1 콘솔 재실측**(D6 Track2 편승): 재등록 화면의 런타임 env 필드·볼륨·로그 뷰 유무 → 결과를 본 ADR **갱신**으로 기록(env 필드 있으면 ⓕ를 굽기→주입으로 전환). → **실측(2026-07-08, PlayMCP in KC Git 소스 빌드 throwaway probe)**: 콘솔에 런타임 env 필드·시크릿 주입·볼륨·stdout 로그 뷰 **모두 없음**(무상 채널 한정) → 프로브 결과는 HTTP GET으로 회수. ⓕ **현행 유지**(키 **굽기**·private 이미지) — 런타임 주입 전환 불가.
+  - **V2 egress 실측**: 배포 컨테이너에서 풀러 host TCP **5432·6543** + `https://<proj>.supabase.co`(**443**, 401=도달) 3종 probe + RTT(connect+`SELECT 1` p50/p95). 3종 모두 실패해야만 결정 재개. → **PASS(2026-07-08, throwaway egress probe·시크릿 0)**: warm 상태 **6543·5432·443 3종 모두 reachable**(connect RTT p50 ≈ 5/5/23ms, 서울↔서울 intra-region). **주경로 = 세션 모드 5432**(ⓑ·구현 유지)·6543 transaction은 슬롯 소진 시 폴백 → **Plan B(PostgREST 443) 불필요**. ⚠️ **cold-start egress 갭**: 기동 직후엔 KC egress 네트워킹 미준비로 3종 다 `ConnectionRefusedError`(첫 all-fail은 아티팩트, warm 재측정서 정상) → `PostgresUserStore` 풀 **기동 시점 eager connect 금지**(asyncpg 지연 연결·재시도 유지). `SELECT 1` 인증 쿼리 RTT는 no-secret probe 범위 밖 → **V3/V5(자격증명 단계)로 이월**.
   - **V3 프로젝트 확인**: 서울 리전(`ap-northeast-2` 풀러 host)·전용 롤/스키마·PostgREST exposed schemas 제외·TLS 강제.
   - **V4**(Free 채택 시): keep-alive cron 동작 + 1주 방치 무pause.
   - **V5**: 계약 테스트 양 어댑터 green(저장값 평문 부재·동시 consume 포함).
