@@ -105,6 +105,8 @@
 - **D6 — 라이브 E2E + 문서 + PlayMCP 재등록**(본인 계정 4977944420 + 전용 [TEST] 서브캘린더):
   - [x] **Track1 — kapi write E2E**(2026-07-08, direct-kakao 경량 토큰, PlayMCP 불요): ①get-or-create 멱등 ②create 좌표/name-only round-trip ③sync skip=2/update=1(delete+create)/fetch 되먹임 제외 0 ④**update round-trip PASS(event_id 보존·reminders 생존, B-결정 게이트)** ⑤병합 dedup — **전부 PASS**, teardown 잔존 0(delete/event×3+delete/calendar×1). **update-in-place 플래그 on 코드 반영**(sig-diff=update 주경로·delete+create 폴백, `KakaoTalkCalendarError`만 폴백; 417 green). 상세=DEVLOG(2026-07-08).
   - [ ] **Track2 — PlayMCP 재등록**(별도, 미진행): auth 빌드(write 2도구+OAuth) 배포+재등록+MCP 루프 검증. ⚠️ **진입 전 심사 리드타임 확인**(마감 대비 역산, 사용자 지시). ~~+ 배포 시 ADR-029 V1·V2 동반~~ **→ V1·V2는 throwaway egress probe(PlayMCP in KC Git 소스 빌드)로 선행 완료(2026-07-08, Track2 재등록과 분리) — 결과 ADR-029 갱신·DEVLOG.**
+    - [x] **재등록 전 외부 관점 최종 리뷰**(2026-07-08): 심사 리스크 A/제품 UX B 양축, SDK 스키마 덤프 근거 — **Critical 0 → GO**. 즉시 수정 2건(`bf5a70b`, 494 green): **A-1** 입력 모델 docstring이 inputSchema `$defs`로 공개 유출("구글 캘린더 매핑"·ADR 참조 → 영문 안전 설명 교체·내부 노트 `#` 주석 이동) · **A-2** desc 3건 UTF-8 1,030~1,066B → **1,013/993/1,014B** 압축(1,024 한도 바이트 해석 리스크 제거·계약 의미/트리거/테스트 문구 불변). 상세·잔여 리스크 목록 = DEVLOG(2026-07-08).
+    - [ ] 제출 전 잔여: **MCP Inspector 8도구 auth 빌드 재점검**(기록이 5도구 시절) · **Supabase V3/V5·`SELECT 1` RTT**(아래 미결 이월) · 배포 후 **등록 구성 e2e warm p99 실측**(현 PASS 수치는 로컬 익명 경로) · "정보 불러오기" 성공 확인 · (제품 결정) 익명 6도구 빌드 병행 등록 여부·ODsay 429 degrade(발견 8 v1.2).
 - **각 subphase: TDD → gate(pytest·ruff·읽기5도구 계약 diff 0·익명 회귀 0) → conventional commit.** 세부 계획서 = `~/.claude/plans/progress-adr-027-architecture-claude-md-radiant-rabin.md`.
 
 ### Phase E1 — `plan_route_schedule` (착수·read-only 추천, ADR-030) `feat/route-planning`(D 위 스택) — 상세 `docs/ideas/route-planning.md`

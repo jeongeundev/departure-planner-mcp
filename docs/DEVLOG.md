@@ -731,3 +731,45 @@ pacing = `(ceil(실측간선/wave_size=4) − 1) × 1.5s`. `edge_union`은 top-1
 `self._route_max_matrix_calls` 사용. 테스트: N=6 예산 증명 ≤16→≤8 갱신 + 주입 테스트(예산 16>8 실측 간선 증명)
 추가. **492 green·ruff clean·계약 drift 0**(inputSchema/description/annotations 불변 — 내부 상수). pace/wave 불변.
 측정 스크립트 3종은 스크래치패드 격리·비커밋(라이브 검증 안전 규칙).
+
+## 2026-07-08 — D6 Track2 재등록 직전 외부 관점 최종 리뷰 → A-1/A-2 즉시 수정
+
+재등록 제출 전, 프로젝트를 처음 보는 외부 리뷰어 관점(설계 의도 방어 금지·현재 결과물만)으로
+**A. 심사 통과 리스크 / B. 제품·UX 리스크** 최종 리뷰를 수행. 코드 정독 + **SDK `list_tools()`가
+실제 생성하는 스키마 덤프**를 근거로 판정. 결과 **Critical 0 · Major 10 · Minor 7 → GO**
+(단 A-1/A-2는 제출 전 수정 강력 권고 → 즉시 수정, 커밋 `bf5a70b`).
+
+### 발견 A-1 — pydantic 클래스 docstring이 inputSchema로 공개 유출 (신규)
+
+입력 모델 `ScheduleEvent`·`RouteVisit`의 docstring이 스키마 `$defs.description`으로 그대로 나가
+4개 도구(review/find_slot/sync/plan_route)의 공개 계약에 **"구글 캘린더 이벤트에 매핑"·API 필드
+매핑 설명·"(ADR-012)"·"(ADR-030 ⓕ)"** 가 노출되고 있었다. 카카오 제출물에 구글 캘린더 매핑
+문구는 오해·수정요청 소지. **맹점**: E1-6 audit의 "계약 drift 0"은 스키마 *불변성*만 검사했지
+노출되는 *내용* 자체는 본 적이 없었다. 조치 = docstring을 공개 안전한 영문 한 줄로 교체, 내부
+노트는 `#` 주석으로 이동 + "docstring은 inputSchema로 공개 노출 — 내부 참조 금지" 재발 방지
+경고를 주석에 명기. (출력 모델 docstring의 outputSchema 노출은 Minor로 미조치 — 필요 시 동일 방식.)
+
+### 발견 A-2 — description 1,024 한도: 문자 기준 통과·바이트 기준 3건 초과 (신규)
+
+`plan_departure`/`review_schedule`/`plan_route_schedule` = 1,020/1,019/1,022자로 문서상 단위
+("자")로는 통과지만 **UTF-8 바이트로는 1,030/1,061/1,066B로 초과**. 집행 단위는 미확인이고,
+결정적으로 **R2에서 1,019자로 압축한 이후 버전은 재등록 없이 KC 재배포만 해서 현재 길이가
+"정보 불러오기"를 통과한 실적이 없다**(2026-07-01 임시 등록본은 그 이전 짧은 설명). 조치 =
+군더더기만 걷어내 **1,013/993/1,014B**로 압축 — 계약 의미·언제 호출/비호출·한국어 트리거·
+테스트 검사 문구("briefing"·"calendar_suggestion"·"never invent"·"ask"·"first event"·
+"`display`"+"verbatim" 등) 전부 보존.
+
+### 검증 게이트
+
+SDK 덤프 전수 검증: 익명 6/auth 8 유지 · 전 도구 desc ≤1,024B · 이름·설명·스키마에 kakao 부재 ·
+스키마에 ADR·구글 문구 부재 · annotations 5종 불변 · inputSchema 구조 불변. **494 green·ruff clean.**
+`fix(server):` 커밋 후 푸시.
+
+### 리뷰 잔여 (미조치 — 우선순위 판단은 사용자)
+
+- **A-4** 등록 구성(auth+KC+Supabase+kapi) e2e warm p99 미실측 — 지금까지 PASS 수치는 로컬 익명 경로.
+- **A-8** MCP Inspector 점검 기록이 5도구 시절 — 8도구 auth 빌드로 재실행 필요.
+- **A-3** avg 100ms 구조적 미달(기존 수용 리스크) — 반려 대비 해명만 정리.
+- **A-5/A-6** cold-start 첫 호출 >3s·연속 테스트 시 ODsay 총량 429(발견 8) — 심사 채팅 테스트 시 유의.
+- **B-1** auth 빌드 단일 등록이면 읽기 도구까지 OAuth 벽 — 익명 빌드 병행 등록(KC 인당 2대)은 제품 결정.
+- **B-2** ODsay 장애·봉투 429가 raw 에러로 노출 — degrade는 발견 8 v1.2 예고 그대로 미구현.
