@@ -64,12 +64,10 @@ class PlaceResult(BaseModel):
     disclaimer: str = DISCLAIMER
 
 
+# weather=None의 사유를 응답상 구분해 호스트 LLM이 재시도/안내를 판단하게 한다(ADR-010/011).
 class WeatherStatus(str, Enum):
-    """날씨 조회 결과 사유 — weather=None일 때 '왜 없는지'를 구분한다(ADR-010/011).
-
-    지평 밖(확실히 예보 없음)과 일시 조회 실패(재시도하면 나올 수 있음)를
-    응답상 구분해, 호스트 LLM이 재시도/안내를 판단할 수 있게 한다.
-    """
+    """Why weather is None: distinguishes 'no forecast exists' (out of horizon) from a
+    transient lookup failure (retryable), so the host can decide whether to retry or explain."""
 
     AVAILABLE = "available"  # 예보 슬롯 있음(weather 값 존재)
     OUT_OF_HORIZON = "out_of_horizon"  # 예보 지평 밖·슬롯 없음(확실히 없음, 날조 금지)
@@ -77,8 +75,9 @@ class WeatherStatus(str, Enum):
     UNREMARKABLE = "unremarkable"  # 조회 성공했으나 특이사항 없어 생략(ADR-016, plan_departure 한정)
 
 
+# 안내용 — 추천 출발시각에 가산하지 않는다(ADR-007).
 class WeatherInfo(BaseModel):
-    """단기예보 한 슬롯 (안내용, 가산 아님 — ADR-007)."""
+    """One short-term forecast slot (informational)."""
 
     fcst_time: str  # YYYYMMDD HHMM (예보 슬롯)
     precip_prob: int | None = None  # POP %
@@ -123,12 +122,10 @@ class RouteOption(BaseModel):
     transit_intervals: tuple[int, ...] = ()
 
 
+# 서버는 직접 등록하지 않는다(읽기전용) — 등록은 호스트·캘린더 도구의 몫(ADR-012/017 소스/엔진 분리).
 class CalendarSuggestion(BaseModel):
-    """호스트가 세션에 있는 캘린더 도구로 일정/알림 등록을 제안할 수 있는 재료.
-
-    서버가 직접 등록하지 않는다(무상태·읽기전용) — 캘린더 등록은 호스트와 캘린더 도구의
-    몫이다(ADR-012 소스/엔진 분리의 연장, ADR-017). 필드는 캘린더 이벤트에 매핑되게 명명.
-    """
+    """Material a host can use to offer registering an event or reminder via its own
+    calendar tool. The server does not register anything itself."""
 
     title: str
     start: KstDateTime
@@ -189,11 +186,12 @@ class TravelBlockDraft(BaseModel):
     reminders: list[int] | None = None  # 분단위 알림(예 [0]=출발 알림), 최대 2
 
 
+# 멱등 카운트: sig 동일=skip / 다름=delete+create(updated). count는 source가, status·message·
+# briefing은 service가 채운다.
 class TravelSyncResult(BaseModel):
-    """sync_travel_blocks 결과 요약(멱등 카운트). 동일=skip / 다름=delete+create(updated).
+    """sync_travel_blocks summary — idempotent upsert counts.
 
-    status: synced(수행) | not_linked(캘린더 미연결) | need_events(정리할 일정 없음). count는
-    source(upsert)가 채우고, status·message·briefing은 service(오케스트레이션)가 얹는다.
+    status: synced | not_linked (calendar not connected) | need_events (nothing to sync).
     """
 
     status: str = "synced"
@@ -207,10 +205,10 @@ class TravelSyncResult(BaseModel):
 
 
 class CreateEventResult(BaseModel):
-    """create_calendar_event 응답 — 등록 확인 + 장소 해소 결과(ADR-028 ②).
+    """create_calendar_event response — registration confirmation plus place resolution.
 
-    status: created(등록됨) | not_linked(캘린더 미연결). place가 모호해 좌표를 못 붙이면
-    name_only=True로 이름만 등록하고 candidates로 사용자 확인을 유도한다(등록 자체는 성공).
+    status: created | not_linked (calendar not connected). If the place is ambiguous the
+    event is still registered by name (name_only=True) with candidates for the user to confirm.
     """
 
     status: str = "created"
@@ -244,13 +242,11 @@ class TimelineKind(str, Enum):
     TRAVEL = "travel"
 
 
+# ItineraryItem이 '일정+직전 이동'을 한 칸에 묶는 반면, 이 평면 표현은 이동·일정을 시간순으로
+# 펼친다(ADR-025 ⓕ). display 렌더러 존속 — 대체가 아닌 추가 데이터 계층.
 class TimelineItem(BaseModel):
-    """review_schedule 타임라인의 한 칸 — 일정(schedule) 또는 이동(travel), 시간순 병합.
-
-    ItineraryItem이 '일정 + 직전 이동'을 한 칸에 묶는 반면, TimelineItem[]은 이동과 일정을
-    시간순으로 펼친 평면 표현이다(ADR-025 ⓕ) — LLM·자동화가 문자열 파싱 없이 소비한다.
-    `itinerary_display` 렌더러는 그대로 존속하며, 이 모델은 대체가 아닌 추가 데이터 계층이다.
-    """
+    """One row of a schedule timeline — either a schedule (appointment) or a travel leg,
+    merged in time order, so it can be consumed without parsing display strings."""
 
     kind: TimelineKind
     start: KstDateTime  # travel=출발시각 / schedule=일정 시작(도착 목표)
@@ -281,11 +277,12 @@ class RouteAlternative(BaseModel):
 
 
 class RoutePlan(BaseModel):
-    """plan_route_schedule 응답 — 방문 후보 → 동선 최적 순서 + 타임라인 추천(read-only).
+    """plan_route_schedule response — a low-travel visit order plus a timeline (read-only).
 
-    status: ok(추천) | need_places(방문 2곳 미만) | too_many_places(6곳 초과) |
-    unresolved(장소 단일특정 실패 — 부분 계획 없이 되묻기, ADR-030 ⓔ). 서버는 등록하지
-    않는다 — calendar_suggestions는 호스트가 승인 후 create_calendar_event로 등록할 재료다.
+    status: ok | need_places (fewer than 2 places) | too_many_places (more than 6) |
+    unresolved (a place could not be pinned down — asks again instead of a partial plan).
+    The server does not register anything; calendar_suggestions are material for the host to
+    register via create_calendar_event after the user approves.
     """
 
     status: str = "ok"
