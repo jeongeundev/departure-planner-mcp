@@ -418,25 +418,55 @@ def create_service(
     )
 
 
+async def _create_user_store():
+    """`USERSTORE_DB_URL` 토글로 프로덕션(Postgres)·개발(SQLite) 어댑터를 고른다(ADR-029 ⓓ).
+
+    OAuth AS(create_auth_wiring) 문맥에서만 호출되며, `MCP_TOKEN_CIPHER_KEY`는 호출 전
+    required 검증을 통과한 상태다. **현재 이벤트 루프에서** 연다(연결이 생성 루프에 귀속되므로
+    반드시 serve와 동일 루프, ADR-026 ⓕ).
+
+    - `USERSTORE_DB_URL` 있음 → `PostgresUserStore`(프로덕션). asyncpg는 이 경로에서만 지연 import.
+    - 없음 + `USERSTORE_ALLOW_SQLITE` 미설정 → RuntimeError(개발 store의 무언 프로덕션 투입 차단).
+    - 없음 + `USERSTORE_ALLOW_SQLITE=1` → `SqliteUserStore`(개발/터널 E2E 한정).
+    """
+    from app.auth.crypto import TokenCipher
+
+    cipher = TokenCipher(os.environ["MCP_TOKEN_CIPHER_KEY"])
+    db_url = os.environ.get("USERSTORE_DB_URL")
+    if db_url:
+        from app.store_postgres import PostgresUserStore  # asyncpg는 이 경로에서만 import
+
+        return await PostgresUserStore.create(db_url, cipher=cipher)
+    if os.environ.get("USERSTORE_ALLOW_SQLITE", "").strip().lower() not in {"1", "true", "yes", "on"}:
+        raise RuntimeError(
+            "USERSTORE_DB_URL이 설정되지 않았습니다 — 프로덕션은 Postgres URL 필수(ADR-029). "
+            "개발/터널 E2E는 USERSTORE_ALLOW_SQLITE=1로 명시 허용하세요."
+        )
+    from app.store import SqliteUserStore
+
+    return await SqliteUserStore.create(
+        os.environ.get("USERSTORE_DB_PATH", "userstore.db"), cipher=cipher
+    )
+
+
 async def create_auth_wiring() -> AuthWiring | None:
     """OAuth env가 있으면 AS를 조립(env→provider)하고, 없으면 None(익명 모드 유지).
 
     토글 = `MCP_ISSUER_URL` 존재. 설정 시 나머지 필수 키를 강제한다(누락은 RuntimeError로
-    조기 실패). 개발용 `SqliteUserStore`를 **현재 이벤트 루프에서** 연다 — aiosqlite 연결은
-    생성 루프에 귀속되므로, 반드시 serve와 동일한 루프에서 호출해야 한다(main의 단일 루프, ⓕ).
+    조기 실패). UserStore는 `_create_user_store`가 `USERSTORE_DB_URL`로 프로덕션(Postgres)·
+    개발(SQLite)을 고른다(ADR-029 ⓓ) — 연결은 **현재 이벤트 루프**에서 열리므로 반드시 serve와
+    동일 루프에서 호출한다(main의 단일 루프, ⓕ).
     카카오 client_id=REST 키(로그인), 우리 AS client_id/secret=정적 단일 client(스모크 §90).
     """
     issuer = os.environ.get("MCP_ISSUER_URL")
     if not issuer:
         return None
 
-    from app.auth.crypto import TokenCipher
     from app.auth.provider import KakaoOAuthProvider
     from app.auth.tokens import AccessTokenIssuer
     from app.services.kakao_oauth_client import KakaoOAuthClient
     from app.services.talk_calendar_client import KakaoTalkCalendarClient
     from app.services.talk_calendar_source import KakaoTalkCalendarSource
-    from app.store import SqliteUserStore
 
     required = (
         "MCP_OAUTH_CLIENT_ID", "MCP_OAUTH_CLIENT_SECRET", "MCP_JWT_SECRET", "MCP_JWT_KID",
@@ -454,10 +484,7 @@ async def create_auth_wiring() -> AuthWiring | None:
         issuer=issuer,
         kid=os.environ["MCP_JWT_KID"],
     )
-    store = await SqliteUserStore.create(
-        os.environ.get("USERSTORE_DB_PATH", "userstore.db"),
-        cipher=TokenCipher(os.environ["MCP_TOKEN_CIPHER_KEY"]),
-    )
+    store = await _create_user_store()  # USERSTORE_DB_URL 토글(Postgres/SQLite, ADR-029 ⓓ)
     # 카카오 OAuth client는 provider(토큰 교환·refresh)와 calendar_source(만료 refresh)가 공유한다.
     kakao_oauth = KakaoOAuthClient(os.environ["KAKAO_REST_KEY"], os.environ["KAKAO_CLIENT_SECRET"])
     provider = KakaoOAuthProvider(
