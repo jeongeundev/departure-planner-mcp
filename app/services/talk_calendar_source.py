@@ -180,6 +180,12 @@ class KakaoTalkCalendarSource:
         access = await self._require_access()
         calendar_id = await self._travel_calendar_id(access)
         start, end = self._window(day)
+        # 조회 창을 blocks 실제 [depart, arrive]까지 넓힌다: day 창(또는 오늘) 밖의 블록(events가
+        # 다른 날짜·자정 넘김 depart)도 index에 잡혀 멱등이 유지된다(안 넓히면 매 호출 재create).
+        # 잔존 정리 scope는 아래 [min depart, max arrive] 그대로라 창 확장이 오삭제를 부르지 않는다.
+        if blocks:
+            start = min(start, min(b.depart for b in blocks))
+            end = max(end, max(b.arrive for b in blocks))
         existing = await self._client.fetch_events(
             access, start=start, end=end, calendar_id=calendar_id
         )

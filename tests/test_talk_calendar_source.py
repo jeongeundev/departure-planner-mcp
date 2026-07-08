@@ -86,12 +86,14 @@ class _FakeClient:
         calendars: list[CalendarSummary] | None = None,
         update_error: Exception | None = None,
         delete_error: Exception | None = None,
+        window_filter: bool = False,
     ) -> None:
         self._events = events or []
         self._error = error
         self._calendars = list(calendars) if calendars is not None else []
         self._update_error = update_error  # update_event가 던질 예외(폴백 경로 테스트용)
         self._delete_error = delete_error  # delete_event가 던질 예외(폴백 not-found 관용 테스트용)
+        self._window_filter = window_filter  # True면 실 kapi from/to 조회 필터 재현(멱등 window 검증)
         self.calls: list[dict] = []
         self.created: list[dict] = []
         self.deleted: list[str] = []
@@ -104,6 +106,8 @@ class _FakeClient:
         )
         if self._error:
             raise KakaoTalkCalendarError("no permission", status=403)
+        if self._window_filter:  # 실 kapi from/to 필터 재현(가장 엄격: start_at ∈ [from, to))
+            return [e for e in self._events if e.start is not None and start <= e.start < end]
         return self._events
 
     async def create_event(
@@ -706,3 +710,51 @@ async def test_upsert_no_auth_raises():
     with _as_user(None):
         with pytest.raises(CalendarNotLinkedError):
             await _source(client=_FakeClient()).upsert_travel_blocks(date(2026, 7, 7), [_draft()])
+
+
+# --- 멱등 window: 조회 창이 blocks 실제 범위(다른 날짜·자정 넘김 depart)를 덮어야 함 --------------
+
+
+async def _synced_existing(block, *, eid="TB1"):
+    """block을 실제 upsert했을 때 심어지는 기존 travel block(start=depart, 심어진 태그 description).
+
+    2차 sync가 이 블록을 index로 잡아 skip하는지(멱등)를 재현하기 위한 fixture다.
+    """
+    desc = await _created_description(block)
+    return _cal_event(
+        eid, title=block.title, start=block.depart, end=block.arrive, description=desc
+    )
+
+
+async def test_upsert_idempotent_when_events_next_day_and_date_omitted():
+    # 이슈 1: 내일(7/8) 일정 + date 생략. clock은 오늘(7/7)이라 _window(None)=오늘 → 조회 창을
+    # blocks 범위로 넓히지 않으면 내일 블록이 창 밖 → 못 찾고 매 호출 재create(멱등 위반).
+    block = _draft(
+        depart=datetime(2026, 7, 8, 13, 0),
+        arrive=datetime(2026, 7, 8, 14, 0),
+        target_title="내일 미팅",
+        target_start=datetime(2026, 7, 8, 14, 0),
+    )
+    existing = await _synced_existing(block)
+    client = _FakeClient(events=[existing], calendars=[_SUB], window_filter=True)
+    with _as_user("778899"):
+        result = await _source(client=client).upsert_travel_blocks(None, [block])  # date 생략
+    assert (result.created, result.skipped) == (0, 1)  # 재호출 = skip(중복 생성 없음)
+    assert client.created == []
+
+
+async def test_upsert_idempotent_when_depart_crosses_midnight_to_prev_day():
+    # 이슈 2: 자정 직후(7/8 00:10) 일정의 depart가 전날(7/7 23:40)로 넘어감. date=7/8 재sync 시
+    # _window(7/8)만으론 전날 depart가 창 밖 → 못 찾음. blocks 범위로 확장해 기존 블록을 찾는다.
+    block = _draft(
+        depart=datetime(2026, 7, 7, 23, 40),
+        arrive=datetime(2026, 7, 8, 0, 10),
+        target_title="자정 직후 미팅",
+        target_start=datetime(2026, 7, 8, 0, 10),
+    )
+    existing = await _synced_existing(block)
+    client = _FakeClient(events=[existing], calendars=[_SUB], window_filter=True)
+    with _as_user("778899"):
+        result = await _source(client=client).upsert_travel_blocks(date(2026, 7, 8), [block])
+    assert (result.created, result.skipped) == (0, 1)  # 전날 depart 블록도 찾아 skip
+    assert client.created == []
