@@ -112,11 +112,11 @@
 - **핵심 결정(ADR-030)**: 2단계 하이브리드 매트릭스(하버사인 top-K→간선 합집합만 ODsay 실측)·콜 예산 `MAX_MATRIX_CALLS=16`(N=6+s+e 최악 21콜 SLA 위협 차단)·raw 경로 캐시(planner)·전방 체이닝(`도착=출발+여유+이동`)·unresolved 전량 되묻기(D3 name-only와 구분)·상한 6·**익명+auth 양쪽 노출**(읽기 6/auth 8).
 - **방향 B 연계(ADR-027 ⓖ)**: 추천 계획을 사용자 승인 시 **등록 창구(`create_calendar_event`)로 등록**해 read/정리/알림 흐름에 진입 — E3+가 방향 B에서 더 중심적 경로.
 - **Subphase(각: TDD → gate[pytest 무수정+ruff+계약 diff 0+익명 회귀 0] → conventional commit)**:
-  - [ ] **E1-0 docs**: ADR-030 + PROGRESS + route-planning.md. `docs(adr):`
-  - [ ] **E1-1 `engine/routing.py`**: haversine·candidate_orders(top-K)·edge_union(예산)·rank_orders(실측 재평가)·chain_schedule(전방 체이닝). `feat(engine):`
-  - [ ] **E1-2 planner 매트릭스**: 좌표쌍 raw 캐시 + matrix_leg/matrix_legs 병렬. `feat(planner):`
-  - [ ] **E1-3 models+service+briefing/display**: RouteVisit·RoutePlan·RouteAlternative + plan_route_schedule 오케스트레이션. `feat(service):`
-  - [ ] **E1-4 server 배선**: 도구 노출(EXPECTED_TOOL_NAMES 6)·계약 테스트 3건 갱신(len 5→6·7→8). `feat(server):`
+  - [x] **E1-0 docs**: ADR-030 + PROGRESS + route-planning.md. `docs(adr):`(cdeed4a)
+  - [x] **E1-1 `engine/routing.py`**: haversine·candidate_orders(top-K)·edge_union(예산)·rank_orders(실측 재평가)·chain_schedule(전방 체이닝). `feat(engine):`(25cba08) — +20 tests.
+  - [x] **E1-2 planner 매트릭스**: 좌표쌍 raw 캐시 + matrix_leg/matrix_legs 병렬. `feat(planner):`(a125b5d) — +5 tests.
+  - [x] **E1-3 models+service+briefing/display**: RouteVisit·RoutePlan·RouteAlternative + plan_route_schedule 오케스트레이션. `feat(service):`(6c6b828) — +17 tests.
+  - [x] **E1-4 server 배선**: 도구 노출(EXPECTED_TOOL_NAMES 6)·계약 테스트 3건 갱신(len 5→6·7→8). `feat(server):`(35179d0) + N=6 콜 예산 증명(7bd64bd) — +3 tests. **480 green·ruff clean·기존 5+2 도구 계약 diff 0·익명 회귀 0.**
   - [ ] **E1-5 라이브 스모크** ⚠️실행 전 보고: 실 ODsay 콜 수·SLA 실측. `docs:`
 - **E2(미착수)**: E1 엔진 유지 + CalendarSource 연결(우리 등록분·구독분 read 범위, ADR-027) — seam만 E1에 남김.
 
