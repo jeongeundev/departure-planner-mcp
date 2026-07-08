@@ -157,6 +157,8 @@
 - [x] ODsay 허용 IP — **추가 등록 불필요**(ODsay 회신 확인). 현재 `210.109.82.101` 등록·인증 통과 상태로 충분.
 - [x] API 키 3종 발급·`.env` 반영(ODsay·카카오 로컬·기상청 단기예보).
 - [x] ghcr PAT(`write:packages`)·KC 콘솔 등록.
+- [ ] **Supabase keep-alive** — `.github/workflows/supabase-keepalive.yml`(2일 주기 `SELECT 1`). 필요: ① repo secret `SUPABASE_KEEPALIVE_DSN`(최소권한 롤·`?sslmode=require`) 등록 ② **schedule은 기본 브랜치(main)에서만 발화** → 배포 전 이 워크플로를 main에 올리거나 `workflow_dispatch` 수동 실행. cron이 **단일 실패점**이므로 ⇒
+- [ ] **[운영 메모] 심사·데모 직전 Supabase 생존 수동 확인**(Free pause 방지 이중화) — 대시보드 active 확인 또는 keep-alive 워크플로 `workflow_dispatch` 1회 실행. 공개 "전체 공개" 전환 시 **Pro 승격**(no-pause)로 이 리스크 소멸.
 
 ## 명령어
 - 테스트: `.venv/bin/pytest -q`
