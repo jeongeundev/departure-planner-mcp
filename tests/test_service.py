@@ -1472,3 +1472,29 @@ async def test_route_no_route_leg_shows_note_zero_advance():
     travel = [t for t in plan.timeline if t.kind.value == "travel"][0]
     assert travel.leg is None and travel.note == NO_ROUTE_NOTE
     assert travel.start == travel.end  # 0분 전진
+
+
+async def test_route_n6_worst_case_respects_call_budget():
+    # 콜 수 증명(ADR-030 ⓑ): N=6 + start + end 최악 케이스에서도 ODsay 콜 ≤ MAX_MATRIX_CALLS(16),
+    # 좌표쌍당 최대 1회(캐시·dedup) — 타임라인 조립은 캐시된 leg만 써 추가 콜 0.
+    pts = {
+        "V0": PlaceRef(name="V0", x=127.00, y=37.50),
+        "V1": PlaceRef(name="V1", x=127.03, y=37.55),
+        "V2": PlaceRef(name="V2", x=127.08, y=37.52),
+        "V3": PlaceRef(name="V3", x=127.05, y=37.48),
+        "V4": PlaceRef(name="V4", x=127.10, y=37.58),
+        "V5": PlaceRef(name="V5", x=127.02, y=37.60),
+        "HOME": PlaceRef(name="HOME", x=126.98, y=37.51),
+        "END": PlaceRef(name="END", x=127.12, y=37.45),
+    }
+    geo = FakeGeocoder({name: [ref] for name, ref in pts.items()})
+    router = CoordRouter(default=[_leg(20)])
+    svc = _service(geocoder=geo, router=router)
+    plan = await svc.plan_route_schedule(
+        [RouteVisit(place=f"V{i}") for i in range(6)],
+        start_from="HOME",
+        end_place="END",
+    )
+    assert plan.status == "ok" and len(plan.visit_order) == 6
+    assert len(router.calls) <= 16  # 콜 예산 준수(최악 21콜 → 16 트리밍)
+    assert len(router.calls) == len(set(router.calls))  # 좌표쌍당 1회 — 타임라인 조립은 추가 콜 0
