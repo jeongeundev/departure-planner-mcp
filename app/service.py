@@ -26,18 +26,30 @@ import httpx
 from app.engine.briefing import (
     departure_briefing,
     itinerary_briefing,
+    route_briefing,
     slot_briefing,
     weather_briefing,
 )
 from app.engine.buffer import BufferPolicy
-from app.engine.display import itinerary_display
+from app.engine.display import itinerary_display, route_display
 from app.engine.forecast import Forecast, base_date_time, is_notable_weather, pick_forecast
 from app.engine.geo import dfs_xy_conv
 from app.engine.itinerary import (
     GapInput,
     LegInput,
+    LegResult,
     build_itinerary,
     find_slots,
+)
+from app.engine.routing import (
+    END,
+    START,
+    ChainLeg,
+    Point,
+    candidate_orders,
+    chain_schedule,
+    edge_union,
+    rank_orders,
 )
 from app.matching import SUBWAY_CATEGORY, MatchResult, match_place
 from app.models import (
@@ -51,6 +63,9 @@ from app.models import (
     ODSAY_ATTRIBUTION,
     PlaceRef,
     PlaceResult,
+    RouteAlternative,
+    RoutePlan,
+    RouteVisit,
     ScheduleEvent,
     SlotResult,
     TimelineItem,
@@ -255,6 +270,36 @@ def _subtract_busy(
             if se - ss >= timedelta(minutes=duration_min)
         )
     return out
+
+
+# 동선 최적화(plan_route_schedule) 파라미터 — 값은 E1-5 라이브 실측 후 재튜닝(ADR-030 ⓑ).
+_ROUTE_MIN_VISITS = 2  # 미만이면 need_places(순서 최적화 대상 없음)
+_ROUTE_MAX_VISITS = 6  # 초과면 too_many_places(순열·콜 예산 상한)
+_ROUTE_ORDER_CANDIDATES = 3  # 하버사인 top-K 순서 후보(K)
+_ROUTE_MAX_MATRIX_CALLS = 16  # 유향 간선 합집합 실측 콜 예산(N=6+s+e 최악 21콜 트리밍)
+
+
+def _route_to_chain_leg(route) -> ChainLeg | None:
+    """매트릭스 leg(RouteInput|None) → ChainLeg. _STAY(같은 좌표)=이동 없음(None) / None(무경로)
+    =미상 leg(0분 전진+안내) / 그 외=실측 이동. mode=='stay'는 RouteMode 밖이라 leg_option 금지."""
+    if route is not None and route.mode == "stay":
+        return None
+    if route is None:
+        return ChainLeg(travel_min=None)
+    return ChainLeg(travel_min=route.total_time_min, transfer_count=route.transfer_count)
+
+
+def _route_rationale(best, ranked) -> str | None:
+    """왜 이 순서인지 — 검토 후보 수 대비 총 이동(차선과의 차이). 미상 leg 있으면 None(단정 금지)."""
+    if best.total_travel_min is None:
+        return None
+    runner = next((r for r in ranked[1:] if r.total_travel_min is not None), None)
+    if runner is not None:
+        return (
+            f"검토한 순서 {len(ranked)}개 중 총 이동 {best.total_travel_min}분으로 "
+            f"가장 짧아요 (차선 {runner.total_travel_min}분)."
+        )
+    return f"검토한 순서 {len(ranked)}개 중 총 이동 {best.total_travel_min}분이 가장 짧아요."
 
 
 class TripService:
@@ -603,6 +648,216 @@ class TripService:
             slots=slots,
             message=message,
             briefing=slot_briefing(slots, duration_minutes),
+        )
+
+    async def plan_route_schedule(
+        self,
+        visits: list[RouteVisit],
+        start_from: str | None = None,
+        end_place: str | None = None,
+        depart_at: datetime | None = None,
+        finish_by: datetime | None = None,
+        buffer_minutes: int | None = None,
+    ) -> RoutePlan:
+        """방문 후보 → 동선 손실이 적은 방문 순서 + 타임라인 추천(read-only, ADR-030).
+
+        2단계 하이브리드: 하버사인 top-K 순서 후보 → 유향 간선 합집합만 ODsay 실측 → 재평가.
+        방문 2~6곳. 하나라도 좌표 특정 실패면 부분 계획 없이 unresolved로 되묻는다(순서 최적화는
+        전체 집합의 함수라 한 곳 빠진 '최적'은 오답 — D3 name-only와 다른 결정). 캘린더에 등록하지
+        않는다 — 승인 시 호스트가 create_calendar_event로 등록할 calendar_suggestions만 싣는다.
+        """
+        # ① 개수 검증(외부 콜 0) — 오류가 아니라 정중한 status로 호스트가 나눠 묻게(ADR-030 ⓕ).
+        if len(visits) < _ROUTE_MIN_VISITS:
+            return RoutePlan(
+                status="need_places",
+                message="가고 싶은 장소를 2곳 이상 알려주시면 도는 순서를 짜드릴게요.",
+            )
+        if len(visits) > _ROUTE_MAX_VISITS:
+            return RoutePlan(
+                status="too_many_places",
+                message=(
+                    f"한 번에 최대 {_ROUTE_MAX_VISITS}곳까지 순서를 짜드려요. "
+                    "장소를 나눠 알려주시면 각각 계획해 드릴게요."
+                ),
+            )
+
+        # ② 장소 병렬 지오코딩 — candidates 보존이 필요해 _resolve_places 대신 _match_place 직접 gather.
+        anchors = ([start_from] if start_from else []) + ([end_place] if end_place else [])
+        uniq = list(dict.fromkeys(q for q in ([v.place for v in visits] + anchors) if q))
+        matches = await asyncio.gather(*(self._match_place(q) for q in uniq))
+        match_by_q = dict(zip(uniq, matches))
+
+        # ③ 하나라도 단일특정 실패 → 부분 계획 없이 되묻기(ADR-030 ⓔ).
+        named = list(dict.fromkeys([v.place for v in visits] + anchors))
+        unresolved = [q for q in named if not q or match_by_q[q].confident is None]
+        if unresolved:
+            resolvable = [q for q in unresolved if q]
+            return RoutePlan(
+                status="unresolved",
+                unresolved=unresolved,
+                candidates={q: match_by_q[q].candidates[:3] for q in resolvable},
+                message=(
+                    "다음 장소의 위치를 특정하지 못했어요: "
+                    f"{', '.join(resolvable)}. "
+                    "정확한 역명이나 주소를 알려주시면 순서를 짜드릴게요."
+                ),
+            )
+
+        # ④ 하버사인 top-K 순서 후보 → 유향 간선 합집합만 실측(콜 예산 트리밍).
+        visit_refs = [match_by_q[v.place].confident for v in visits]
+        start_ref = match_by_q[start_from].confident if start_from else None
+        end_ref = match_by_q[end_place].confident if end_place else None
+        has_start, has_end = start_ref is not None, end_ref is not None
+
+        cands = candidate_orders(
+            [Point(x=r.x, y=r.y) for r in visit_refs],
+            start=Point(x=start_ref.x, y=start_ref.y) if start_ref else None,
+            end=Point(x=end_ref.x, y=end_ref.y) if end_ref else None,
+            k=_ROUTE_ORDER_CANDIDATES,
+        )
+        accepted, edges = edge_union(
+            cands, has_start=has_start, has_end=has_end, max_edges=_ROUTE_MAX_MATRIX_CALLS
+        )
+
+        depart_eff = _as_naive_kst(depart_at) if depart_at is not None else self._clock()
+        finish_eff = _as_naive_kst(finish_by) if finish_by is not None else None
+        now = self._clock()
+
+        node_ref: dict[int, PlaceRef | None] = {START: start_ref, END: end_ref}
+        node_ref.update({i: visit_refs[i] for i in range(len(visit_refs))})
+        pairs = {edge: (node_ref[edge[0]], node_ref[edge[1]]) for edge in edges}
+        legs_by_edge = await self._planner.matrix_legs(pairs, depart_eff)
+        travel_min = {e: (leg.total_time_min if leg else None) for e, leg in legs_by_edge.items()}
+
+        ranked = rank_orders(accepted, travel_min, has_start=has_start, has_end=has_end)
+        best = ranked[0]
+        order = best.order
+
+        # ⑤ 확정 순서를 전방 체이닝(도착 = 출발 + 여유 + 이동, ADR-030 ⓓ).
+        policy = BufferPolicy(base_min=buffer_minutes) if buffer_minutes is not None else None
+        legs_in: list[ChainLeg | None] = []
+        for pos, idx in enumerate(order):
+            if pos == 0 and not has_start:
+                legs_in.append(None)  # 첫 방문·출발지 없음 — 이미 그 자리
+            else:
+                frm = START if pos == 0 else order[pos - 1]
+                legs_in.append(_route_to_chain_leg(legs_by_edge.get((frm, idx))))
+        final_leg = _route_to_chain_leg(legs_by_edge.get((order[-1], END))) if has_end else None
+        chain = chain_schedule(
+            depart_eff,
+            [visits[idx].stay_minutes for idx in order],
+            legs_in,
+            final_leg=final_leg,
+            finish_by=finish_eff,
+            now=now,
+            policy=policy,
+        )
+
+        # 타임라인(방문=schedule·이동=travel 시간순). travel의 leg RouteOption은 planner가 조립.
+        timeline: list[TimelineItem] = []
+        for pos, idx in enumerate(order):
+            stop = chain.stops[pos]
+            if stop.depart_prev_at is not None:  # 이동 있음(첫 방문 start_from 또는 방문 간)
+                frm_node = START if pos == 0 else order[pos - 1]
+                timeline.append(
+                    self._route_travel_item(
+                        node_ref[frm_node], visit_refs[idx], legs_by_edge.get((frm_node, idx)),
+                        stop.depart_prev_at, stop.arrive_at, stop.buffer_min,
+                        stop.feasible, stop.note, policy,
+                    )
+                )
+            timeline.append(
+                TimelineItem(
+                    kind=TimelineKind.SCHEDULE,
+                    start=stop.arrive_at,
+                    end=stop.stay_end,
+                    title=visits[idx].place,
+                    place=visit_refs[idx],
+                )
+            )
+        if has_end and chain.final_depart_at is not None:
+            timeline.append(
+                self._route_travel_item(
+                    visit_refs[order[-1]], end_ref, legs_by_edge.get((order[-1], END)),
+                    chain.final_depart_at, chain.final_arrive_at, chain.final_buffer_min,
+                    chain.final_feasible, chain.final_note, policy,
+                )
+            )
+
+        visit_order = [visits[idx].place for idx in order]
+        alternatives = [
+            RouteAlternative(
+                visit_order=[visits[i].place for i in r.order], total_travel_min=r.total_travel_min
+            )
+            for r in ranked[1:]
+        ]
+        rationale = _route_rationale(best, ranked)
+        briefing = route_briefing(
+            visit_order,
+            first_depart=timeline[0].start if timeline else None,
+            total_travel_min=chain.total_travel_min,
+            feasible=chain.feasible,
+        )
+        return RoutePlan(
+            visit_order=visit_order,
+            timeline=timeline,
+            total_travel_min=chain.total_travel_min,
+            feasible=chain.feasible,
+            rationale=rationale,
+            alternatives=alternatives,
+            depart_at=depart_eff,
+            message=chain.note,
+            briefing=briefing,
+            display=route_display(
+                timeline,
+                lead=briefing,
+                rationale=rationale,
+                alternatives=[(a.visit_order, a.total_travel_min) for a in alternatives],
+                default_stay_used=any(v.stay_minutes == 60 for v in visits),
+                disclaimer=DISCLAIMER,
+                attribution=ODSAY_ATTRIBUTION,
+            ),
+            calendar_suggestions=[
+                CalendarSuggestion(
+                    title=visits[idx].place,
+                    start=chain.stops[pos].arrive_at,
+                    end=chain.stops[pos].stay_end,
+                    location=visit_refs[idx].name,
+                    memo=f"체류 {visits[idx].stay_minutes}분 · 동선 추천 방문",
+                )
+                for pos, idx in enumerate(order)
+            ],
+        )
+
+    def _route_travel_item(
+        self,
+        origin: PlaceRef | None,
+        dest: PlaceRef,
+        route,
+        depart: datetime,
+        arrive: datetime,
+        buffer_min: int,
+        feasible: bool,
+        note: str | None,
+        policy: BufferPolicy | None,
+    ) -> TimelineItem:
+        """이동 TimelineItem 1건 — 실측 route가 있으면 planner가 RouteOption을 조립(_STAY·무경로는 leg=None)."""
+        leg_opt = None
+        if route is not None and route.mode != "stay":
+            leg_opt = self._planner.leg_option(
+                route,
+                LegResult(depart_at=depart, buffer_min=buffer_min, feasible=feasible, note=note),
+                policy,
+            )
+        return TimelineItem(
+            kind=TimelineKind.TRAVEL,
+            start=depart,
+            end=arrive,
+            origin=origin,
+            place=dest,
+            leg=leg_opt,
+            feasible=feasible,
+            note=note,
         )
 
     async def create_calendar_event(

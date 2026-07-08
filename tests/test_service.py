@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from app.engine.schedule import RouteInput
-from app.models import ROUTE_DISCLAIMER, PlaceRef, ScheduleEvent, WeatherStatus
+from app.models import ROUTE_DISCLAIMER, PlaceRef, RouteVisit, ScheduleEvent, WeatherStatus
 from app.service import ManualCalendarSource, TripService, _merge_events
 from app.services.kma_client import KmaApiError, KmaClient
 from app.services.odsay_client import OdsayApiError
@@ -1312,3 +1312,163 @@ async def test_sync_writer_not_linked_returns_status():
     )
     res = await svc.sync_travel_blocks(events, start_from="집")
     assert res.status == "not_linked"
+
+
+# --- plan_route_schedule (E1, ADR-030) ---
+# 콜리니어 A(127.00)-B(127.05)-C(127.10): 하버사인 top-1 = A→B→C(단조).
+RP_A = PlaceRef(name="A역", x=127.00, y=37.50)
+RP_B = PlaceRef(name="B역", x=127.05, y=37.50)
+RP_C = PlaceRef(name="C역", x=127.10, y=37.50)
+RP_HOME = PlaceRef(name="집출발", x=126.99, y=37.50)
+
+
+def _route_geocoder(mapping=None):
+    return FakeGeocoder(mapping or {"A역": [RP_A], "B역": [RP_B], "C역": [RP_C]})
+
+
+class CoordRouter:
+    """좌표쌍마다 다른 경로를 돌려주는 라우터 — 실측이 하버사인 순위를 뒤집는지 검증용."""
+
+    def __init__(self, by_pair=None, default=None):
+        self.by_pair = by_pair or {}  # (sx,sy,ex,ey) → routes
+        self.default = default if default is not None else [SUBWAY]
+        self.calls = []
+
+    async def search_routes(self, sx, sy, ex, ey, *, search_path_type=0):
+        self.calls.append((sx, sy, ex, ey))
+        return self.by_pair.get((sx, sy, ex, ey), self.default)
+
+
+def _leg(mins, mode="subway"):
+    return RouteInput(mode=mode, total_time_min=mins, walk_min=5, transfer_count=0,
+                      path_summary=f"경로 {mins}분")
+
+
+async def test_route_happy_path_orders_and_timeline():
+    visits = [RouteVisit(place="A역"), RouteVisit(place="B역"), RouteVisit(place="C역")]
+    svc = _service(geocoder=_route_geocoder(), router=CoordRouter(default=[_leg(19)]))
+    plan = await svc.plan_route_schedule(visits)
+    assert plan.status == "ok"
+    assert plan.visit_order == ["A역", "B역", "C역"]  # 하버사인 최단(콜리니어)
+    # 출발지 없음 → 첫 방문은 이동 없이 시작: [schedule, travel, schedule, travel, schedule]
+    assert [t.kind.value for t in plan.timeline] == [
+        "schedule", "travel", "schedule", "travel", "schedule"
+    ]
+    assert plan.total_travel_min == 38  # 19 + 19
+    assert len(plan.calendar_suggestions) == 3
+    assert plan.disclaimer == ROUTE_DISCLAIMER
+    # 이동 칸은 RouteOption 조립(path_summary 스레딩)
+    tv = plan.timeline[1]
+    assert tv.kind.value == "travel" and tv.leg is not None
+    assert tv.leg.path_summary == "경로 19분"
+
+
+async def test_route_measured_travel_overrides_heuristic_order():
+    # 하버사인 top-1은 A→B→C지만 실측상 A→C→B가 훨씬 짧으면 순서가 뒤집힌다(ADR-030 ⓐ).
+    by_pair = {
+        (RP_A.x, RP_A.y, RP_C.x, RP_C.y): [_leg(5)],   # A→C 5분
+        (RP_C.x, RP_C.y, RP_B.x, RP_B.y): [_leg(5)],   # C→B 5분
+        (RP_A.x, RP_A.y, RP_B.x, RP_B.y): [_leg(40)],  # A→B 40분
+        (RP_B.x, RP_B.y, RP_C.x, RP_C.y): [_leg(40)],  # B→C 40분
+        (RP_B.x, RP_B.y, RP_A.x, RP_A.y): [_leg(40)],  # B→A 40분
+    }
+    svc = _service(geocoder=_route_geocoder(), router=CoordRouter(by_pair, default=[_leg(99)]))
+    plan = await svc.plan_route_schedule(
+        [RouteVisit(place="A역"), RouteVisit(place="B역"), RouteVisit(place="C역")]
+    )
+    assert plan.visit_order == ["A역", "C역", "B역"]
+    assert plan.total_travel_min == 10  # 5 + 5
+
+
+async def test_route_need_places_no_external_calls():
+    geo = _route_geocoder()
+    router = CoordRouter()
+    svc = _service(geocoder=geo, router=router)
+    plan = await svc.plan_route_schedule([RouteVisit(place="A역")])
+    assert plan.status == "need_places"
+    assert geo.calls == {} and router.calls == []  # 개수 검증은 외부 콜 0
+
+
+async def test_route_too_many_places_no_external_calls():
+    geo = _route_geocoder()
+    router = CoordRouter()
+    svc = _service(geocoder=geo, router=router)
+    visits = [RouteVisit(place=f"장소{i}") for i in range(7)]
+    plan = await svc.plan_route_schedule(visits)
+    assert plan.status == "too_many_places"
+    assert geo.calls == {} and router.calls == []
+
+
+async def test_route_unresolved_returns_candidates_no_plan():
+    # 한 곳이라도 단일특정 실패 → 부분 계획 없이 되묻기(ADR-030 ⓔ).
+    geo = _route_geocoder({"A역": [RP_A], "시청역": [CITYHALL_SEOUL, CITYHALL_BUSAN]})
+    router = CoordRouter()
+    svc = _service(geocoder=geo, router=router)
+    plan = await svc.plan_route_schedule([RouteVisit(place="A역"), RouteVisit(place="시청역")])
+    assert plan.status == "unresolved"
+    assert "시청역" in plan.unresolved
+    assert plan.candidates["시청역"] and len(plan.candidates["시청역"]) <= 3
+    assert plan.timeline == []  # 부분 계획 없음
+    assert router.calls == []  # 순서 탐색·실측 진입 안 함
+
+
+async def test_route_depart_at_defaults_to_now():
+    svc = _service(geocoder=_route_geocoder(), router=CoordRouter(default=[_leg(19)]))
+    plan = await svc.plan_route_schedule([RouteVisit(place="A역"), RouteVisit(place="B역")])
+    assert plan.depart_at == CLOCK  # 미지정 시 주입 시계
+
+
+async def test_route_finish_by_exceeded_infeasible():
+    # 체류 큰 방문 + 짧은 finish_by → 종료가 목표를 넘겨 feasible False + 안내.
+    visits = [RouteVisit(place="A역", stay_minutes=120), RouteVisit(place="B역", stay_minutes=120)]
+    svc = _service(geocoder=_route_geocoder(), router=CoordRouter(default=[_leg(19)]))
+    plan = await svc.plan_route_schedule(
+        visits, depart_at=CLOCK, finish_by=datetime(2026, 6, 29, 21, 0)
+    )
+    assert plan.feasible is False
+    assert plan.message is not None
+
+
+async def test_route_calendar_suggestions_match_stay_windows():
+    visits = [RouteVisit(place="A역", stay_minutes=30), RouteVisit(place="B역", stay_minutes=45)]
+    svc = _service(geocoder=_route_geocoder(), router=CoordRouter(default=[_leg(19)]))
+    plan = await svc.plan_route_schedule(visits, depart_at=CLOCK)
+    # 각 방문 = schedule 타임라인의 체류창과 calendar_suggestion이 일치
+    schedules = [t for t in plan.timeline if t.kind.value == "schedule"]
+    assert len(plan.calendar_suggestions) == len(schedules) == 2
+    for cs, sc in zip(plan.calendar_suggestions, schedules):
+        assert cs.start == sc.start and cs.end == sc.end
+
+
+async def test_route_geocoding_deduped_across_start_from():
+    # start_from == 방문 장소면 지오코딩 1회(dedup + 메모이즈).
+    geo = _route_geocoder({"A역": [RP_A], "B역": [RP_B]})
+    svc = _service(geocoder=geo, router=CoordRouter(default=[_leg(19)]))
+    await svc.plan_route_schedule(
+        [RouteVisit(place="A역"), RouteVisit(place="B역")], start_from="A역"
+    )
+    assert geo.calls["A역"] == 1
+
+
+async def test_route_with_start_and_end_anchors():
+    # 출발지 있으면 첫 타임라인이 travel(출발지→첫 방문)로 시작.
+    geo = _route_geocoder({"A역": [RP_A], "B역": [RP_B], "집출발": [RP_HOME]})
+    svc = _service(geocoder=geo, router=CoordRouter(default=[_leg(19)]))
+    plan = await svc.plan_route_schedule(
+        [RouteVisit(place="A역"), RouteVisit(place="B역")], start_from="집출발"
+    )
+    assert plan.timeline[0].kind.value == "travel"
+    assert plan.timeline[0].origin.name == "집출발"
+
+
+async def test_route_no_route_leg_shows_note_zero_advance():
+    # 어떤 순서든 특정 간선 경로가 없으면 그 이동은 0분 전진 + 안내(날조 금지).
+    from app.engine.routing import NO_ROUTE_NOTE
+    router = CoordRouter(default=[])  # 모든 경로 무경로
+    svc = _service(geocoder=_route_geocoder(), router=router)
+    plan = await svc.plan_route_schedule(
+        [RouteVisit(place="A역"), RouteVisit(place="B역")], depart_at=CLOCK
+    )
+    travel = [t for t in plan.timeline if t.kind.value == "travel"][0]
+    assert travel.leg is None and travel.note == NO_ROUTE_NOTE
+    assert travel.start == travel.end  # 0분 전진

@@ -264,6 +264,50 @@ class TimelineItem(BaseModel):
     note: str | None = None  # 과거·겹침·경로 경고
 
 
+class RouteVisit(BaseModel):
+    """plan_route_schedule 입력 1건 — 방문하고 싶은 장소 + 예상 체류(분).
+
+    place는 장소명/주소 문자열(서버가 지오코딩·단일특정). stay_minutes는 미지정 시 60분 가정
+    (ADR-030 ⓕ — 응답 briefing/display에 가정을 공개한다).
+    """
+
+    place: str
+    stay_minutes: int = Field(default=60, ge=1)
+
+
+class RouteAlternative(BaseModel):
+    """검토했으나 채택되지 않은 방문 순서 후보(추천 근거 비교용)."""
+
+    visit_order: list[str] = Field(default_factory=list)
+    total_travel_min: int | None = None  # 모든 구간 실측 시 합, 미상 leg 있으면 None
+
+
+class RoutePlan(BaseModel):
+    """plan_route_schedule 응답 — 방문 후보 → 동선 최적 순서 + 타임라인 추천(read-only).
+
+    status: ok(추천) | need_places(방문 2곳 미만) | too_many_places(6곳 초과) |
+    unresolved(장소 단일특정 실패 — 부분 계획 없이 되묻기, ADR-030 ⓔ). 서버는 등록하지
+    않는다 — calendar_suggestions는 호스트가 승인 후 create_calendar_event로 등록할 재료다.
+    """
+
+    status: str = "ok"
+    visit_order: list[str] = Field(default_factory=list)  # 확정 방문 순서(사용자 입력 이름)
+    timeline: list[TimelineItem] = Field(default_factory=list)  # 방문(schedule)·이동(travel) 시간순
+    total_travel_min: int | None = None  # 확정 순서의 이동 합(버퍼 제외) — 비교 지표
+    feasible: bool = True
+    rationale: str | None = None  # 왜 이 순서인지(검토 후보 대비 총 이동 차이)
+    alternatives: list[RouteAlternative] = Field(default_factory=list)
+    depart_at: KstDateTime | None = None
+    unresolved: list[str] = Field(default_factory=list)  # 좌표 특정 못 한 장소 query
+    candidates: dict[str, list[PlaceRef]] = Field(default_factory=dict)  # 실패 장소별 후보(되묻기)
+    message: str | None = None
+    briefing: str | None = None
+    display: str | None = None
+    # 방문마다 1건 — 승인 시 호스트가 create_calendar_event로 등록(방향 B 접점, ADR-027 ⓖ).
+    calendar_suggestions: list[CalendarSuggestion] = Field(default_factory=list)
+    disclaimer: str = ROUTE_DISCLAIMER
+
+
 class Itinerary(BaseModel):
     """review_schedule 응답. status=need_events면 호스트가 일정을 채워 재호출."""
 

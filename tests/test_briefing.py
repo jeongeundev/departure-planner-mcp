@@ -9,6 +9,7 @@ from datetime import datetime
 from app.engine.briefing import (
     departure_briefing,
     itinerary_briefing,
+    route_briefing,
     slot_briefing,
     weather_briefing,
 )
@@ -183,3 +184,25 @@ def test_weather_briefing_sky_missing_uses_reduced_form():
         WeatherInfo(fcst_time="20260701 1400", precip_prob=None, precip_type=None, sky=None, temp=33.0),
     )
     assert text == "여의도역 7/1 14시 기준 기온 33도예요. 무더위예요 — 수분을 충분히 챙기세요."
+
+
+# --- route_briefing (동선 추천, ADR-030) ---
+def test_route_briefing_full():
+    text = route_briefing(
+        ["성수 카페", "더현대서울", "잠실"],
+        first_depart=datetime(2026, 7, 8, 10, 0),
+        total_travel_min=50,
+        feasible=True,
+    )
+    assert text == "성수 카페 → 더현대서울 → 잠실 순서를 추천해요. 10:00에 나서면 좋아요. 이동은 총 약 50분이에요."
+
+
+def test_route_briefing_infeasible_adds_advice():
+    text = route_briefing(
+        ["A", "B"], first_depart=None, total_travel_min=None, feasible=False
+    )
+    assert text == "A → B 순서를 추천해요. 다만 일정이 빠듯하니 방문 수나 체류 시간을 조정해 보세요."
+
+
+def test_route_briefing_empty_is_none():
+    assert route_briefing([], first_depart=None, total_travel_min=None, feasible=True) is None

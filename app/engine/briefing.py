@@ -116,6 +116,29 @@ def itinerary_briefing(
     return f"{base} 가장 먼저 {a} → {b} 구간은 {hhmm}에 나서세요."
 
 
+def route_briefing(
+    ordered_names: list[str],
+    *,
+    first_depart: datetime | None,
+    total_travel_min: int | None,
+    feasible: bool,
+) -> str | None:
+    """동선 추천 요약 — 방문 순서 + 첫 출발 시각 + 총 이동(ADR-030). 순서 없으면 None.
+
+    수치는 호출부가 넘긴 값 그대로(재계산 금지). 조사-중립 — 순서 문자열 뒤 '순서를'로만 잇는다.
+    """
+    if not ordered_names:
+        return None
+    text = f"{' → '.join(ordered_names)} 순서를 추천해요."
+    if first_depart is not None:
+        text += f" {first_depart.strftime('%H:%M')}에 나서면 좋아요."
+    if total_travel_min is not None:
+        text += f" 이동은 총 약 {total_travel_min}분이에요."
+    if not feasible:
+        text += " 다만 일정이 빠듯하니 방문 수나 체류 시간을 조정해 보세요."
+    return text
+
+
 def slot_briefing(slots: list[AvailableSlot], duration_minutes: int) -> str | None:
     """찾은 빈 시간 안내. 슬롯 없으면 None(기존 message가 사유를 담당)."""
     if not slots:

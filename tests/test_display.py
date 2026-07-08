@@ -8,8 +8,16 @@
 
 from datetime import datetime
 
-from app.engine.display import itinerary_display
-from app.models import DISCLAIMER, ItineraryItem, PlaceRef, RouteMode, RouteOption
+from app.engine.display import itinerary_display, route_display
+from app.models import (
+    DISCLAIMER,
+    ItineraryItem,
+    PlaceRef,
+    RouteMode,
+    RouteOption,
+    TimelineItem,
+    TimelineKind,
+)
 
 ATTRIB = "powered by ODsay"
 SILLIM = PlaceRef(name="신림역", x=126.929, y=37.484)
@@ -314,3 +322,73 @@ def test_nudge_absent_with_start_from():
     without = itinerary_display(items, disclaimer=DISCLAIMER)
     assert "💡 출발지를 알려주시면" not in with_start
     assert "💡 출발지를 알려주시면 첫 일정까지의 이동도 계산해 드려요." in without
+
+
+# --- route_display (동선 추천, ADR-030) ---
+_A = PlaceRef(name="A역", x=127.00, y=37.50)
+_B = PlaceRef(name="B역", x=127.05, y=37.50)
+
+
+def _travel(origin, dest, dep, arr, mins, buf, path):
+    return TimelineItem(
+        kind=TimelineKind.TRAVEL, start=dep, end=arr, origin=origin, place=dest,
+        leg=RouteOption(mode=RouteMode.SUBWAY, total_time_min=mins, walk_min=3,
+                        transfer_count=0, buffer_min=buf, path_summary=path),
+    )
+
+
+def _visit(name, arr, end):
+    return TimelineItem(kind=TimelineKind.SCHEDULE, start=arr, end=end, title=name, place=None)
+
+
+def test_route_display_full_block():
+    timeline = [
+        _visit("A역", datetime(2026, 7, 8, 10, 0), datetime(2026, 7, 8, 11, 0)),
+        _travel(_A, _B, datetime(2026, 7, 8, 11, 0), datetime(2026, 7, 8, 11, 24),
+                19, 5, "A -[2호선]- B"),
+        _visit("B역", datetime(2026, 7, 8, 11, 24), datetime(2026, 7, 8, 12, 24)),
+    ]
+    block = route_display(
+        timeline,
+        lead="A역 → B역 순서를 추천해요. 10:00에 나서면 좋아요. 이동은 총 약 19분이에요.",
+        rationale="검토한 순서 2개 중 총 이동 19분으로 가장 짧아요 (차선 40분).",
+        alternatives=[(["B역", "A역"], 40)],
+        default_stay_used=True,
+        disclaimer=DISCLAIMER,
+        attribution=ATTRIB,
+    )
+    assert block == (
+        "📅 동선 추천\n\n"
+        "A역 → B역 순서를 추천해요. 10:00에 나서면 좋아요. 이동은 총 약 19분이에요.\n\n"
+        "- 10:00 📍 A역 (체류 ~11:00)\n"
+        "- 11:00 🚶 A역 → B역 (지하철 19분 · 여유 5분)\n"
+        "  - 경로: A -[2호선]- B\n"
+        "- 11:24 📍 B역 (체류 ~12:24)\n\n"
+        "🧭 방문 순서 근거\n"
+        "검토한 순서 2개 중 총 이동 19분으로 가장 짧아요 (차선 40분).\n"
+        "- 대안: B역 → A역 · 총 이동 40분\n\n"
+        "⚠️ 참고\n"
+        "- 체류 시간을 지정하지 않은 방문은 기본 60분으로 가정했어요.\n"
+        f"- {DISCLAIMER} ({ATTRIB})"
+    )
+
+
+def test_route_display_no_route_leg_shows_unknown():
+    timeline = [
+        _visit("A역", datetime(2026, 7, 8, 10, 0), datetime(2026, 7, 8, 10, 30)),
+        TimelineItem(kind=TimelineKind.TRAVEL, start=datetime(2026, 7, 8, 10, 30),
+                     end=datetime(2026, 7, 8, 10, 30), origin=_A, place=_B, leg=None,
+                     note="이 구간 경로를 찾지 못했어요 — 이후 시각은 그만큼 늦어질 수 있어요."),
+        _visit("B역", datetime(2026, 7, 8, 10, 30), datetime(2026, 7, 8, 11, 0)),
+    ]
+    block = route_display(
+        timeline, lead=None, rationale=None, alternatives=[],
+        default_stay_used=False, disclaimer=DISCLAIMER,
+    )
+    assert "- 10:30 🚶 A역 → B역 (경로 미상)" in block
+    assert "  - ⚠️ 이 구간 경로를 찾지 못했어요" in block
+
+
+def test_route_display_empty_timeline_is_none():
+    assert route_display([], lead=None, rationale=None, alternatives=[],
+                         default_stay_used=False, disclaimer=DISCLAIMER) is None
