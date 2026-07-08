@@ -625,3 +625,43 @@ stdout 로그 뷰가 **모두 없음** → ⓕ는 키 **굽기·private 이미�
 connect하면 첫 요청이 깨질 수 있다.** asyncpg 지연 연결 + 재시도로 두거나 readiness 이후 첫 연결이 되게 해야
 안전하다. 무상태 읽기 앱(V1)엔 없던, DB 도입으로 새로 생긴 리스크다. 프로브 repo·KC 서비스는 측정 후 teardown.
 
+
+## 2026-07-08 — E1-5 라이브 스모크: plan_route_schedule 실 ODsay — N=3 PASS, N=6 = ODsay rate limit(발견 8 증폭)
+
+Phase E1(`plan_route_schedule`) 코드 완결(E1-0~E1-4, 480 green) 후 실 ODsay/Kakao로 라이브 검증.
+쿼터 보호: 시나리오당 정확히 1회(N=3 일반 1회 + N=6+start/end 최악 1회), 반복 튜닝 없음. throwaway
+계측 스크립트(비커밋)로 ODsay 호출 수·전체/matrix 단계 latency·순서·rationale을 측정했다.
+
+### N=3 일반 (성수역·여의도역·잠실역, 앵커 없음) — **PASS**
+
+- `status=ok`, `visit_order=['잠실역','성수역','여의도역']`, `total_travel_min=50`(feasible).
+- `rationale`: "검토한 순서 3개 중 총 이동 50분으로 가장 짧아요 (차선 51분)." — 차선과 1분 차이라
+  큐레이션이 촘촘함을 확인(alternatives 51·52분). display 블록 verbatim 정상.
+- **ODsay 호출 5콜**(고유 좌표쌍 5) · **matrix 종료 후 timeline 추가 호출 0**(설계 불변식 라이브 재확인).
+- 전체 latency **3724ms** / **matrix 단계 530ms** / geocode+체이닝 3194ms. ODsay 콜 latency p50 297·p95 528ms.
+- **관찰(cold-start).** 전체 3.7s 중 매트릭스는 530ms뿐이고 **geocoding이 ~3.2s를 먹었다** — fresh 프로세스의
+  cold TLS 핸드셰이크 + 역명별 SW8 재질의(ADR-022) 왕복이 겹친 값. warm(메모이즈·커넥션 재사용)이면 지오코딩
+  ~85ms(ADR-011 실측)이라 sub-1s로 떨어진다. 즉 3.7s는 **cold-start 아티팩트**지 정상 상태 지연이 아니다
+  (ADR-003/029 cold-start 리스크 계열). p99 3s 판정은 warm 실측이 필요.
+
+### N=6 + start + end 최악 (6방문+신도림역+서울역) — **ODsay 429로 하드 실패(재현적)**
+
+- 단일 `plan_route_schedule` 호출이 매트릭스에서 **최대 15콜(예산 16 이내)을 세마포어 4로 버스트** 발사 →
+  ODsay 무료 Basic이 **`ODsay API error 429: Too Many Requests`(응답 봉투 레벨)** 반환. 시나리오를 30s 격리해
+  단일 호출 worst case로 측정해도 **재현**됐다(연속 실행 아티팩트 아님).
+- **이건 발견 8(2026-07-02, "부하 시 ODsay 429로 하드 실패")의 증폭이다.** 발견 8 결론 = 세마포어(4)는 순간
+  버스트를 줄이나 무료 Basic의 **rate limit(시간당/짧은창 총량)** 은 안 푼다(KC 24콜 실측 라운드2·3 각 429=3).
+  `review_schedule`은 단일 호출 fan-out이 보통 ~3구간이라 여유 있었지만, **`plan_route_schedule` N=6은 단일
+  호출 15콜로 전 도구 중 fan-out 최대** → rate limit을 단발로 넘긴다. 게다가 이 429는 **HTTP 429가 아니라
+  응답 봉투 code=429**라 `_get`의 재시도(ADR-010, HTTP status 기준)를 타지 않고 즉시 전파된다.
+- **완화 옵션(미결정·설계 분기 → 사용자 판단):** ⓐ 매트릭스 예산 축소(K=2 또는 `MAX_MATRIX_CALLS`↓)로 N=6
+  콜 수를 rate limit 아래로 ⓑ 봉투-429 백오프 재시도 추가(ADR-010을 봉투 code로 확장) ⓒ 매트릭스 fan-out을
+  세마포어보다 강하게 스로틀(웨이브 간 간격) ⓓ 부분 실패 degrade(일부 leg 429 시 경고 후 진행, 발견 8 v1.2
+  예고). ⓐ가 가장 단순하나 순서 품질과 트레이드오프. **E1은 코드 완결·N=3 검증까지, N=6 rate-limit 대응은
+  별도 결정으로 이월**(ADR-030 트레이드오프 ⓒ 갱신).
+
+### 종합
+
+- ODsay 총 소모 = **5콜**(N=3 5 + N=6 0, 429는 실패라 유효 응답 0). 콜 latency p50 297·p95 528·max 528ms.
+- **timeline 추가 호출 0 라이브 재확인**(N=3), 콜 예산 트리밍 정상(N=6 15콜≤16).
+- 스크립트는 스크래치패드 격리·비커밋(라이브 검증 안전 규칙). 토큰·키 미기록.
