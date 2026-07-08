@@ -194,3 +194,44 @@ async def test_matrix_legs_dedups_same_coordinate_pairs():
     assert result[(0, 1)] == result[(2, 3)]  # 같은 좌표 → 같은 결과
     assert len(router.calls) == 2  # A→B 1회 + A→C 1회 (dedup)
     assert set(result.keys()) == {(0, 1), (2, 3), (4, 5)}
+
+
+class _SleepSpy:
+    """주입 sleep — 실제 지연 없이 pacing 호출(웨이브 사이 간격)만 기록."""
+
+    def __init__(self):
+        self.calls = []
+
+    async def __call__(self, sec):
+        self.calls.append(sec)
+
+
+def _distinct_pairs(n):
+    return {
+        i: (PlaceRef(name=f"P{i}", x=127.0 + i * 0.02, y=37.5),
+            PlaceRef(name=f"Q{i}", x=127.5 + i * 0.02, y=37.5))
+        for i in range(n)
+    }
+
+
+async def test_matrix_legs_wave_pacing_between_waves():
+    # 세마포어 위 레이어 wave pacing: 고유 좌표쌍을 wave_size 단위로 나눠 웨이브 사이에만 간격.
+    spy = _SleepSpy()
+    planner = DeparturePlanner(
+        router=MatrixFakeRouter(), clock=lambda: CLOCK,
+        matrix_wave_size=2, matrix_pace_seconds=0.5, sleep=spy,
+    )
+    result = await planner.matrix_legs(_distinct_pairs(5), ARRIVE)  # 5쌍 → 3웨이브(2+2+1)
+    assert len(result) == 5 and all(v is not None for v in result.values())
+    assert spy.calls == [0.5, 0.5]  # 웨이브 3개 사이 2회만(마지막 뒤 pacing 없음)
+
+
+async def test_matrix_legs_single_wave_no_pacing():
+    # wave_size 이하면 1웨이브 → pacing 없음(N=3 등 소규모는 지연 무변경).
+    spy = _SleepSpy()
+    planner = DeparturePlanner(
+        router=MatrixFakeRouter(), clock=lambda: CLOCK,
+        matrix_wave_size=8, matrix_pace_seconds=1.5, sleep=spy,
+    )
+    await planner.matrix_legs(_distinct_pairs(5), ARRIVE)  # 5 ≤ 8 → 1웨이브
+    assert spy.calls == []

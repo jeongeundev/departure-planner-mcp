@@ -139,7 +139,7 @@ def _service(
     calendar_writer=None,
 ):
     kwargs = {} if weather_budget_s is None else {"weather_budget_s": weather_budget_s}
-    return TripService(
+    svc = TripService(
         geocoder=geocoder or FakeGeocoder({}),
         router=router or FakeRouter([]),
         weather=weather or FakeWeather(),
@@ -148,6 +148,8 @@ def _service(
         calendar_writer=calendar_writer,
         **kwargs,
     )
+    svc._planner._matrix_pace_seconds = 0  # 매트릭스 wave pacing 지연 제거(테스트 속도 — 로직은 유지)
+    return svc
 
 
 # --- search_place ---

@@ -12,7 +12,7 @@ Phase A(behavior-preserving 추출): service.py에 흩어져 있던 이동 계�
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from datetime import datetime
 from typing import Callable, Protocol
 
@@ -45,7 +45,15 @@ _STAY = RouteInput(mode="stay", total_time_min=0, walk_min=0, transfer_count=0, 
 class DeparturePlanner:
     """이동 계산 오케스트레이션 — router·시계를 주입받는다(client 격리는 TripService 몫)."""
 
-    def __init__(self, *, router: Router, clock: Callable[[], datetime]) -> None:
+    def __init__(
+        self,
+        *,
+        router: Router,
+        clock: Callable[[], datetime],
+        matrix_wave_size: int = 8,
+        matrix_pace_seconds: float = 1.5,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
         self._router = router
         self._clock = clock
         # 좌표쌍 → raw ODsay 후보 캐시(ADR-030 ⓒ). ODsay는 시간 파라미터가 없어(ADR-004) 같은
@@ -53,6 +61,13 @@ class DeparturePlanner:
         # (심야 필터)은 curate_routes에만 있으므로 raw를 캐싱하고 큐레이션은 매번 재적용한다.
         # matrix_leg(동선 최적화) 전용 — leg_route 등 기존 경로는 캐시를 쓰지 않는다(외과적).
         self._route_cache: dict[tuple[float, float, float, float], list[RouteInput]] = {}
+        # 매트릭스 wave pacing(ADR-030 ⓒ, E1-5 429 대응) — OdsayClient 세마포어(동시성 4) 위
+        # 레이어에서 유향 간선 실측을 웨이브로 나눠 웨이브 간 간격을 둔다. wave_size=8은 발견 8
+        # 라운드1(8콜 버스트 OK)의 경험적 허용치 → 그 이하(N=3 등)는 1웨이브·무pacing으로 무변경,
+        # 초과분(N=6 15콜)만 분산해 무료 Basic rate limit 단발 초과를 피한다. 값은 라이브 실측 튜닝.
+        self._matrix_wave_size = matrix_wave_size
+        self._matrix_pace_seconds = matrix_pace_seconds
+        self._matrix_sleep = sleep  # 주입 가능(테스트: 지연 없이 웨이브 수 검증)
 
     def plan_routes(
         self, routes: list[RouteInput], arrive_by: datetime, policy: BufferPolicy | None
@@ -130,18 +145,25 @@ class DeparturePlanner:
     async def matrix_legs(
         self, pairs: Mapping[object, tuple[PlaceRef, PlaceRef]], when: datetime
     ) -> dict[object, RouteInput | None]:
-        """여러 간선을 병렬 조회한다. 좌표가 같은 간선은 한 번만 조회(dedup) 후 키로 되매핑.
+        """여러 간선을 조회한다. 좌표가 같은 간선은 한 번만 조회(dedup) 후 키로 되매핑.
 
-        pairs = {임의의 키: (from_ref, to_ref)}. 실효 동시성은 ODsay 세마포어(4)가 제한한다.
+        pairs = {임의의 키: (from_ref, to_ref)}. 고유 좌표쌍을 wave_size 단위 웨이브로 나눠
+        웨이브 안은 병렬(ODsay 세마포어 4가 동시성 제한), 웨이브 사이엔 pacing 간격을 둔다
+        (ADR-030 ⓒ, E1-5 429 대응 — 세마포어 위 레이어에서 rate limit 단발 초과 방지).
         """
         coord_of = {k: _route_key(f, t) for k, (f, t) in pairs.items()}
         uniq: dict[tuple[float, float, float, float], tuple[PlaceRef, PlaceRef]] = {}
         for k, (f, t) in pairs.items():
             uniq.setdefault(coord_of[k], (f, t))
-        results = await asyncio.gather(
-            *(self.matrix_leg(f, t, when) for f, t in uniq.values())
-        )
-        by_coord = dict(zip(uniq.keys(), results))
+        items = list(uniq.items())
+        by_coord: dict[tuple[float, float, float, float], RouteInput | None] = {}
+        for start in range(0, len(items), self._matrix_wave_size):
+            wave = items[start : start + self._matrix_wave_size]
+            wave_res = await asyncio.gather(*(self.matrix_leg(f, t, when) for _, (f, t) in wave))
+            for (ck, _), res in zip(wave, wave_res):
+                by_coord[ck] = res
+            if start + self._matrix_wave_size < len(items):  # 마지막 웨이브 뒤엔 pacing 없음
+                await self._matrix_sleep(self._matrix_pace_seconds)
         return {k: by_coord[coord_of[k]] for k in pairs}
 
 
