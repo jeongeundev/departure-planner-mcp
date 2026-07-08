@@ -2,7 +2,7 @@
 
 KC(카카오클라우드) → PlayMCP 등록·심사. **모든 외부 단계는 사용자 계정.**
 명령의 `<...>`는 본인 값으로 치환. ✅ **이미지/빌드 = 코드만**(시크릿은 KC 런타임 env/시크릿으로 **주입**, 안 구움 — ADR-029 2026-07-08b).
-**등록 방식 = KC Git 소스 빌드(1순위·private repo 유지) · 이미지(ghcr) = 폴백**(사용자 확정 2026-07-08). 시크릿 주입으로 굽기 강제가 사라져 Git 소스가 가능해짐 — 단 KC의 **private repo 접근 지원은 미확인**(§2 STOP 확인).
+**등록 방식 = KC Git 소스 빌드(private repo) 확정**(사용자 2026-07-08 — KC가 private repo 실빌드 지원 확인). 시크릿 주입으로 굽기 강제가 사라져 Git 소스로 전환. 이미지(ghcr)는 폴백으로만 보존(§2 방식 B).
 
 ---
 ## 0. 사전 점검 (로컬, 완료 상태)
@@ -37,16 +37,16 @@ docker stop eonja-smoke
 ```
 `search_place`가 401이면 키 주입 실패(주입 env 확인). `/health`가 200이 아니면 부팅 실패.
 
-## 2. KC 등록 → Endpoint (방식 A Git소스 = 1순위 / 방식 B 이미지 = 폴백)
+## 2. KC 등록 → Endpoint (방식 A Git소스 = **확정** / 방식 B 이미지 = 폴백 보존)
 
-### 방식 A — KC Git 소스 빌드 (private repo 유지, 1순위)
-- ⛔ **STOP 확인(등록 화면)**: KC Git 소스 등록이 **private repo 접근**(GitHub App 설치 / deploy key / 토큰 중 무엇)을 지원하는지 확인. V1/V2 프로브는 **public** repo(`kc-egress-probe`)였어 **private 지원은 미확인** — 미지원이면 방식 B로 폴백(또는 repo 공개 결정).
-- KC 콘솔 → MCP/컨테이너 생성 → **Git 소스** 선택 → repo `jeongeundev/departure-planner-mcp` + **브랜치**(현 배포코드 = `feat/route-planning`; 머지 후엔 `main`) 연결 → private 접근 부여.
+### 방식 A — KC Git 소스 빌드 (private repo) ✅ 확정
+- ✅ **KC private repo 실빌드 지원 확인**(사용자 2026-07-08) — Git 소스로 진행. (프로브는 public repo였으나 실등록서 private 빌드 확인됨.)
+- KC 콘솔 → MCP/컨테이너 생성 → **Git 소스** 선택 → repo `jeongeundev/departure-planner-mcp` + **브랜치**(현 배포코드 = `feat/route-planning`; 머지 후엔 `main`) 연결 → private 접근 부여(PAT/GitHub App/deploy key).
 - KC가 repo `Dockerfile`을 **자체 빌드**(amd64) → 실행. **시크릿/env 주입(§1 목록) + 컨테이너 포트 8080 + 0.0.0.0**. 공개 HTTPS Endpoint → `https://<kc-host>/mcp`.
 - 재배포 = 해당 브랜치에 push → KC rebuild. **ghcr·레지스트리 자격증명·`:latest` 캐시 없음**(이 방식의 이점).
 - ⚠️ Dockerfile 변경 반영 확인: `tools/list`에 최신 도구(8도구·`plan_route_schedule` 등) 노출로 검증.
 
-### 방식 B — 이미지(ghcr) 폴백 (방식 A private 미지원 시)
+### 방식 B — 이미지(ghcr) 폴백 (미사용 — 방식 A 확정, 비상용 보존)
 ```bash
 scripts/deploy_build.sh                                   # amd64 코드만 이미지
 echo "<GHCR_PAT>" | docker login ghcr.io -u <github-id> --password-stdin   # write:packages
