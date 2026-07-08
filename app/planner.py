@@ -50,7 +50,7 @@ class DeparturePlanner:
         *,
         router: Router,
         clock: Callable[[], datetime],
-        matrix_wave_size: int = 8,
+        matrix_wave_size: int = 4,
         matrix_pace_seconds: float = 1.5,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -62,9 +62,10 @@ class DeparturePlanner:
         # matrix_leg(동선 최적화) 전용 — leg_route 등 기존 경로는 캐시를 쓰지 않는다(외과적).
         self._route_cache: dict[tuple[float, float, float, float], list[RouteInput]] = {}
         # 매트릭스 wave pacing(ADR-030 ⓒ, E1-5 429 대응) — OdsayClient 세마포어(동시성 4) 위
-        # 레이어에서 유향 간선 실측을 웨이브로 나눠 웨이브 간 간격을 둔다. wave_size=8은 발견 8
-        # 라운드1(8콜 버스트 OK)의 경험적 허용치 → 그 이하(N=3 등)는 1웨이브·무pacing으로 무변경,
-        # 초과분(N=6 15콜)만 분산해 무료 Basic rate limit 단발 초과를 피한다. 값은 라이브 실측 튜닝.
+        # 레이어에서 유향 간선 실측을 웨이브로 나눠 웨이브 간 간격을 둔다. wave_size=4는 세마포어
+        # 폭과 정렬(웨이브=1 세마포어 버스트)이자 E1-5 라이브 관측(5콜=N=3은 통과·8콜=N=6 첫웨이브는
+        # 429)의 안전 버스트 아래 값 → N=3(5콜)은 2웨이브·소량 pacing, N=6(15콜)은 4웨이브로 분산해
+        # 무료 Basic rate limit 단발 초과를 피한다. 값은 라이브 실측 튜닝(ADR-030 ⓒ).
         self._matrix_wave_size = matrix_wave_size
         self._matrix_pace_seconds = matrix_pace_seconds
         self._matrix_sleep = sleep  # 주입 가능(테스트: 지연 없이 웨이브 수 검증)
