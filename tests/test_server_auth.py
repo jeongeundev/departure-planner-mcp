@@ -92,11 +92,11 @@ def test_build_server_auth_off_has_no_auth_wiring():
 
 
 async def test_anonymous_build_has_no_write_tools():
-    # 익명(auth off) — 읽기 5도구만, 쓰기 도구 미노출(회귀 방지, ADR-028).
+    # 익명(auth off) — 읽기 6도구만(plan_route_schedule 포함), 쓰기 도구 미노출(회귀 방지, ADR-028).
     names = {t.name for t in await build_server(_service()).list_tools()}
     assert names == EXPECTED_TOOL_NAMES
     assert "create_calendar_event" not in names
-    assert len(names) == 5
+    assert len(names) == 6  # 읽기 5 + plan_route_schedule(E1)
 
 
 async def test_write_tools_exposed_only_in_auth_build(tmp_path: Path):
@@ -109,7 +109,7 @@ async def test_write_tools_exposed_only_in_auth_build(tmp_path: Path):
         names = {t.name for t in await server.list_tools()}
         assert names == EXPECTED_TOOL_NAMES | EXPECTED_WRITE_TOOL_NAMES
         assert {"create_calendar_event", "sync_travel_blocks"} <= names
-        assert len(names) == 7  # 읽기 5 + 쓰기 2(D3·D4)
+        assert len(names) == 8  # 읽기 6(E1 포함) + 쓰기 2(D3·D4)
     finally:
         await store.close()
 

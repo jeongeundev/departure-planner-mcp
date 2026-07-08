@@ -27,6 +27,8 @@ from app.models import (
     DeparturePlan,
     Itinerary,
     PlaceResult,
+    RoutePlan,
+    RouteVisit,
     ScheduleEvent,
     SlotResult,
     TravelSyncResult,
@@ -55,9 +57,12 @@ SERVER_INSTRUCTIONS = (
     "re-derive its numbers. When the user asks to organize or brief their day and a calendar tool "
     "can list events, fetch those events first and pass them to review_schedule — listing events "
     "alone is not a plan. When organizing a whole day and the conversation does not say where the "
-    "user starts from, ask for the departure point first and pass it as start_from. If a calendar "
+    "user starts from, ask for the departure point first and pass it as start_from. When the user "
+    "lists several places to visit but has not fixed the times, use plan_route_schedule to recommend "
+    "a visit order; if they approve, register each visit with create_calendar_event. If a calendar "
     "tool is available in this session, offer to register the "
-    "`calendar_suggestion` (from plan_departure) or a found free slot as an event or reminder. "
+    "`calendar_suggestion` (from plan_departure), a route plan's `calendar_suggestions`, or a found "
+    "free slot as an event or reminder. "
     "Never invent times or places the tools did not return."
 )
 EXPECTED_TOOL_NAMES = {
@@ -66,6 +71,7 @@ EXPECTED_TOOL_NAMES = {
     "get_weather",
     "review_schedule",
     "find_available_slot",
+    "plan_route_schedule",
 }
 # 쓰기 도구는 **auth build에서만** 노출된다(익명 모드는 읽기 5도구만, ADR-028). D3=+1, D4=+2.
 EXPECTED_WRITE_TOOL_NAMES = {
@@ -129,6 +135,20 @@ _SLOT_DESC = (
     "can squeeze in a meeting, or where there is free time at a place between commitments. Do NOT "
     "call to plan a fixed trip (plan_departure) or to organize a whole day (review_schedule). "
     "Timetable-based estimates. Routing powered by ODsay."
+)
+_ROUTE_DESC = (
+    "Plan the best visit ORDER for several places the user wants to go, using 언제나가(Eonjenaga). "
+    "Call this when the user lists multiple places and asks how to route between them (동선 추천·"
+    "순서 짜줘·어떻게 돌면 좋아) but has NOT fixed the times yet. Give 2–6 places (each {place, "
+    "stay_minutes?}); optional start_from, end_place, depart_at (KST, defaults to now), finish_by, "
+    "buffer_minutes. It geocodes the places, finds a low-travel order, and returns a timeline "
+    "(visits + transit legs), the chosen visit_order with a rationale, and calendar_suggestions. "
+    "Print the returned `display` block verbatim. This only RECOMMENDS — it does NOT touch the "
+    "calendar; if the user approves, register each visit with create_calendar_event. If any place is "
+    "ambiguous it returns status=unresolved with candidates instead of guessing. Do NOT use for a "
+    "single trip with a known arrival time (plan_departure), to organize events already scheduled "
+    "(review_schedule), or to find a free slot (find_available_slot). Timetable-based estimates. "
+    "Routing powered by ODsay."
 )
 _CREATE_EVENT_DESC = (
     "Register a real appointment on the user's calendar with 언제나가(Eonjenaga). Call ONLY when "
@@ -284,6 +304,45 @@ def build_server(service: TripService, *, auth: AuthWiring | None = None) -> Fas
     ) -> SlotResult:
         return await service.find_available_slot(
             place, duration_minutes, events, buffer_minutes, date
+        )
+
+    @server.tool(
+        name="plan_route_schedule",
+        description=_ROUTE_DESC,
+        # read-only(추천만) — 익명·auth 양쪽 노출(ADR-030 ⓖ). 캘린더 write는 하지 않는다.
+        annotations=ToolAnnotations(title="Plan route schedule", **_read_only_kwargs()),
+    )
+    async def plan_route_schedule(
+        visits: Annotated[
+            list[RouteVisit],
+            Field(description=(
+                "Places to visit (2–6), each {place: name/address, stay_minutes?: default 60}. "
+                "The tool finds a low-travel order between them."
+            )),
+        ],
+        start_from: Annotated[
+            str | None,
+            Field(description=(
+                "Where the user starts from (station/place name or address, e.g. home). "
+                "Ask if unknown — anchors the first leg of the route."
+            )),
+        ] = None,
+        end_place: Annotated[
+            str | None,
+            Field(description="Where the user should end up (optional final destination)."),
+        ] = None,
+        depart_at: Annotated[
+            datetime | None,
+            Field(description="When the user leaves (KST). Defaults to now when omitted."),
+        ] = None,
+        finish_by: Annotated[
+            datetime | None,
+            Field(description="Target time to finish the whole route by (KST, optional)."),
+        ] = None,
+        buffer_minutes: int | None = None,
+    ) -> RoutePlan:
+        return await service.plan_route_schedule(
+            visits, start_from, end_place, depart_at, finish_by, buffer_minutes
         )
 
     if auth is not None:

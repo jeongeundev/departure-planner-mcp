@@ -15,7 +15,10 @@ from app.models import (
     PlaceResult,
     RouteMode,
     RouteOption,
+    RoutePlan,
     SlotResult,
+    TimelineItem,
+    TimelineKind,
     WeatherResult,
 )
 from app.server import (
@@ -47,7 +50,7 @@ def _server():
 async def test_registers_expected_tools():
     tools = await _server().list_tools()
     assert {t.name for t in tools} == EXPECTED_TOOL_NAMES
-    assert len(tools) == 5
+    assert len(tools) == 6  # 읽기 5 + plan_route_schedule(E1, read-only)
 
 
 async def test_no_kakao_in_identifiers_or_descriptions():
@@ -213,6 +216,19 @@ class _EchoService:
         # date는 C2에서 추가된 옵셔널 파라미터(review_schedule과 동일 규칙, 인터페이스 미러링).
         return SlotResult(message=f"{place}:{duration_minutes}")
 
+    async def plan_route_schedule(
+        self, visits, start_from=None, end_place=None, depart_at=None,
+        finish_by=None, buffer_minutes=None
+    ):
+        dep = depart_at or datetime(2026, 7, 8, 10, 0)
+        return RoutePlan(
+            visit_order=[v.place for v in visits],
+            depart_at=dep,
+            timeline=[TimelineItem(kind=TimelineKind.SCHEDULE, start=dep, end=dep,
+                                   title=visits[0].place)],
+            message=start_from or "no-start",
+        )
+
 
 async def test_tools_invoke_service_and_pass_args():
     server = build_server(_EchoService())
@@ -226,6 +242,36 @@ async def test_tools_invoke_service_and_pass_args():
     assert "집" in str(await server.call_tool("review_schedule", {"start_from": "집"}))
     slot = await server.call_tool("find_available_slot", {"place": "신림역", "duration_minutes": 90})
     assert "신림역" in str(slot) and "90" in str(slot)
+    route = await server.call_tool(
+        "plan_route_schedule",
+        {"visits": [{"place": "성수 카페"}, {"place": "잠실", "stay_minutes": 30}],
+         "start_from": "집"},
+    )
+    assert "성수 카페" in str(route) and "잠실" in str(route) and "집" in str(route)
+
+
+async def test_route_visits_inputschema_nested_object():
+    # visits는 필수 배열(각 {place, stay_minutes?}). 앵커·시각 파라미터는 옵셔널(additive).
+    tools = await _server().list_tools()
+    route = next(t for t in tools if t.name == "plan_route_schedule")
+    props = route.inputSchema["properties"]
+    assert "visits" in props and "visits" in route.inputSchema.get("required", [])
+    for opt in ("start_from", "end_place", "depart_at", "finish_by", "buffer_minutes"):
+        assert opt in props and opt not in route.inputSchema.get("required", [])
+
+
+async def test_route_datetimes_have_kst_offset():
+    # RoutePlan의 datetime(depart_at·timeline)도 KST 오프셋을 가져야 outputSchema 검증 통과.
+    server = build_server(_EchoService())
+    _content, structured = await server.call_tool(
+        "plan_route_schedule",
+        {"visits": [{"place": "A"}, {"place": "B"}], "depart_at": "2026-07-08T10:00:00"},
+    )
+    assert datetime.fromisoformat(structured["depart_at"]).utcoffset() == timedelta(hours=9)
+    assert (
+        datetime.fromisoformat(structured["timeline"][0]["start"]).utcoffset()
+        == timedelta(hours=9)
+    )
 
 
 class _RouteService(_EchoService):
