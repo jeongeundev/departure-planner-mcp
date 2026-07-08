@@ -156,13 +156,12 @@ class DeparturePlan(BaseModel):
     disclaimer: str = ROUTE_DISCLAIMER
 
 
+# 호스트가 캘린더/대화에서 추출한 일정 1건(입력). 이벤트 소스(익명·호스트 캘린더·서버 OAuth)는
+# 이 형태로 통일 — 엔진은 소스를 모른다(ADR-012). ⚠️ docstring은 inputSchema description으로
+# 공개 노출된다 — 내부 참조·구현 노트 금지(그런 내용은 이 주석에).
 class ScheduleEvent(BaseModel):
-    """호스트가 캘린더/대화에서 추출한 일정 1건(입력). 구글 캘린더 이벤트에 매핑.
-
-    title=summary, place=location(역명/주소 문자열, 없으면 장소 없는 시간 블록),
-    start/end=start.dateTime/end.dateTime(KST). 이벤트 소스(익명·호스트 캘린더·본선 OAuth)는
-    이 형태로 통일 — 엔진은 소스를 모른다(ADR-012).
-    """
+    """One schedule event: title, place (station/place name or address; omit for a
+    placeless time block), start and optional end (KST)."""
 
     title: str | None = None
     place: str | None = None
@@ -264,12 +263,11 @@ class TimelineItem(BaseModel):
     note: str | None = None  # 과거·겹침·경로 경고
 
 
+# plan_route_schedule 입력 1건 — place는 서버가 지오코딩·단일특정하고, stay_minutes 가정은
+# 응답 briefing/display에 공개한다(ADR-030 ⓕ). ⚠️ docstring은 inputSchema description으로
+# 공개 노출된다 — 내부 참조·구현 노트 금지(그런 내용은 이 주석에).
 class RouteVisit(BaseModel):
-    """plan_route_schedule 입력 1건 — 방문하고 싶은 장소 + 예상 체류(분).
-
-    place는 장소명/주소 문자열(서버가 지오코딩·단일특정). stay_minutes는 미지정 시 60분 가정
-    (ADR-030 ⓕ — 응답 briefing/display에 가정을 공개한다).
-    """
+    """A place to visit: place is a name or address; stay_minutes defaults to 60."""
 
     place: str
     stay_minutes: int = Field(default=60, ge=1)
