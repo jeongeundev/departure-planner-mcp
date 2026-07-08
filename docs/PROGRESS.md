@@ -107,8 +107,18 @@
   - [ ] **Track2 — PlayMCP 재등록**(별도, 미진행): auth 빌드(write 2도구+OAuth) 배포+재등록+MCP 루프 검증. ⚠️ **진입 전 심사 리드타임 확인**(마감 대비 역산, 사용자 지시). ~~+ 배포 시 ADR-029 V1·V2 동반~~ **→ V1·V2는 throwaway egress probe(PlayMCP in KC Git 소스 빌드)로 선행 완료(2026-07-08, Track2 재등록과 분리) — 결과 ADR-029 갱신·DEVLOG.**
 - **각 subphase: TDD → gate(pytest·ruff·읽기5도구 계약 diff 0·익명 회귀 0) → conventional commit.** 세부 계획서 = `~/.claude/plans/progress-adr-027-architecture-claude-md-radiant-rabin.md`.
 
-### Phase E 후보 — `plan_route_schedule` (미착수·아이디어만) — 상세 `docs/ideas/route-planning.md`
-- **방향 B 연계(ADR-027 ⓖ)**: 장소 후보 → 동선 최적 하루 계획을 생성하면, 그 계획을 **등록 창구(`create_calendar_event`)로 등록**해 read/정리/알림 흐름에 진입시킨다. E3+(write-after-approval)가 방향 B에서 더 중심적 경로가 된다(Phase D 완료가 선결).
+### Phase E1 — `plan_route_schedule` (착수·read-only 추천, ADR-030) `feat/route-planning`(D 위 스택) — 상세 `docs/ideas/route-planning.md`
+- **정체성**: 방문 후보 장소만 받아 **동선 최적 하루 순서 + 타임라인을 추천**(일정 *생성 제안*). 최종 사용자용 tool 1개, E1(장소 read-only)·E2(calendar-aware)·E3+(write-after-approval)는 내부 확장 단계. calendar write 금지 — 승인 시 기존 `create_calendar_event`/`sync_travel_blocks`로 이어지는 **접점(calendar_suggestions)만** 설계.
+- **핵심 결정(ADR-030)**: 2단계 하이브리드 매트릭스(하버사인 top-K→간선 합집합만 ODsay 실측)·콜 예산 `MAX_MATRIX_CALLS=16`(N=6+s+e 최악 21콜 SLA 위협 차단)·raw 경로 캐시(planner)·전방 체이닝(`도착=출발+여유+이동`)·unresolved 전량 되묻기(D3 name-only와 구분)·상한 6·**익명+auth 양쪽 노출**(읽기 6/auth 8).
+- **방향 B 연계(ADR-027 ⓖ)**: 추천 계획을 사용자 승인 시 **등록 창구(`create_calendar_event`)로 등록**해 read/정리/알림 흐름에 진입 — E3+가 방향 B에서 더 중심적 경로.
+- **Subphase(각: TDD → gate[pytest 무수정+ruff+계약 diff 0+익명 회귀 0] → conventional commit)**:
+  - [ ] **E1-0 docs**: ADR-030 + PROGRESS + route-planning.md. `docs(adr):`
+  - [ ] **E1-1 `engine/routing.py`**: haversine·candidate_orders(top-K)·edge_union(예산)·rank_orders(실측 재평가)·chain_schedule(전방 체이닝). `feat(engine):`
+  - [ ] **E1-2 planner 매트릭스**: 좌표쌍 raw 캐시 + matrix_leg/matrix_legs 병렬. `feat(planner):`
+  - [ ] **E1-3 models+service+briefing/display**: RouteVisit·RoutePlan·RouteAlternative + plan_route_schedule 오케스트레이션. `feat(service):`
+  - [ ] **E1-4 server 배선**: 도구 노출(EXPECTED_TOOL_NAMES 6)·계약 테스트 3건 갱신(len 5→6·7→8). `feat(server):`
+  - [ ] **E1-5 라이브 스모크** ⚠️실행 전 보고: 실 ODsay 콜 수·SLA 실측. `docs:`
+- **E2(미착수)**: E1 엔진 유지 + CalendarSource 연결(우리 등록분·구독분 read 범위, ADR-027) — seam만 E1에 남김.
 
 ### 확정 결정 (2026-07-06 사용자 확정 · 2026-07-07 γ 반영)
 - **방향 B '등록 창구' 확정(ADR-027, 2026-07-07)** — kapi read 정책 반증(사용자 본인 일정 read 불가) 후 사용자 확정. 자동 read 폐기·등록 창구화, `create_calendar_event`가 핵심 진입점, write(Phase D)가 핵심 경로. Option A(manual 티어0 유지·자동 read 폐기)·C(재조사)는 기각(C2 반증이 확정 사실이라 재조사로 안 되살아남).

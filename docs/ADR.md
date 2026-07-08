@@ -238,3 +238,27 @@
 - **flip conditions**: ① PII-in-Kakao가 하드 요건화(심사·정책) ② KC 관리형 PG가 채널에서 도달 가능 + 비용 개선 ③ PlayMCP 호스팅 종료·이전(Supabase는 데이터 존속 — 재평가만) ④ Supabase 서울 리전·요금 정책 변화.
 - **근거**: R1–R6을 전부 충족하는 실측 가능 후보가 Supabase뿐(비교표). 상태를 무상 채널 밖에 두어 호스팅 이동에도 사용자 데이터가 생존(R6). PII 기준 재정의로 **백엔드 선택이 평문 도달 집합을 바꾸지 않음**을 확인 — Fernet + 위탁 공개가 실질 통제다. "지금 결정 + 실측 게이트 + 사전 폴백"은 ADR-028 ④ 패턴 계승(게이트 실패가 재설계가 아니라 분기).
 - **트레이드오프/미결**: ⓐ Pro 고정비 $25/mo(베타 Free 창은 pause 리스크 수용) ⓑ 국외이전 분류(법)·개인정보처리방침 문안 = 별도 작업 ⓒ 세션 모드 슬롯 상한(소형 컴퓨트 ~15) — replica 증가 시 트랜잭션 모드 전환 ⓓ 키 회전 시 재배포의 PlayMCP 재심사 여부·리드타임 미검증(D6 Track2 항목과 동일 계열) ⓔ pause 정책은 Supabase 재량(Free 한정) ⓕ Data API 노출 통제가 콘솔 설정 의존 — V3에서 확인·기록.
+
+## ADR-030: Phase E1 `plan_route_schedule` — 장소 후보 → 동선 최적 하루 추천(read-only), 2단계 하이브리드 매트릭스·콜 예산·전방 체이닝
+- **맥락**: `docs/ideas/route-planning.md`가 기록한 Phase E 후보 — 사용자가 **아직 일정을 만들지 않은 상태**에서 방문 후보 장소만 주면("성수 카페·더현대서울·잠실 순서 짜줘") 이동 손실이 적은 방문 순서 + 실행 가능한 타임라인을 추천한다. 기존 5도구가 "이미 존재하는 일정"을 **소비**(역산·타임라인·빈틈)했다면 이 도구는 일정을 **생성 제안**한다. 최종 사용자용 tool은 **하나**(`plan_route_schedule`), E1(장소 기반 read-only)·E2(calendar-aware)·E3+(write-after-approval)는 별도 tool이 아니라 내부 확장 단계다. 열린 질문(route-planning.md §열린 질문)은 ⓐ N² ODsay 호출의 SLA(p99 3s)·쿼터 부담 ⓑ TSP류 순서 최적화의 완전탐색 vs 휴리스틱 경계 ⓒ `TimelineItem[]` 재사용 범위였다.
+- **결정 (E1 범위)**:
+  - ⓐ **2단계 하이브리드 매트릭스** — 전유향 N² ODsay 호출은 N=6에서 30~42콜(세마포어 4·콜당 p95 ~527ms 기준 4.2~5.8s)로 **SLA 위반 + 쿼터 소진**이라 기각. 대신 ① 지오코딩된 좌표로 **하버사인(직선거리) 매트릭스(외부 콜 0)** → 순수 완전탐색(N≤6 → ≤720 순열, μs)으로 **상위 K=3 순서 후보** 산출 → ② 그 후보들에 등장하는 **유향 간선 합집합만 ODsay 실측**(`matrix_legs` 병렬) → 실측 시간으로 **재평가·최종 순서 확정** → 확정 순서의 leg를 그대로 재사용해 타임라인 조립(추가 콜 0).
+  - ⓑ **콜 예산 `MAX_MATRIX_CALLS=16`** — N=6+start+end 최악 합집합은 21콜(≈6웨이브 ≈3.2s)로 SLA를 위협한다(아래 표). 상위 후보부터 간선을 누적하다 예산 초과 직전까지만 채택(top-1 순서는 leg ≤7이라 **항상 포함**). 예산 적용 시 최악 4웨이브 ≈2.1s + 지오코딩 병렬 ≈ **~2.4s < 3s**. `K=3`·`16`은 E1-5 라이브 실측 후 재튜닝 대상(주입 파라미터).
+
+    | N | s,e 없음 U(F) | +start U(F) | +start+end U(F) | 최악 웨이브 | 최악 지연 |
+    |---|---|---|---|---|---|
+    | 4 | 9(12) | 12(16) | 15(20) | 4 | ~2.1s |
+    | 5 | 12(20) | 15(25) | 18(30) | 5 | ~2.6s |
+    | 6 | 15(30) | 18(36) | **21(42)** | 6 | **~3.2s** |
+
+    (L=순서 1개 leg 수=(N−1)+s+e, F=전유향=N(N−1)+sN+eN, U=최악 합집합=min(K·L, F))
+  - ⓒ **leg 캐시 = raw 응답 캐싱(planner 소유)** — `leg_route`는 `curate_routes(arrive_by)`로 **시각 의존**(심야 노선 필터, `schedule._is_daytime`) 큐레이션을 거치므로 큐레이션된 대표를 좌표만으로 캐싱하면 시각 의존이 키에서 누락된다. 따라서 **raw `search_routes` 결과(list[RouteInput])를 좌표쌍(5자리 반올림 ~1.1m) 키로 캐싱**하고 큐레이션은 매 조회 재적용(순수·μs). ODsay는 시간 파라미터가 없어(ADR-004) 같은 좌표쌍 raw는 시각 무관 → 캐싱이 원칙적으로 정당. 캐시는 이동 계산 공유 지점인 `DeparturePlanner`에 배치(ADR-025 ⓗ) — 기존 `leg_route`/review 경로는 무변경(외과적).
+  - ⓓ **전방 체이닝 `도착 = 출발 + 여유 + 이동`** — 역산 도구의 `도착 − 이동 − 여유 = 출발`(`schedule.timing_summary`)의 정확한 쌍대이자 `find_slots`(`itinerary.py`: `start = prev_end + travel_in + buf_in`)·기존 travel `TimelineItem` 스팬(=이동+버퍼, `service.py`)과 **동일 산술**. 버퍼는 travel 칸 내부(출발 직후, 발권·배차대기 성격)라 `end − start = 이동 + 여유`의 모든 분(分)이 분해 설명 가능(ADR-007). 버퍼 = `compute_buffer` **폴백 경로(per_transfer)** — ADR-014의 "headway 배차대기 버퍼는 plan_departure 한정, itinerary 계열은 폴백"을 그대로 따른다(실측 leg에 transit_intervals가 있어도 의도적 미사용 — future option). 비교 지표 = **이동시간 합(버퍼 제외)** — "이동 손실"의 직접 표현, 버퍼는 타임라인 산출 전용.
+  - ⓔ **unresolved = 계획 중단 + 되묻기** — 방문 후보 중 하나라도 단일특정 실패(예 "시청역"→전국 복수 군집) 시 **부분 계획을 만들지 않고** `status=unresolved` + 실패 장소별 candidates로 되묻는다. 순서 최적화는 집합 **전체**의 함수라 한 곳 빠진 "최적 순서"는 다른 문제의 답(오답)이다. **D3 `create_calendar_event`의 name-only 폴백과 다른 결정** — 그쪽은 등록 자체는 성공시키는 write 계약(ADR-028 ②)이라 name-only로 진행하지만, 여기선 부분 결과가 오답이라 진행하지 않는다.
+  - ⓕ **방문지 상한 6·최소 2** — 위반 시 오류가 아니라 `status=need_places`(<2)·`too_many_places`(>6) + 정중한 message로 호스트가 나눠 묻게 한다(외부 콜 0). 6! 완전탐색은 μs라 순열 폭발 없음.
+  - ⓖ **노출 = 익명·auth 양쪽**(사용자 확정, 2026-07-08) — read-only·무상태라 인증과 무관하게 항상 노출한다. 도구 수 = 익명 6(읽기 5+1)·auth 8(6+write 2), PlayMCP 권장 3~10 내. 날씨는 review_schedule과 일관되게 **제외**.
+  - ⓗ **RouteOptimizer = `app/engine/routing.py`** 순수 모듈(외부 의존 0) — tool layer에 알고리즘 금지(CLAUDE.md). `itinerary.py`의 frozen dataclass 입출력 + 순수 함수 패턴을 그대로 따른다. 하버사인은 `matching.py _haversine_m`(앱 계층·PlaceRef 의존)을 재사용하지 않고 float 기반 자체 구현(중복 수용, 순수성 우선).
+- **방향 B 접점(ADR-027 ⓖ)**: `RoutePlan.calendar_suggestions[]`(방문마다 1건)는 사용자 승인 시 **호스트가 `create_calendar_event`를 방문마다 호출**할 재료다 — E1은 write 호출 0. 등록 뒤에는 기존 D4 `sync_travel_blocks`가 등록분(event_id)을 target key로 이동 블록을 upsert하므로 **신규 write 경로 불필요**(기존 도구 조합으로 흐름 완성).
+- **E2 확장 seam(구현 않음)**: ① service의 "장소 해소 직후·순서 탐색 이전"에 `events?`/`date?` + `_events_or_fetch(merge=True)` 삽입 지점(주석으로 표시) ② `chain_schedule`은 고정 앵커 미지원 유지 — E2는 창 제약 체이닝 신규 함수로 확장(시그니처 불변) ③ `RoutePlan.status` 자유 문자열이라 `need_events` 추가 하위호환 ④ `events` 파라미터 추가 = inputSchema 변경 = PlayMCP 재등록 → 재등록 마일스톤 편승, E1 스키마 선반영 안 함(YAGNI).
+- **근거**: 하이브리드는 "직선거리로 후보를 좁히고 실측으로 확정"이라 완전탐색의 최적성과 라이브 콜 예산을 양립시킨다. K=3·N≤3은 합집합이 사실상 전유향이라 전수 최적. raw 캐시는 지오코딩 메모이즈(ADR-003)와 같은 정당성(시변 아님)이며 시각 의존(큐레이션)만 분리해 안전. 전방 체이닝은 기존 역산·find_slots·travel TimelineItem과 산술이 일관돼 "모든 분이 설명 가능"(ADR-007)을 유지한다.
+- **트레이드오프/미결**: ⓐ 하버사인-실측 괴리(한강 도하·환승 위상)로 top-K 밖 최적해를 놓칠 수 있다 — rationale을 "검토한 N개 순서 중"으로 표현해 과대주장을 피하고 디스클레이머로 보완(수용). ⓑ start/end 없으면 하버사인이 대칭이라 역순이 top-K 슬롯 2개를 점유(콜 2배) — 예산이 흡수, dedup 여부는 E1-5 실측 후 재평가. ⓒ ODsay 쿼터 = 1호출 최대 16콜(기존 도구의 5~16배) — E1-5에서 일일 한도 대비 소진율 실측·기록(raw 캐시가 반복 대화 완화). ⓓ 심야 큐레이션 기준시각 = 매트릭스 선취라 leg별 실제 통과 시각 미상 → `depart_at` 기준 일괄 큐레이션(하루 내 계획 대부분 무해). ⓔ [이월] 신규 도구 = 스키마 추가 = PlayMCP 재등록 필요 → D6 Track2(auth 빌드 재등록)와 묶을지 사용자 결정(E1 구현·로컬 검증은 재등록과 독립).

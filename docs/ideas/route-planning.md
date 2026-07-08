@@ -1,7 +1,7 @@
 # 아이디어: `plan_route_schedule` — 장소 후보 → 동선 최적 하루 일정
 
-> **상태: 아이디어 기록만 (미착수·미구현).** Phase E 후보.
-> **선결 조건: Phase C(OAuth) + Phase D(write, 등록 창구) 완료가 우선.** 이 문서는 코드 변경 없이 방향만 기록한다.
+> **상태: E1 착수 — 설계 확정(ADR-030), 구현 진행 중.** Phase C·D 완료 후 진입. E1 세부 계획·subphase는 `docs/PROGRESS.md` Phase E1 + ADR-030.
+> **선결 조건 충족**: Phase C(OAuth)·D(write, 등록 창구) 완료. 이 문서는 배경·방향 기록, 확정 결정은 ADR-030이 정본.
 > **방향 B 연계(ADR-027)**: 동선 최적 계획은 **등록 창구(`create_calendar_event`)로 등록**되어 read/정리/알림 흐름에 진입한다 — E3+(write-after-approval)가 방향 B에서 더 중심적 경로가 된다(아래 E3+, Phase D 선결).
 > 관련: `docs/PROGRESS.md`(확장 로드맵) · ADR-024/025/027(이벤트 소스/최적화 엔진 분리·등록 창구) · `app/planner.py`(`DeparturePlanner`) · `app/models.py`(`TimelineItem`).
 
