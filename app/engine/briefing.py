@@ -119,19 +119,24 @@ def itinerary_briefing(
 def route_briefing(
     ordered_names: list[str],
     *,
+    has_start: bool = True,
     first_depart: datetime | None,
     total_travel_min: int | None,
     feasible: bool,
 ) -> str | None:
-    """동선 추천 요약 — 방문 순서 + 첫 출발 시각 + 총 이동(ADR-030). 순서 없으면 None.
+    """동선 추천 요약 — 방문 순서 + (출발지 있으면)첫 출발 시각 + 총 이동(ADR-030). 순서 없으면 None.
 
-    수치는 호출부가 넘긴 값 그대로(재계산 금지). 조사-중립 — 순서 문자열 뒤 '순서를'로만 잇는다.
+    수치는 호출부가 넘긴 값 그대로(재계산 금지). 조사-중립 — 이름 뒤엔 받침-불변 조사(부터)만 붙인다.
+    출발지가 없으면 첫 leg가 없어 first_depart는 첫 방문 도착 시각일 뿐이라, '나서면'(거짓 출발) 대신
+    '가장 먼저 {A}부터 방문' 안내로 바꾼다(display 넛지와 짝, ADR-021 정신 계승).
     """
     if not ordered_names:
         return None
     text = f"{' → '.join(ordered_names)} 순서를 추천해요."
-    if first_depart is not None:
+    if has_start and first_depart is not None:
         text += f" {first_depart.strftime('%H:%M')}에 나서면 좋아요."
+    elif not has_start:
+        text += f" 가장 먼저 {ordered_names[0]}부터 방문하는 순서가 좋아요."
     if total_travel_min is not None:
         text += f" 이동은 총 약 {total_travel_min}분이에요."
     if not feasible:

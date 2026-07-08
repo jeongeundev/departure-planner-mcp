@@ -201,12 +201,15 @@ def route_display(
     rationale: str | None,
     alternatives: list[tuple[list[str], int | None]],
     default_stay_used: bool,
+    show_start_nudge: bool = False,
     disclaimer: str,
     attribution: str | None = None,
 ) -> str | None:
     """동선 추천을 호스트가 그대로 출력할 완제품 블록으로(ADR-030). timeline이 비면 None.
 
     방문(📍)·이동(🚶)을 시간순으로 낸 뒤 '🧭 방문 순서 근거'(추천 이유·대안)와 '⚠️ 참고'를 붙인다.
+    마지막 항목이 이동이면(=종료지로 향하는 leg) 그 뒤에 '📍 {종료지} 도착' 행을 덧붙인다. 출발지가
+    없으면(show_start_nudge) 첫 장소까지 이동 계산을 유도하는 💡 넛지를 넣는다(비차단, ADR-021 정신).
     모든 수치는 호출부가 넘긴 값 그대로다(재계산 금지). disclaimer·attribution은 인자로 받는다.
     """
     if not timeline:
@@ -216,9 +219,13 @@ def route_display(
         sections.append(lead)
 
     rows: list[str] = []
-    for it in timeline:
+    for i, it in enumerate(timeline):
         if getattr(it.kind, "value", it.kind) == "travel":
             rows.extend(_route_travel_rows(it))
+            if i == len(timeline) - 1:  # 마지막이 이동 = 종료지행 → 도착 표시(end_place)
+                dest = it.place.name if it.place is not None and it.place.name else "도착지"
+                arrive = f"{it.end:%H:%M} " if it.end is not None else ""
+                rows.append(f"- {arrive}📍 {dest} 도착")
         else:
             rows.append(_route_visit_row(it))
     sections.append("\n".join(rows))
@@ -229,6 +236,9 @@ def route_display(
             suffix = f" · 총 이동 {total}분" if total is not None else ""
             block.append(f"- 대안: {' → '.join(names)}{suffix}")
         sections.append("\n".join(block))
+
+    if show_start_nudge:  # 출발지 미제공 — 첫 장소까지 이동 계산 유도(비차단)
+        sections.append("💡 출발지를 알려주시면 첫 장소까지 이동도 계산해요.")
 
     notes: list[str] = []
     if default_stay_used:

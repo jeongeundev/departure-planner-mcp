@@ -794,8 +794,11 @@ class TripService:
             for r in ranked[1:]
         ]
         rationale = _route_rationale(best, ranked)
+        # 출발지 유무로 안내를 분기: 없으면 briefing '나서면'(거짓 출발) 대신 '가장 먼저 …부터' +
+        # display 💡 넛지(비차단, 계획은 그대로 반환 — ADR-021 정신). 산술·콜 수는 불변.
         briefing = route_briefing(
             visit_order,
+            has_start=has_start,
             first_depart=timeline[0].start if timeline else None,
             total_travel_min=chain.total_travel_min,
             feasible=chain.feasible,
@@ -816,6 +819,7 @@ class TripService:
                 rationale=rationale,
                 alternatives=[(a.visit_order, a.total_travel_min) for a in alternatives],
                 default_stay_used=any(v.stay_minutes == 60 for v in visits),
+                show_start_nudge=not has_start,
                 disclaimer=DISCLAIMER,
                 attribution=ODSAY_ATTRIBUTION,
             ),

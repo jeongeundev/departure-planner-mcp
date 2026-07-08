@@ -1463,6 +1463,41 @@ async def test_route_with_start_and_end_anchors():
     assert plan.timeline[0].origin.name == "집출발"
 
 
+async def test_route_no_start_nudges_and_briefing_no_departure_phrase():
+    # 출발지 없음: 비차단(status ok) 유지하되 briefing '나서면' 제거·'가장 먼저 …부터' + display 💡 넛지.
+    svc = _service(geocoder=_route_geocoder(), router=CoordRouter(default=[_leg(19)]))
+    plan = await svc.plan_route_schedule([RouteVisit(place="A역"), RouteVisit(place="B역")])
+    assert plan.status == "ok"  # 계획 중단 없음(비차단)
+    assert "나서면" not in plan.briefing
+    assert "가장 먼저 A역부터 방문하는 순서가 좋아요." in plan.briefing
+    assert "💡 출발지를 알려주시면 첫 장소까지 이동도 계산해요." in plan.display
+
+
+async def test_route_with_start_keeps_departure_phrase_no_nudge():
+    geo = _route_geocoder({"A역": [RP_A], "B역": [RP_B], "집출발": [RP_HOME]})
+    svc = _service(geocoder=geo, router=CoordRouter(default=[_leg(19)]))
+    plan = await svc.plan_route_schedule(
+        [RouteVisit(place="A역"), RouteVisit(place="B역")], start_from="집출발", depart_at=CLOCK
+    )
+    assert "나서면" in plan.briefing and "가장 먼저" not in plan.briefing
+    assert "💡" not in plan.display  # 출발지 있으면 넛지 없음
+
+
+async def test_route_end_place_arrival_row_not_in_suggestions():
+    # end_place 도착 행은 display에만 — calendar_suggestions는 방문 수만큼(도착지 제외), 산식 불변.
+    RP_END = PlaceRef(name="식당", x=127.10, y=37.50)  # query와 이름 일치(단일특정)
+    geo = _route_geocoder({"A역": [RP_A], "B역": [RP_B], "식당": [RP_END]})
+    svc = _service(geocoder=geo, router=CoordRouter(default=[_leg(19)]))
+    plan = await svc.plan_route_schedule(
+        [RouteVisit(place="A역"), RouteVisit(place="B역")], end_place="식당", depart_at=CLOCK
+    )
+    assert "📍 식당 도착" in plan.display  # 종료지 도착 행 표시
+    assert len(plan.calendar_suggestions) == 2  # 방문 2곳만(식당 도착은 등록 대상 아님)
+    assert all(cs.title in ("A역", "B역") for cs in plan.calendar_suggestions)
+    # 출발지 없음 → A는 이동-in 없음. 실제 leg = A→B(19) + B→식당(19) = 38(산식 불변, 도착행은 표시만).
+    assert plan.total_travel_min == 38
+
+
 async def test_route_default_depart_not_spuriously_past_with_advancing_clock():
     # 실 클럭은 호출마다 진행 → depart_eff와 now를 각각 읽으면 depart_eff < now(µs)로 첫 leg가
     # 거짓 '과거'가 된다(E1-5 라이브 발견). now를 한 번만 읽어 재사용하면 첫 leg가 정상 feasible.

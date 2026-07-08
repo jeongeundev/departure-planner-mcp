@@ -392,3 +392,45 @@ def test_route_display_no_route_leg_shows_unknown():
 def test_route_display_empty_timeline_is_none():
     assert route_display([], lead=None, rationale=None, alternatives=[],
                          default_stay_used=False, disclaimer=DISCLAIMER) is None
+
+
+def test_route_display_start_nudge_when_no_start():
+    # start_from 없으면 💡 넛지로 첫 장소까지 이동 계산을 유도(비차단, ADR-030/021).
+    timeline = [
+        _visit("A역", datetime(2026, 7, 8, 10, 0), datetime(2026, 7, 8, 11, 0)),
+        _travel(_A, _B, datetime(2026, 7, 8, 11, 0), datetime(2026, 7, 8, 11, 24), 19, 5, "A-B"),
+        _visit("B역", datetime(2026, 7, 8, 11, 24), datetime(2026, 7, 8, 12, 24)),
+    ]
+    block = route_display(
+        timeline, lead=None, rationale=None, alternatives=[], default_stay_used=False,
+        show_start_nudge=True, disclaimer=DISCLAIMER,
+    )
+    assert "💡 출발지를 알려주시면 첫 장소까지 이동도 계산해요." in block
+
+
+def test_route_display_no_nudge_by_default():
+    timeline = [_visit("A역", datetime(2026, 7, 8, 10, 0), datetime(2026, 7, 8, 11, 0))]
+    block = route_display(
+        timeline, lead=None, rationale=None, alternatives=[], default_stay_used=False,
+        disclaimer=DISCLAIMER,
+    )
+    assert "💡" not in block  # 기본(show_start_nudge=False)은 넛지 없음
+
+
+def test_route_display_end_place_arrival_row():
+    # 마지막이 이동(종료지행)이면 그 뒤에 '📍 {end} 도착' 행을 붙인다(end_place 표시, ADR-030).
+    _END = PlaceRef(name="식당", x=127.10, y=37.50)
+    timeline = [
+        _visit("A역", datetime(2026, 7, 8, 10, 0), datetime(2026, 7, 8, 11, 0)),
+        _travel(_A, _END, datetime(2026, 7, 8, 11, 0), datetime(2026, 7, 8, 11, 24), 19, 5, "A-식당"),
+    ]
+    block = route_display(
+        timeline, lead=None, rationale=None, alternatives=[], default_stay_used=False,
+        disclaimer=DISCLAIMER,
+    )
+    assert "- 11:00 🚶 A역 → 식당 (지하철 19분 · 여유 5분)" in block
+    assert "- 11:24 📍 식당 도착" in block  # 종료지 도착 행
+    lines = block.splitlines()
+    assert lines.index("- 11:24 📍 식당 도착") > lines.index(
+        "- 11:00 🚶 A역 → 식당 (지하철 19분 · 여유 5분)"
+    )  # 이동 행 뒤에 옴

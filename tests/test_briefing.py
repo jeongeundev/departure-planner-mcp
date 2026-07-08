@@ -206,3 +206,22 @@ def test_route_briefing_infeasible_adds_advice():
 
 def test_route_briefing_empty_is_none():
     assert route_briefing([], first_depart=None, total_travel_min=None, feasible=True) is None
+
+
+def test_route_briefing_no_start_uses_first_visit_no_departure():
+    # start_from 없으면 '나서면'(거짓 출발) 대신 '가장 먼저 {A}부터 방문' — 시각 주장 안 함.
+    text = route_briefing(
+        ["성수역", "여의도역"], has_start=False,
+        first_depart=datetime(2026, 7, 8, 10, 0), total_travel_min=30, feasible=True,
+    )
+    assert text == "성수역 → 여의도역 순서를 추천해요. 가장 먼저 성수역부터 방문하는 순서가 좋아요. 이동은 총 약 30분이에요."
+    assert "나서면" not in text  # 출발 표현 제거
+
+
+def test_route_briefing_with_start_keeps_departure_phrase():
+    text = route_briefing(
+        ["성수역", "여의도역"], has_start=True,
+        first_depart=datetime(2026, 7, 8, 10, 0), total_travel_min=30, feasible=True,
+    )
+    assert "10:00에 나서면 좋아요." in text
+    assert "가장 먼저" not in text
