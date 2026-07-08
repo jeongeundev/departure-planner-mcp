@@ -276,7 +276,7 @@ def _subtract_busy(
 _ROUTE_MIN_VISITS = 2  # 미만이면 need_places(순서 최적화 대상 없음)
 _ROUTE_MAX_VISITS = 6  # 초과면 too_many_places(순열·콜 예산 상한)
 _ROUTE_ORDER_CANDIDATES = 3  # 하버사인 top-K 순서 후보(K)
-_ROUTE_MAX_MATRIX_CALLS = 16  # 유향 간선 합집합 실측 콜 예산(N=6+s+e 최악 21콜 트리밍)
+_ROUTE_MAX_MATRIX_CALLS = 8  # 유향 간선 합집합 실측 콜 예산 기본값 — warm 실측 후 16→8(ADR-030 ⓒ)
 
 
 def _route_to_chain_leg(route) -> ChainLeg | None:
@@ -313,6 +313,7 @@ class TripService:
         weather: WeatherSource,
         clock: Callable[[], datetime] = _now_kst,
         weather_budget_s: float = _HOTPATH_WEATHER_BUDGET_S,
+        route_max_matrix_calls: int = _ROUTE_MAX_MATRIX_CALLS,
         calendar_source: CalendarSource | None = None,
         calendar_writer: CalendarWriter | None = None,
     ) -> None:
@@ -329,6 +330,8 @@ class TripService:
         # 이동 계산/route option 조립은 공통 레이어에 위임(ADR-025 ⓗ) — router·시계를 공유한다.
         # 날씨 병렬·격리(return_exceptions)는 이동 계산이 아니라 여기(TripService) 몫으로 남긴다.
         self._planner = DeparturePlanner(router=router, clock=clock)
+        # 동선 최적화 콜 예산(주입 가능, ADR-030 ⓒ) — edge_union max_edges로 유향 간선 실측 수 상한.
+        self._route_max_matrix_calls = route_max_matrix_calls
         # 지오코딩 메모이즈(ADR-003): query→MatchResult 프로세스 캐시. 다이벤트 중복 좌표 0콜.
         # 세션·사용자 상태 아님(좌표는 안정) → 무상태 위배 아님.
         self._geocode_cache: dict[str, MatchResult] = {}
@@ -716,7 +719,7 @@ class TripService:
             k=_ROUTE_ORDER_CANDIDATES,
         )
         accepted, edges = edge_union(
-            cands, has_start=has_start, has_end=has_end, max_edges=_ROUTE_MAX_MATRIX_CALLS
+            cands, has_start=has_start, has_end=has_end, max_edges=self._route_max_matrix_calls
         )
 
         # now를 한 번만 읽어 depart 기본값으로 재사용한다 — depart_eff와 now를 각각 읽으면 실 클럭이

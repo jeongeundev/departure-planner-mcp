@@ -687,3 +687,47 @@ N=6 라이브가 `feasible=False` + 첫 leg "추천 출발 시각이 이미 지�
 - **N=3·N=6 둘 다 PASS**(wave_size=4). timeline 추가 호출 0·콜 예산 트리밍(≤16) 라이브 재확인. 483 green·ruff clean.
 - 스크립트는 스크래치패드 격리·비커밋(라이브 검증 안전 규칙). 토큰·키 미기록.
 - **미결(관찰 이월):** N=6 latency(~9.4s, pace+cold-start) — warm 실측 + pace/wave 재튜닝 or `MAX_MATRIX_CALLS`↓ 검토.
+
+## 2026-07-08 — D6 Track2 게이트: `plan_route_schedule` warm latency 재튜닝 (`MAX_MATRIX_CALLS` 16→8)
+
+배포(D6 Track2 PlayMCP 재등록) 전 tool contract/UX audit + 최종 게이트 확인. 정적 게이트(pytest 491·ruff
+clean·익명 6/auth 8 도구·계약 drift 0)는 통과했으나, **관찰 이월했던 N=6 latency가 게이트 블로커로 표면화**.
+
+### 실측 — cold-start 제외, warm process, 서로소 fresh 좌표쌍
+
+프로세스 예열(warm-up 1회 discard로 TLS/httpx 풀) 후, run마다 다른 좌표쌍(raw 캐시 마스킹 방지)으로 측정:
+- **N=3**: 5/5 ok, mean 2.38s·max 2.55s → **p99 3s 통과**.
+- **N=6**: 4/4 ok, **4.59·4.67·4.80·7.83s (mean 5.47·max 7.83)** → **p99 3s 실패**. 부수로 `용산역`·`교대역`은 전국
+  중복명이라 unresolved 되묻기(0.1s, 올바른 계약 동작).
+- avg 100ms는 전 도구 미달(라이브 4~15콜) = 기존 수용 리스크 → 결정 축은 하드 요건 p99 3s.
+
+### 근본 원인 = wave pacing 바닥값
+
+pacing = `(ceil(실측간선/wave_size=4) − 1) × 1.5s`. `edge_union`은 top-1을 예산 무관 항상 전량 포함
+(`routing.py` `if idx > 0`). 예산 16 → N=6 유향 간선 합집합 15 → 4웨이브 → **4.5s pacing 바닥** → 3s 초과 구조적.
+
+### 재튜닝 결정 = `MAX_MATRIX_CALLS` 16→8 (pace/wave 불변)
+
+**pace(1.5s)·wave_size(4)는 안 건드림** — 좁히면 429 재발(봉투 429는 ADR-010 재시도 안 타 즉시 하드 실패).
+대신 **예산 16→8**: 실측 간선을 top-1(5)~8로 줄여 **웨이브 4→2**(pacing 4.5s→1.5s). 콜 수도 15→5로 429 여유
+동반. **주입 파라미터화**(`TripService(route_max_matrix_calls=8)`·하드코딩 금지) — 값은 실측 확정.
+
+**설계 판단 — 8이 6을 지배**: N=6 top-1(앵커 시 최대 7간선)이 항상 포함돼 예산 5~8 모두 2웨이브(동일 pacing).
+6은 pacing 동일한데 top-2 예산만 없애 순서 최적성만 나빠짐 → 사용자 폴백 "8 안 되면 6"을 반증하고 8 확정.
+
+### 재측정 (repo 무변경 몽키패치) — 8 확정
+
+`app.service._ROUTE_MAX_MATRIX_CALLS = 8` 몽키패치(service가 호출 시점 모듈 전역 read) + `OdsayClient.search_routes`
+콜 카운트 래핑, warm N=6 × 4 fresh 세트:
+- **mean 2.36s·p95/max 2.55s·min 2.17s·콜 5/run·4/4 ≤3s → PASS**(기존 16=4.6~7.8s FAIL 대비 ~2.4s 개선, 예측한
+  2웨이브 제거와 일치).
+- **tradeoff(문서 명시)**: N=6 앵커 무 top-1이 5간선이라 예산 8은 사실상 **top-1만 실측**(top-2/3 재랭킹 생략).
+  top-1(하버사인 최적)은 항상 보존되나 N=6 실측 재랭킹은 haversine에 의존 = 수용된 "대안 평가만 축소"의 최대치.
+  실증: 동일 세트가 예산 16(travel 95분)·8(95분) 동일 순서 — 이 케이스는 top-1이 이미 최적이라 품질 손실 0.
+
+### 코드 반영 (TDD)
+
+`app/service.py:279` 상수 16→8 + `TripService.__init__(route_max_matrix_calls=…)` 배선 + edge_union 호출부
+`self._route_max_matrix_calls` 사용. 테스트: N=6 예산 증명 ≤16→≤8 갱신 + 주입 테스트(예산 16>8 실측 간선 증명)
+추가. **492 green·ruff clean·계약 drift 0**(inputSchema/description/annotations 불변 — 내부 상수). pace/wave 불변.
+측정 스크립트 3종은 스크래치패드 격리·비커밋(라이브 검증 안전 규칙).

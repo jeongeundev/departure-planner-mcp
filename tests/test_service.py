@@ -137,8 +137,11 @@ def _service(
     weather_budget_s=None,
     calendar_source=None,
     calendar_writer=None,
+    route_max_matrix_calls=None,
 ):
     kwargs = {} if weather_budget_s is None else {"weather_budget_s": weather_budget_s}
+    if route_max_matrix_calls is not None:
+        kwargs["route_max_matrix_calls"] = route_max_matrix_calls
     svc = TripService(
         geocoder=geocoder or FakeGeocoder({}),
         router=router or FakeRouter([]),
@@ -1539,10 +1542,9 @@ async def test_route_no_route_leg_shows_note_zero_advance():
     assert travel.start == travel.end  # 0분 전진
 
 
-async def test_route_n6_worst_case_respects_call_budget():
-    # 콜 수 증명(ADR-030 ⓑ): N=6 + start + end 최악 케이스에서도 ODsay 콜 ≤ MAX_MATRIX_CALLS(16),
-    # 좌표쌍당 최대 1회(캐시·dedup) — 타임라인 조립은 캐시된 leg만 써 추가 콜 0.
-    pts = {
+def _route_worst_case_points() -> dict[str, PlaceRef]:
+    """N=6 + start + end 최악 케이스 좌표(예산·주입 테스트 공용)."""
+    return {
         "V0": PlaceRef(name="V0", x=127.00, y=37.50),
         "V1": PlaceRef(name="V1", x=127.03, y=37.55),
         "V2": PlaceRef(name="V2", x=127.08, y=37.52),
@@ -1552,6 +1554,12 @@ async def test_route_n6_worst_case_respects_call_budget():
         "HOME": PlaceRef(name="HOME", x=126.98, y=37.51),
         "END": PlaceRef(name="END", x=127.12, y=37.45),
     }
+
+
+async def test_route_n6_worst_case_respects_call_budget():
+    # 콜 수 증명(ADR-030 ⓑ/ⓒ): N=6 + start + end 최악 케이스에서도 ODsay 콜 ≤ 기본 예산(8),
+    # 좌표쌍당 최대 1회(캐시·dedup) — 타임라인 조립은 캐시된 leg만 써 추가 콜 0.
+    pts = _route_worst_case_points()
     geo = FakeGeocoder({name: [ref] for name, ref in pts.items()})
     router = CoordRouter(default=[_leg(20)])
     svc = _service(geocoder=geo, router=router)
@@ -1561,5 +1569,28 @@ async def test_route_n6_worst_case_respects_call_budget():
         end_place="END",
     )
     assert plan.status == "ok" and len(plan.visit_order) == 6
-    assert len(router.calls) <= 16  # 콜 예산 준수(최악 21콜 → 16 트리밍)
+    assert len(router.calls) <= 8  # 콜 예산 준수(warm 실측 후 16→8, 2웨이브 pacing으로 p99 3s)
     assert len(router.calls) == len(set(router.calls))  # 좌표쌍당 1회 — 타임라인 조립은 추가 콜 0
+
+
+async def test_route_max_matrix_calls_injectable():
+    # ADR-030 ⓒ: 콜 예산은 주입 가능(하드코딩 금지). 기본=8(warm 실측 확정)이고, 주입값이
+    # edge_union max_edges로 전달돼 실측 간선 수를 좌우함을 증명(큰 예산 = 더 많은 간선 실측).
+    pts = _route_worst_case_points()
+    geo = FakeGeocoder({name: [ref] for name, ref in pts.items()})
+    visits = [RouteVisit(place=f"V{i}") for i in range(6)]
+
+    # 기본값 = 8(주입 없이).
+    assert _service(geocoder=geo, router=CoordRouter(default=[_leg(20)]))._route_max_matrix_calls == 8
+
+    r8 = CoordRouter(default=[_leg(20)])
+    await _service(geocoder=geo, router=r8, route_max_matrix_calls=8).plan_route_schedule(
+        visits, start_from="HOME", end_place="END"
+    )
+    r16 = CoordRouter(default=[_leg(20)])
+    await _service(geocoder=geo, router=r16, route_max_matrix_calls=16).plan_route_schedule(
+        visits, start_from="HOME", end_place="END"
+    )
+    assert len(r8.calls) <= 8  # 주입 8 = 기본 예산 준수
+    # 주입값이 실제로 흐른다 — 예산 16이 8보다 더 많은 유향 간선을 실측(top-1은 양쪽 보존).
+    assert len(r16.calls) > len(r8.calls)
