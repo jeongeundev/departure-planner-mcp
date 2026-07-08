@@ -12,6 +12,7 @@ Phase A(behavior-preserving 추출): service.py에 흩어져 있던 이동 계�
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Callable, Protocol
 
@@ -47,6 +48,11 @@ class DeparturePlanner:
     def __init__(self, *, router: Router, clock: Callable[[], datetime]) -> None:
         self._router = router
         self._clock = clock
+        # 좌표쌍 → raw ODsay 후보 캐시(ADR-030 ⓒ). ODsay는 시간 파라미터가 없어(ADR-004) 같은
+        # 좌표쌍의 raw 응답은 시각 무관 → 캐싱 정당(지오코딩 메모이즈와 같은 근거). 시각 의존
+        # (심야 필터)은 curate_routes에만 있으므로 raw를 캐싱하고 큐레이션은 매번 재적용한다.
+        # matrix_leg(동선 최적화) 전용 — leg_route 등 기존 경로는 캐시를 쓰지 않는다(외과적).
+        self._route_cache: dict[tuple[float, float, float, float], list[RouteInput]] = {}
 
     def plan_routes(
         self, routes: list[RouteInput], arrive_by: datetime, policy: BufferPolicy | None
@@ -103,6 +109,41 @@ class DeparturePlanner:
         """itinerary 구간 RouteInput + 엔진 타이밍 → RouteOption(출발·실현가능은 체이닝 결과)."""
         return _leg_option(route, timing, policy)
 
+    async def matrix_leg(
+        self, frm: PlaceRef, to: PlaceRef, when: datetime
+    ) -> RouteInput | None:
+        """동선 최적화 매트릭스의 한 셀(frm→to 최소시간 대표 1개). raw 캐시 경유(ADR-030 ⓒ).
+
+        leg_route와 달리 좌표쌍 raw 응답을 캐싱하고 큐레이션(시각 의존)만 매번 재적용한다.
+        같은 좌표(frm==to)면 ODsay가 빈 결과를 주므로 이동 0분(_STAY)으로 단락(발견 9와 동일).
+        """
+        if _same_coord(frm, to):
+            return _STAY
+        key = _route_key(frm, to)
+        raw = self._route_cache.get(key)
+        if raw is None:
+            raw = await self._router.search_routes(frm.x, frm.y, to.x, to.y)
+            self._route_cache[key] = raw  # 무경로(빈 리스트)도 캐시 — 재조회 0콜
+        curated = curate_routes(when, raw)
+        return curated[0][0] if curated else None
+
+    async def matrix_legs(
+        self, pairs: Mapping[object, tuple[PlaceRef, PlaceRef]], when: datetime
+    ) -> dict[object, RouteInput | None]:
+        """여러 간선을 병렬 조회한다. 좌표가 같은 간선은 한 번만 조회(dedup) 후 키로 되매핑.
+
+        pairs = {임의의 키: (from_ref, to_ref)}. 실효 동시성은 ODsay 세마포어(4)가 제한한다.
+        """
+        coord_of = {k: _route_key(f, t) for k, (f, t) in pairs.items()}
+        uniq: dict[tuple[float, float, float, float], tuple[PlaceRef, PlaceRef]] = {}
+        for k, (f, t) in pairs.items():
+            uniq.setdefault(coord_of[k], (f, t))
+        results = await asyncio.gather(
+            *(self.matrix_leg(f, t, when) for f, t in uniq.values())
+        )
+        by_coord = dict(zip(uniq.keys(), results))
+        return {k: by_coord[coord_of[k]] for k in pairs}
+
 
 def _to_option(
     ranked: RankedRoute, policy: BufferPolicy | None, arrive_by: datetime, labels: list[str]
@@ -148,6 +189,11 @@ def _to_option(
 def _same_coord(a: PlaceRef, b: PlaceRef) -> bool:
     """같은 좌표(=같은 장소) 여부. 동일 좌표는 경로탐색 대신 이동 0분으로 다룬다."""
     return a.x == b.x and a.y == b.y
+
+
+def _route_key(frm: PlaceRef, to: PlaceRef) -> tuple[float, float, float, float]:
+    """좌표쌍 캐시 키. 5자리 반올림(~1.1m)으로 근접 좌표를 병합(matrix_leg raw 캐시용)."""
+    return (round(frm.x, 5), round(frm.y, 5), round(to.x, 5), round(to.y, 5))
 
 
 def _leg_option(route: RouteInput, timing: LegResult, policy: BufferPolicy | None) -> RouteOption:

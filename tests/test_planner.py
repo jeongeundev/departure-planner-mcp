@@ -127,3 +127,70 @@ def test_leg_option_uses_timing_for_departure_and_feasible():
     assert opt.feasible is True
     assert "base" in opt.buffer_breakdown
     assert opt.transit_intervals == SUBWAY.transit_intervals
+
+
+# --- matrix_leg / matrix_legs: 동선 매트릭스 획득 + raw 캐시(ADR-030 ⓒ) ---
+C = PlaceRef(name="C", x=127.00, y=37.52)
+NIGHT = RouteInput(
+    mode="bus", total_time_min=40, walk_min=5, transfer_count=0, night_only=True
+)
+
+
+class MatrixFakeRouter:
+    """좌표 인지 페이크 — 좌표쌍마다 호출을 기록해 캐시·dedup을 검증한다."""
+
+    def __init__(self, routes_by_pair=None, default=None):
+        self.routes_by_pair = routes_by_pair or {}  # (sx,sy,ex,ey) → routes
+        self.default = default if default is not None else [SUBWAY, BUS]
+        self.calls = []
+
+    async def search_routes(self, sx, sy, ex, ey, *, search_path_type=0):
+        self.calls.append((sx, sy, ex, ey))
+        return self.routes_by_pair.get((sx, sy, ex, ey), self.default)
+
+
+async def test_matrix_leg_returns_fastest_and_caches():
+    router = MatrixFakeRouter()
+    planner = _planner(router)
+    first = await planner.matrix_leg(A, B, ARRIVE)
+    second = await planner.matrix_leg(A, B, ARRIVE)  # 같은 좌표쌍 — 캐시 적중
+    assert first.mode == "subway"  # 19분 최소시간 대표
+    assert second == first
+    assert len(router.calls) == 1  # 두 번째는 raw 캐시에서
+
+
+async def test_matrix_leg_same_coord_short_circuits_no_call():
+    router = MatrixFakeRouter()
+    result = await _planner(router).matrix_leg(A, A, ARRIVE)
+    assert result.mode == "stay"  # _STAY(이동 0분)
+    assert router.calls == []  # 라우터 미호출
+
+
+async def test_matrix_leg_no_route_caches_empty():
+    router = MatrixFakeRouter(default=[])
+    planner = _planner(router)
+    assert await planner.matrix_leg(A, B, ARRIVE) is None
+    assert await planner.matrix_leg(A, B, ARRIVE) is None
+    assert len(router.calls) == 1  # 무경로(빈 리스트)도 캐시 → 재조회 없음
+
+
+async def test_matrix_leg_raw_cache_recurates_by_time():
+    # raw 캐시 정당성 가드: 같은 캐시라도 when(주간/심야)에 따라 큐레이션 결과가 달라진다.
+    router = MatrixFakeRouter(default=[NIGHT])
+    planner = _planner(router)
+    daytime = datetime(2026, 6, 29, 12, 0)  # 심야 노선 제거됨
+    nighttime = datetime(2026, 6, 29, 2, 0)  # 심야 노선 유지
+    assert await planner.matrix_leg(A, B, daytime) is None
+    night_leg = await planner.matrix_leg(A, B, nighttime)
+    assert night_leg is not None and night_leg.night_only is True
+    assert len(router.calls) == 1  # raw는 한 번만 조회, 큐레이션만 재적용
+
+
+async def test_matrix_legs_dedups_same_coordinate_pairs():
+    router = MatrixFakeRouter()
+    planner = _planner(router)
+    pairs = {(0, 1): (A, B), (2, 3): (A, B), (4, 5): (A, C)}  # (0,1)·(2,3) 같은 좌표
+    result = await planner.matrix_legs(pairs, ARRIVE)
+    assert result[(0, 1)] == result[(2, 3)]  # 같은 좌표 → 같은 결과
+    assert len(router.calls) == 2  # A→B 1회 + A→C 1회 (dedup)
+    assert set(result.keys()) == {(0, 1), (2, 3), (4, 5)}
