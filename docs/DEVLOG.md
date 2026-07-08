@@ -626,7 +626,7 @@ connect하면 첫 요청이 깨질 수 있다.** asyncpg 지연 연결 + 재시�
 안전하다. 무상태 읽기 앱(V1)엔 없던, DB 도입으로 새로 생긴 리스크다. 프로브 repo·KC 서비스는 측정 후 teardown.
 
 
-## 2026-07-08 — E1-5 라이브 스모크: plan_route_schedule 실 ODsay — N=3 PASS, N=6 = ODsay rate limit(발견 8 증폭)
+## 2026-07-08 — E1-5 라이브 스모크: plan_route_schedule 실 ODsay — N=3/N=6 PASS(wave pacing으로 429 해소)
 
 Phase E1(`plan_route_schedule`) 코드 완결(E1-0~E1-4, 480 green) 후 실 ODsay/Kakao로 라이브 검증.
 쿼터 보호: 시나리오당 정확히 1회(N=3 일반 1회 + N=6+start/end 최악 1회), 반복 튜닝 없음. throwaway
@@ -660,8 +660,30 @@ Phase E1(`plan_route_schedule`) 코드 완결(E1-0~E1-4, 480 green) 후 실 ODsa
   예고). ⓐ가 가장 단순하나 순서 품질과 트레이드오프. **E1은 코드 완결·N=3 검증까지, N=6 rate-limit 대응은
   별도 결정으로 이월**(ADR-030 트레이드오프 ⓒ 갱신).
 
+### 해결 — wave pacing(burst 축소)으로 N=6 429 제거 (사용자 지시: 호출 수 축소보다 burst 축소 우선)
+
+세마포어(OdsayClient 동시성 4) **위 레이어**인 `DeparturePlanner.matrix_legs`에 **wave pacing** 도입
+(`matrix_wave_size`·`matrix_pace_seconds`·주입 sleep) — 고유 좌표쌍을 wave_size 단위 웨이브로 나눠
+웨이브 안은 병렬, 웨이브 사이엔 간격(1.5s). matrix_legs는 `plan_route_schedule` 전용이라 review 등 기존
+도구 무영향. 라이브 2차 재실행으로 파라미터를 실측 보정:
+
+- **wave_size=8**(발견 8 KC "8콜 OK" 경험치) → **여전히 429.** 로컬에서는 **첫 웨이브 8콜 자체가 초과**
+  (N=3 5콜은 통과 → 임계 5~8 사이). pacing이 발동할 기회 전에 첫 버스트가 걸림.
+- **wave_size=4**(세마포어 폭 정렬 · 관측 안전버스트 5 아래) → **N=6 PASS.** 15콜을 4웨이브(4+4+4+3)·pace 3회로
+  분산 → 429 소멸. `visit_order` 6곳 정상, timeline 13·calendar_suggestions 6, **timeline 추가 호출 0**(15콜=15).
+  matrix 단계 6178ms(pace 3×1.5s 포함)·전체 9432ms — **burst 축소는 latency와 트레이드오프**(warm에서도 N=6은
+  p99 3s 초과). 호출 수 축소(`MAX_MATRIX_CALLS`↓)는 **아직 불필요**(burst 축소로 해소) — 필요 시 후속.
+
+### 부수 발견 — 첫 leg 거짓 '과거' (실 클럭 이중 read)
+
+N=6 라이브가 `feasible=False` + 첫 leg "추천 출발 시각이 이미 지났어요" 오탐을 냈다. 원인 = `depart_eff`(기본
+`_clock()`)와 `now`(`_clock()`)를 **각각 읽어** 실 클럭이 그 사이 수 µs 진행 → `depart_eff < now` → chain의
+과거 판정 발동. **고정 클럭 테스트엔 두 값이 같아 안 잡힘**(라이브서만 발현). `now`를 한 번 읽어 depart 기본값
+재사용으로 수정(`fix(service)`), advancing-clock 회귀 테스트 추가.
+
 ### 종합
 
-- ODsay 총 소모 = **5콜**(N=3 5 + N=6 0, 429는 실패라 유효 응답 0). 콜 latency p50 297·p95 528·max 528ms.
-- **timeline 추가 호출 0 라이브 재확인**(N=3), 콜 예산 트리밍 정상(N=6 15콜≤16).
+- ODsay 총 소모 = **20콜**(N=3 5 + N=6 15, wave_size=4 재실행). 콜 latency p50 150·p95 508·max 566ms.
+- **N=3·N=6 둘 다 PASS**(wave_size=4). timeline 추가 호출 0·콜 예산 트리밍(≤16) 라이브 재확인. 483 green·ruff clean.
 - 스크립트는 스크래치패드 격리·비커밋(라이브 검증 안전 규칙). 토큰·키 미기록.
+- **미결(관찰 이월):** N=6 latency(~9.4s, pace+cold-start) — warm 실측 + pace/wave 재튜닝 or `MAX_MATRIX_CALLS`↓ 검토.

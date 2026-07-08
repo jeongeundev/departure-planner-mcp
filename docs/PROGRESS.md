@@ -117,7 +117,7 @@
   - [x] **E1-2 planner 매트릭스**: 좌표쌍 raw 캐시 + matrix_leg/matrix_legs 병렬. `feat(planner):`(a125b5d) — +5 tests.
   - [x] **E1-3 models+service+briefing/display**: RouteVisit·RoutePlan·RouteAlternative + plan_route_schedule 오케스트레이션. `feat(service):`(6c6b828) — +17 tests.
   - [x] **E1-4 server 배선**: 도구 노출(EXPECTED_TOOL_NAMES 6)·계약 테스트 3건 갱신(len 5→6·7→8). `feat(server):`(35179d0) + N=6 콜 예산 증명(7bd64bd) — +3 tests. **480 green·ruff clean·기존 5+2 도구 계약 diff 0·익명 회귀 0.**
-  - [~] **E1-5 라이브 스모크**(2026-07-08): **N=3 PASS**(5콜·순서/rationale 양호·timeline 추가 호출 0·matrix 530ms) / **N=6+start/end = ODsay 무료 Basic rate limit 429 하드 실패**(15콜 단발, 발견 8 증폭 — 봉투-429라 재시도 안 탐). cold-start geocoding이 N=3 전체 3.7s 지배(warm 실측 필요). 상세 DEVLOG(2026-07-08)·ADR-030 ⓒⓓ. **미결(설계 분기): N=6 rate-limit 완화**(예산 축소/봉투-429 백오프/스로틀/부분 degrade 중 택) — 사용자 결정 이월. `docs:`
+  - [x] **E1-5 라이브 스모크**(2026-07-08): **N=3·N=6 둘 다 PASS**. N=6(15콜)이 ODsay 무료 Basic rate limit 429를 유발 → **burst 축소(wave pacing, 호출 수 축소보다 우선·사용자 지시)로 해소** — 세마포어 위 `matrix_legs`에 웨이브 분할+간격, `matrix_wave_size=4`(8은 첫웨이브 초과라 실패)로 N=6 PASS. timeline 추가 호출 0·콜 예산 트리밍(≤16) 라이브 재확인. **부수 버그 2건 수정**: ① 첫 leg 거짓 '과거'(실 클럭 이중 read→now 단일 read) ② wave_size 튜닝. **483 green·ruff clean.** 상세 DEVLOG·ADR-030 ⓒⓓ. **관찰 이월**: N=6 latency ~9.4s(pace+cold-start) warm 재튜닝. `feat/fix/docs:`
 - **E2(미착수)**: E1 엔진 유지 + CalendarSource 연결(우리 등록분·구독분 read 범위, ADR-027) — seam만 E1에 남김.
 
 ### 확정 결정 (2026-07-06 사용자 확정 · 2026-07-07 γ 반영)
