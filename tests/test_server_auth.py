@@ -99,6 +99,33 @@ async def test_anonymous_build_has_no_write_tools():
     assert len(names) == 6  # 읽기 5 + plan_route_schedule(E1)
 
 
+async def test_health_route_ok_auth_off():
+    # 컨테이너/KC liveness — auth 면제 /health가 200 "ok"(DB 미접촉). 익명 빌드.
+    server = build_server(_service())
+    transport = httpx.ASGITransport(app=server.streamable_http_app())
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
+        r = await c.get("/health")
+    assert r.status_code == 200
+    assert r.text == "ok"
+
+
+async def test_health_route_ok_auth_on(tmp_path: Path):
+    # auth 빌드에서도 /health는 인증 면제(무토큰 200) — Bearer 게이트는 /mcp에만.
+    store, provider = await _provider(tmp_path)
+    try:
+        server = build_server(
+            _service(),
+            auth=AuthWiring(provider=provider, issuer_url=ISSUER, resource_url=RESOURCE),
+        )
+        transport = httpx.ASGITransport(app=server.streamable_http_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
+            r = await c.get("/health")
+        assert r.status_code == 200
+        assert r.text == "ok"
+    finally:
+        await store.close()
+
+
 async def test_write_tools_exposed_only_in_auth_build(tmp_path: Path):
     store, provider = await _provider(tmp_path)
     try:

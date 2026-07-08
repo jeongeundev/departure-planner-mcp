@@ -172,6 +172,52 @@ async def test_pg_raw_stored_value_has_no_plaintext_tokens(pg_dsn: str) -> None:
 # --- timestamptz aware UTC 왕복 ---------------------------------------------
 
 
+# --- cold-start 첫 연결 재시도/타임아웃(ADR-029 V2) — 컨테이너 불요 단위 -------------
+
+
+async def test_pg_create_retries_on_cold_connect(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 기동 직후 KC egress 미준비(ConnectionRefused) → bounded 재시도로 회복(부팅 크래시 루프 방지).
+    import app.store_postgres as sp
+
+    attempts = {"n": 0}
+
+    class _FakePool:
+        async def execute(self, *_a):
+            return "CREATE SCHEMA"
+
+        async def close(self):
+            pass
+
+    async def flaky_create_pool(dsn, **_kw):
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            raise ConnectionRefusedError("KC egress not ready")
+        return _FakePool()
+
+    monkeypatch.setattr(sp.asyncpg, "create_pool", flaky_create_pool)
+    cipher = TokenCipher(TokenCipher.generate_key())
+    store = await sp.PostgresUserStore.create(
+        "postgresql://x/y", cipher=cipher, connect_base_delay=0.0
+    )
+    assert attempts["n"] == 3
+    assert isinstance(store, sp.PostgresUserStore)
+
+
+async def test_pg_create_raises_after_retries_exhausted(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 인증 오류가 아닌 지속적 연결 거부 → 예산 소진 후 마지막 예외 전파(부팅 실패로 드러남).
+    import app.store_postgres as sp
+
+    async def always_refuse(dsn, **_kw):
+        raise ConnectionRefusedError("down")
+
+    monkeypatch.setattr(sp.asyncpg, "create_pool", always_refuse)
+    cipher = TokenCipher(TokenCipher.generate_key())
+    with pytest.raises(ConnectionRefusedError):
+        await sp.PostgresUserStore.create(
+            "postgresql://x/y", cipher=cipher, connect_retries=2, connect_base_delay=0.0
+        )
+
+
 async def test_pg_timestamptz_aware_utc_roundtrip(pg_dsn: str) -> None:
     store = await _store(pg_dsn)
     try:

@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from typing import Any
 
@@ -72,20 +73,43 @@ class PostgresUserStore:
         min_size: int = 1,
         max_size: int = 5,
         statement_cache_size: int | None = None,
+        connect_retries: int = 5,
+        connect_base_delay: float = 0.5,
+        connect_max_delay: float = 8.0,
+        connect_timeout: float = 10.0,
     ) -> PostgresUserStore:
         """풀을 열고 스키마를 보장한 store를 만든다.
 
         Supavisor 세션 모드 풀러 기본. 트랜잭션 모드(6543)로 붙일 땐 `statement_cache_size=0`
-        (prepared statement 미지원 대비, ADR-029 ⓑ). DSN에 `?sslmode=verify-full`를 싣는다.
+        (prepared statement 미지원 대비, ADR-029 ⓑ). DSN에 `?sslmode=require`를 싣는다(asyncpg가
+        DSN sslmode를 처리 — 코드 SSL 컨텍스트 불요).
+
+        **cold-start egress 갭 대비**(ADR-029 V2): 기동 직후 KC egress 미준비로 첫 연결이
+        `ConnectionRefusedError`/타임아웃일 수 있어, 풀 생성+스키마 보장을 **bounded 재시도 +
+        시도별 타임아웃**으로 감싼다(부팅 크래시 루프 방지). 인증·권한 오류(PostgresError)는
+        재시도해도 회복 불가라 즉시 전파(fail-fast). 첫 시도 성공 시 지연 0.
         """
         kwargs: dict[str, Any] = {"min_size": min_size, "max_size": max_size}
         if statement_cache_size is not None:
             kwargs["statement_cache_size"] = statement_cache_size
-        pool = await asyncpg.create_pool(dsn, **kwargs)
-        store = cls(pool, cipher)
-        # 인자 없는 다중 문 실행(스키마 idempotent 보장).
-        await pool.execute(_SCHEMA)
-        return store
+
+        last_exc: BaseException | None = None
+        for attempt in range(connect_retries + 1):
+            pool: asyncpg.Pool | None = None
+            try:
+                pool = await asyncio.wait_for(asyncpg.create_pool(dsn, **kwargs), connect_timeout)
+                # 인자 없는 다중 문 실행(스키마 idempotent 보장).
+                await asyncio.wait_for(pool.execute(_SCHEMA), connect_timeout)
+                return cls(pool, cipher)
+            except (OSError, asyncio.TimeoutError, asyncpg.CannotConnectNowError) as exc:
+                last_exc = exc
+                if pool is not None:
+                    await pool.close()  # 부분 성공(풀 생성 후 스키마 실패) 누수 방지
+                if attempt == connect_retries:
+                    break
+                await asyncio.sleep(min(connect_base_delay * (2**attempt), connect_max_delay))
+        assert last_exc is not None
+        raise last_exc
 
     async def close(self) -> None:
         await self._pool.close()

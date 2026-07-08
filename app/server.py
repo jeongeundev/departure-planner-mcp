@@ -15,6 +15,7 @@ import os
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Annotated
+from urllib.parse import urlsplit
 
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
@@ -226,6 +227,15 @@ def build_server(service: TripService, *, auth: AuthWiring | None = None) -> Fas
                 allowed_hosts=[*_LOCAL_HOSTS, *auth.allowed_hosts],
             )
     server = FastMCP(**fastmcp_kwargs)
+
+    from starlette.requests import Request
+    from starlette.responses import PlainTextResponse
+
+    @server.custom_route("/health", methods=["GET"])
+    async def _health(request: Request) -> PlainTextResponse:
+        # liveness 전용(DB 미접촉·인증 면제) — 컨테이너/KC 헬스체크.익명·auth 빌드 공통.
+        # Supabase pause 방어(keep-alive)는 별도 GitHub Actions cron(DB SELECT 1)로 분리.
+        return PlainTextResponse("ok")
 
     @server.tool(
         name="search_place",
@@ -477,6 +487,14 @@ def create_service(
     )
 
 
+def _dsn_port(dsn: str) -> int | None:
+    """DSN 포트를 안전 추출(값 미출력·malformed면 None). 6543=Supavisor 트랜잭션 모드 감지용."""
+    try:
+        return urlsplit(dsn).port
+    except ValueError:
+        return None
+
+
 async def _create_user_store():
     """`USERSTORE_DB_URL` 토글로 프로덕션(Postgres)·개발(SQLite) 어댑터를 고른다(ADR-029 ⓓ).
 
@@ -495,7 +513,17 @@ async def _create_user_store():
     if db_url:
         from app.store_postgres import PostgresUserStore  # asyncpg는 이 경로에서만 import
 
-        return await PostgresUserStore.create(db_url, cipher=cipher)
+        # 세션 모드(5432·기본)는 prepared statement 유지 → 캐시 무설정. 트랜잭션 모드(6543,
+        # Supavisor)는 prepared statement 미지원 → statement_cache_size=0. DSN 포트로 자동 감지해
+        # env 없이도 6543 폴백이 동작하고, USERSTORE_STATEMENT_CACHE_SIZE로 명시 override 한다
+        # (ADR-029 ⓑ 폴백을 재배포 없이 토글).
+        pg_kwargs: dict[str, int] = {}
+        stmt_cache = os.environ.get("USERSTORE_STATEMENT_CACHE_SIZE", "").strip()
+        if stmt_cache:
+            pg_kwargs["statement_cache_size"] = int(stmt_cache)
+        elif _dsn_port(db_url) == 6543:
+            pg_kwargs["statement_cache_size"] = 0
+        return await PostgresUserStore.create(db_url, cipher=cipher, **pg_kwargs)
     if os.environ.get("USERSTORE_ALLOW_SQLITE", "").strip().lower() not in {"1", "true", "yes", "on"}:
         raise RuntimeError(
             "USERSTORE_DB_URL이 설정되지 않았습니다 — 프로덕션은 Postgres URL 필수(ADR-029). "

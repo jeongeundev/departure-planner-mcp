@@ -30,7 +30,12 @@ _OAUTH_ENV = {
     "PLAYMCP_REDIRECT_URI": "https://playmcp.example/cb",
 }
 
-_TOGGLE_VARS = ("USERSTORE_DB_URL", "USERSTORE_ALLOW_SQLITE", "USERSTORE_DB_PATH")
+_TOGGLE_VARS = (
+    "USERSTORE_DB_URL",
+    "USERSTORE_ALLOW_SQLITE",
+    "USERSTORE_DB_PATH",
+    "USERSTORE_STATEMENT_CACHE_SIZE",
+)
 
 
 def _clear_toggles(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -92,6 +97,64 @@ async def test_postgres_when_url_set(monkeypatch: pytest.MonkeyPatch) -> None:
     store = await _create_user_store()
     assert store is sentinel
     assert calls == [url]  # asyncpg 접속 없이 Postgres 경로만 확인(egress 없음)
+
+
+async def test_statement_cache_size_passed_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 트랜잭션 모드(6543) 폴백: USERSTORE_STATEMENT_CACHE_SIZE=0을 create로 전달(ADR-029 ⓑ).
+    from app.store_postgres import PostgresUserStore
+
+    monkeypatch.setenv("MCP_TOKEN_CIPHER_KEY", TokenCipher.generate_key())
+    _clear_toggles(monkeypatch)
+    monkeypatch.setenv("USERSTORE_DB_URL", "postgresql://u:p@pooler:6543/store")
+    monkeypatch.setenv("USERSTORE_STATEMENT_CACHE_SIZE", "0")
+
+    captured: dict[str, object] = {}
+
+    async def fake_create(dsn, *, cipher, **kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(PostgresUserStore, "create", fake_create)
+    await _create_user_store()
+    assert captured.get("statement_cache_size") == 0
+
+
+async def test_statement_cache_size_absent_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 세션 모드(5432·기본): env 미설정이면 statement_cache_size를 넘기지 않는다(asyncpg 기본 캐시).
+    from app.store_postgres import PostgresUserStore
+
+    monkeypatch.setenv("MCP_TOKEN_CIPHER_KEY", TokenCipher.generate_key())
+    _clear_toggles(monkeypatch)
+    monkeypatch.setenv("USERSTORE_DB_URL", "postgresql://u:p@pooler:5432/store")
+
+    captured: dict[str, object] = {}
+
+    async def fake_create(dsn, *, cipher, **kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(PostgresUserStore, "create", fake_create)
+    await _create_user_store()
+    assert "statement_cache_size" not in captured
+
+
+async def test_statement_cache_size_autodetect_6543(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 트랜잭션 모드(6543) 포트 자동 감지: env 없이도 statement_cache_size=0(사용자 의도 "6543 경로").
+    from app.store_postgres import PostgresUserStore
+
+    monkeypatch.setenv("MCP_TOKEN_CIPHER_KEY", TokenCipher.generate_key())
+    _clear_toggles(monkeypatch)
+    monkeypatch.setenv("USERSTORE_DB_URL", "postgresql://u:p@pooler:6543/store?sslmode=require")
+
+    captured: dict[str, object] = {}
+
+    async def fake_create(dsn, *, cipher, **kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(PostgresUserStore, "create", fake_create)
+    await _create_user_store()
+    assert captured.get("statement_cache_size") == 0
 
 
 # --- create_auth_wiring 전체 조립: Postgres 경로 (monkeypatch) ----------------
