@@ -550,3 +550,42 @@ reminders 보존·알림 리셋 회피), **delete+create는 폴백** — update�
 event 없음·host 불일치 등)일 때만** 강등(일시·프로그래밍 예외는 전파 = 무차별 catch 회피, 폴백 delete는
 not-found 관용). 플래그 off는 기존 delete+create 보장 경로 존치. 신규 테스트 4종(update-in-place·kakao
 에러 폴백·not-found 관용·비도메인 예외 전파) → **417 green**·ruff clean. **Track2(PlayMCP 재등록)는 미진행.**
+
+---
+
+## 2026-07-08 — 프로덕션 UserStore 백엔드 확정 (A1, ADR-029): Supabase Postgres 서울
+
+**문제**: DEPLOY 게이트에 "프로덕션 UserStore 백엔드 = Supabase vs KC 관리형 DB 비교 후 확정"이 미결로
+이월돼 있었다(ADR-026 ⓕ·028). `SqliteUserStore`는 개발용(컨테이너 FS라 재배포마다 소실·replica 비공유)
+이라 실배포엔 못 쓴다. 3갈래 리서치(저장소 요구·KakaoCloud 문서·Supabase)로 결정을 좁혔다.
+
+**규명 1 — 배포 채널 혼동 해소.** "KC 볼륨 없음·런타임 env 주입 불가"는 확정 사실이 아니었다. KakaoCloud
+**퍼블릭 클라우드 본체**(K8s Engine)는 PVC·env 주입·Secrets Manager/KMS를 모두 지원한다(문서 확인). 다만
+실제 배포 채널은 **PlayMCP in KC(카카오 무상 MCP 호스팅)**로 본체와 별개이고, 그 콘솔에서 런타임 env·볼륨
+필드가 관측되지 않은 것이 제약의 실체다(V1로 재실측 예정). Cloud Run류 서버리스 컨테이너는 KakaoCloud에
+없다.
+
+**규명 2 — 후보 탈락.** Neon = 서울 리전 없음(즉시 탈락, R4). KC 관리형 PG = 최소 월 ~17.9만 원(5×+)·
+VPC 격리라 무상 채널에서 도달 가능한지 미검증·at-rest 암호화 문서 미확인. SQLite+Litestream = 볼륨·
+restore-on-boot 전제인데 채널에 볼륨이 없어 성립 불가. Supabase만 서울 리전·재배포 생존·공유 저장소·
+실측 가능 경로를 모두 만족.
+
+**규명 3 — Free 티어 함정 + 전제 정정.** Supabase Free는 ~1주 무활동 시 프로젝트를 일시정지한다. 그런데
+DB는 로그인 때만이 아니라 **인증된 매 tool 호출 경로**에 있다(subject→카카오 토큰 조회→kapi, ADR-026 ⓒ).
+즉 pause는 로그인 장애가 아니라 **authed 전면 장애** → 가용성이 백업보다 앞선다. 베타엔 Free+외부 keep-alive
+cron, 공개 시 Pro($25/mo·no-pause)로 확정.
+
+**핵심 재정의 — PII 위치 기준.** "카카오 안 vs 제3자"가 아니라 **"누가 평문에 도달 가능한가"**로 바꿨다.
+현재 저장 = 카카오 회원번호 subject + **Fernet 암호문** access/refresh 토큰(집주소 등은 future opt-in으로
+아직 미저장). 키가 이미지에 있는 한 평문 도달 집합 = {카카오, GitHub(ghcr)}로, **KC 관리형 DB를 골라도
+동일**하다. Supabase는 암호문만 보는 보관자 1곳 추가일 뿐 — **DB엔 평문이 도달하지 않는다**(ciphertext-only
+persistence). 저장 토큰은 카카오가 발급한 값이라 카카오엔 신규 노출도 아니다. Fernet 유지 + 처리위탁 공개로
+수용, 국외이전 분류는 법률 쟁점으로 기록만.
+
+**결정(ADR-029)**: Supabase Postgres 서울 + **Supavisor 세션 풀러(IPv4·asyncpg 무설정)** + 전용 `userstore`
+스키마/롤 + timestamptz. 어댑터 = `PostgresUserStore`(asyncpg), `USERSTORE_DB_URL` 토글로 SqliteUserStore
+병존 + fail-fast(OAuth on·URL 미설정 시 기동 거부). egress(5432/6543) 미검증이라 **어댑터 구현은 로컬
+Postgres로 선행하되 프로덕션 사용은 V2·V3·V5 게이트 뒤**로 한정하고, egress 차단 대비 **Plan B(PostgREST
+443 경유 `HttpUserStore`)**를 사전 확정했다. C2 교훈("미실측에 구현을 걸지 않는다")·ADR-028 ④ 패턴(결정+
+게이트+사전 폴백)의 계승이다. **이번 P0 = 문서 정렬만(코드·pyproject·CI 변경 0)** — 어댑터 구현(P1)은 별도
+계획 승인 후.

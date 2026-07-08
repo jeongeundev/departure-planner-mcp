@@ -104,7 +104,7 @@
 - [x] **D5 — time-only busy + `review_schedule`/`find_available_slot` 병합(ADR-027 ⓓ+결정 ③)**: client가 id 없는 bare-time을 **busy 블록**(synthetic `busy:<hash>` id, 상세 조회 없음)으로 유지. `_events_or_fetch(merge=True)` 병합(제목+시작 완전중복 제거·time-only 같은시작 drop·manual 우선·place 보강, `_merge_events`) — review/find_slot만, **sync(D4)는 merge=False로 계약 불변**. placeless busy는 `find_available_slot`에서 `_subtract_busy`로 슬롯 차단(leg엔 미사용). display "(제목 미상) 일정"+등록 넛지. 익명(무 소스)=events-only 회귀 0. 배타→병합으로 기존 3테스트+display 1테스트 의도적 갱신. **413 green**·write 도구 D3/D4 미변경. 커밋 `feat(calendar):`→`feat(review):`.
 - **D6 — 라이브 E2E + 문서 + PlayMCP 재등록**(본인 계정 4977944420 + 전용 [TEST] 서브캘린더):
   - [x] **Track1 — kapi write E2E**(2026-07-08, direct-kakao 경량 토큰, PlayMCP 불요): ①get-or-create 멱등 ②create 좌표/name-only round-trip ③sync skip=2/update=1(delete+create)/fetch 되먹임 제외 0 ④**update round-trip PASS(event_id 보존·reminders 생존, B-결정 게이트)** ⑤병합 dedup — **전부 PASS**, teardown 잔존 0(delete/event×3+delete/calendar×1). **update-in-place 플래그 on 코드 반영**(sig-diff=update 주경로·delete+create 폴백, `KakaoTalkCalendarError`만 폴백; 417 green). 상세=DEVLOG(2026-07-08).
-  - [ ] **Track2 — PlayMCP 재등록**(별도, 미진행): auth 빌드(write 2도구+OAuth) 배포+재등록+MCP 루프 검증. ⚠️ **진입 전 심사 리드타임 확인**(마감 대비 역산, 사용자 지시).
+  - [ ] **Track2 — PlayMCP 재등록**(별도, 미진행): auth 빌드(write 2도구+OAuth) 배포+재등록+MCP 루프 검증. ⚠️ **진입 전 심사 리드타임 확인**(마감 대비 역산, 사용자 지시). **+ 배포 시 ADR-029 V1(콘솔 런타임 env·볼륨·로그 뷰 재실측)·V2(Supabase 풀러 5432/6543·443 egress probe+RTT) 동반 — 결과는 ADR-029 갱신으로 기록.**
 - **각 subphase: TDD → gate(pytest·ruff·읽기5도구 계약 diff 0·익명 회귀 0) → conventional commit.** 세부 계획서 = `~/.claude/plans/progress-adr-027-architecture-claude-md-radiant-rabin.md`.
 
 ### Phase E 후보 — `plan_route_schedule` (미착수·아이디어만) — 상세 `docs/ideas/route-planning.md`
@@ -114,7 +114,7 @@
 - **방향 B '등록 창구' 확정(ADR-027, 2026-07-07)** — kapi read 정책 반증(사용자 본인 일정 read 불가) 후 사용자 확정. 자동 read 폐기·등록 창구화, `create_calendar_event`가 핵심 진입점, write(Phase D)가 핵심 경로. Option A(manual 티어0 유지·자동 read 폐기)·C(재조사)는 기각(C2 반증이 확정 사실이라 재조사로 안 되살아남).
 - **`review_schedule` 병합 정책 확정(ADR-027 ⓓ, 2026-07-07)** — calendar mode = 읽을 수 있는 이벤트(등록분+구독분)+manual `events` **병합**(배타→MERGE 동작 변경). 중복 제거 = **제목+시작시각 완전 일치만**(유사도 판정 없음·결정론). 기존 events-only 테스트 기대값 갱신은 Phase D 착수 시 TDD로.
 - **인증 구조 = γ(ADR-026, 2026-07-07)** — 우리 서버가 OAuth AS 겸임·카카오는 upstream IdP. **UserStore 토큰 저장 필수 + at-rest 암호화(Fernet) 필수**(β "PlayMCP가 매 요청 전달 시 저장 불필요" 가정 폐기).
-- **UserStore 백엔드 = Protocol + SQLite(aiosqlite) 우선(2026-07-07)** — 목적은 로컬/터널 OAuth E2E 검증까지. **개발용 adapter — 이 상태로 프로덕션 배포 금지.** 프로덕션 백엔드는 DEPLOY gate의 KC 실측(persistent volume·managed DB·runtime env/secret 주입·KMS) 후 확정.
+- **UserStore 백엔드 = Protocol + SQLite(aiosqlite) 우선(2026-07-07)** — 목적은 로컬/터널 OAuth E2E 검증까지. **개발용 adapter — 이 상태로 프로덕션 배포 금지.** 프로덕션 백엔드는 DEPLOY gate의 KC 실측(persistent volume·managed DB·runtime env/secret 주입·KMS) 후 확정. **→ 프로덕션 백엔드 = Supabase Postgres 서울 확정(ADR-029, 2026-07-08, A1)** — `PostgresUserStore`(asyncpg)·`USERSTORE_DB_URL` 토글로 SqliteUserStore와 병존, ciphertext-only(Fernet 암호문만 저장·DB 평문 미도달), 프로덕션 사용은 egress 실측(V2/V3/V5) 뒤.
 - **JWT = HS256 대칭 + env 주입, `kid` 포함(회전 여지만 확보)** — 발급자=검증자=우리 서버라 대칭 충분, RS256/JWKS는 외부 verifier 부재로 과잉. **인가 단기 상태(state·auth code·PKCE 관련)도 동일 SQLite(인메모리 불용)** — state=CSPRNG·code TTL 5분·1회 사용·**원자적 consume(delete+return)**·재사용 시 invalid_grant.
 - **refresh token 암호화 키 = C1은 env 주입** — build-arg로 이미지에 굽기는 **임시 검증용만 허용(프로덕션 확정 아님)**. 프로덕션 배포 전 필수 실측: KC Secret Manager(유사 기능)/runtime env injection/KMS.
 - **삭제 경로 = 카카오 unlink 콜백**(연결 해제 시 해당 사용자 데이터 자동 삭제, 도구 수 7개 불변 — 콜백 수신 지원 여부는 스모크 확인 항목).
@@ -124,7 +124,7 @@
 ### 미결 이월
 - ~~`sync_travel_blocks`의 update vs skip 멱등 세부 기준~~ **→ 확정(ADR-028 ④, 2026-07-07)**: 키=대상 일정 identity+내용 비교, 동일=skip·다름=**delete+create 보장 경로**(update-in-place는 D6 실측 후 플래그). 미결 해소.
 - ~~**[D6 미실측] `update/event/host` 런타임 동작**~~ **→ 해소(2026-07-08)**: D6 Track1 라이브 실측 **PASS**(event_id 보존·reminders 생존) → update-in-place 플래그 **on**(sig-diff 주경로), delete+create 폴백(`KakaoTalkCalendarError`만). DEVLOG 2026-07-08.
-- **[DEPLOY gate] 프로덕션 UserStore 백엔드·암호화 키 관리** — 현재의 "KC 볼륨 없음·런타임 env 주입 불가"는 **확정 사실이 아니라 미검증 제약**으로 취급한다(사용자 지시, 2026-07-07). 후보 = **Supabase vs KC(Kakao Cloud) 관리형 DB 비교 후 확정**(현재 SQLite는 개발용, ADR-028 DEPLOY 메모). 배포 전 실측(persistent volume / managed DB / runtime env·secret 주입 / KMS 가용성)이 확정 조건. **Fernet at-rest 암호화·unlink 삭제 정책은 백엔드 무관하게 유지.**
+- ~~**[DEPLOY gate] 프로덕션 UserStore 백엔드·암호화 키 관리** — 후보 = Supabase vs KC 관리형 DB 비교 후 확정~~ **→ 확정(ADR-029, 2026-07-08, A1)**: **Supabase Postgres 서울·Supavisor 세션 풀러(IPv4)**, `PostgresUserStore`(asyncpg) 어댑터·`USERSTORE_DB_URL` 토글+fail-fast·전용 `userstore` 스키마/롤·timestamptz. **KC 실측 결과** — "KC 볼륨 없음·런타임 env 주입 불가"는 **PlayMCP in KC 무상 채널** 한정 관찰(KakaoCloud 본체 K8s Engine은 PVC·env·Secrets Manager/KMS 지원). **PII 기준 = '누가 평문에 도달하는가'**(현재 저장 = subject 회원번호 + Fernet 암호문 토큰; 집주소는 future opt-in 미저장 — Supabase는 암호문만 보관·평문 미도달). **Fernet·unlink 삭제는 백엔드 무관 유지.** 잔여 = V1 콘솔 재실측·V2 egress 실측(D6 Track2 편승)·Free→Pro 전환 시점·Plan B(PostgREST 443).
 - **[D6] PlayMCP 재등록 심사 리드타임** — D6 진입 전 심사 소요 시간 확인해 마감 대비 역산(사용자 지시).
 
 **future consideration (이번 범위 밖)**: 내부 시간 규약을 naive KST에서 tz-aware(Asia/Seoul)로 전환하는 마이그레이션. 현재는 톡캘린더 UTC ISO timestamp를 `KakaoTalkCalendarSource` 경계에서 기존 naive KST 규약으로 변환하는 방식을 유지한다(ADR-025 ⓖ).
