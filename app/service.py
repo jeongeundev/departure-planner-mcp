@@ -1061,16 +1061,41 @@ class TripService:
                 result = MatchResult(query=query, candidates=addr)  # 여러 곳 → 되묻기
         if result.confident is None:
             # 동네·지역명("강남","판교")은 키워드 상위에 역이 안 잡혀 역 승격 폴백(ADR-018)이
-            # 재료 부족으로 굶는다(R3 실측) → SW8 카테고리 재질의 1회로 재료를 공급하고,
-            # 판정(base exact→군집→단일일 때만)은 기존 match_place를 그대로 재사용(ADR-022).
-            stations = await self._geocoder.search_keyword(
-                query, category_group_code=SUBWAY_CATEGORY
-            )
+            # 재료 부족으로 굶는다(R3 실측) → SW8 카테고리 재질의로 재료를 공급하고, 판정(base
+            # exact→군집→단일일 때만)은 기존 match_place를 그대로 재사용(ADR-022).
+            stations = await self._requery_stations(query)
             promoted = match_place(query, stations).confident
             if promoted is not None:  # 승격 성공 시에만 교체 — 실패면 원 질의 되묻기 유지
                 result = MatchResult(query=query, confident=promoted)
         self._geocode_cache[query] = result
         return result
+
+    async def _requery_stations(self, query: str) -> list[PlaceRef]:
+        """SW8 카테고리 재질의 — 맨몸 query와 "{query}역"을 병렬 조회해 union(좌표 중복 제거).
+
+        카카오 SW8 필터가 맨몸 동네명에 정작 "{동네}역"을 누락하는 quirk(잠실→잠실새내역만
+        반환·잠실역 누락)를 "{query}역" 재질의로 메운다. 잠실역이 후보에 들면 match_place의 1차
+        base-exact("잠실역")가 2차 확장(잠실새내역) 오승격을 이긴다. query가 이미 "역"으로
+        끝나면 맨몸 조회만(중복 무의미).
+        """
+        searches = [
+            self._geocoder.search_keyword(query, category_group_code=SUBWAY_CATEGORY)
+        ]
+        if not query.strip().endswith("역"):
+            searches.append(
+                self._geocoder.search_keyword(
+                    f"{query}역", category_group_code=SUBWAY_CATEGORY
+                )
+            )
+        results = await asyncio.gather(*searches)
+        seen: set[tuple[str, float, float]] = set()
+        merged: list[PlaceRef] = []
+        for place in (p for batch in results for p in batch):
+            key = (place.name, place.x, place.y)
+            if key not in seen:
+                seen.add(key)
+                merged.append(place)
+        return merged
 
     async def _resolve_places(self, queries: list[str]) -> dict[str, PlaceRef | None]:
         """장소 문자열들을 중복 제거 후 병렬 지오코딩 → {query: 단일특정 PlaceRef|None}."""

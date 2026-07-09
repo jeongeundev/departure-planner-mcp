@@ -5,6 +5,32 @@
 > 프로젝트 지침은 루트 `CLAUDE.md`. 문제 해결 서사·과거 실측 기록은 `docs/DEVLOG.md`.
 > 기능 업그레이드 후보(경쟁 공백 리서치)는 `docs/RESEARCH-features.md`.
 
+## ⏭️ 다음 작업 (2026-07-10 시나리오 테스트 세션에서 인계 — 새 세션은 여기부터)
+
+**직전 세션 결과 (커밋 `e623ff9`, KC 배포·라이브 검증 완료)** — 심사 전 시나리오 테스트로 UX 이슈 4건 수정·배포:
+- `create_calendar_event`: `reminders`·`memo` 파라미터 노출 (이동 일정 출발 알림 + 경로 메모)
+- `plan_route_schedule`: 시간(`depart_at`/`finish_by`) 미지정 시 절대시각 대신 **상대 타임라인**(순서+구간 소요만)
+- `review_schedule`: 출발지 안 묻고 정리 + 이동 행 `⏰ HH:MM 출발` 형식(plan_route_schedule 포함), `SERVER_INSTRUCTIONS` 정합
+- sync/create memo에 경로(수단 이모지 🚇/🚌/🚇🚌) — 톡캘린더 **상세 화면**에 노출
+- 배포: `feat/anon-discovery-gate` → KC. Endpoint `https://eonjenaga.playmcp-endpoint.kakaocloud.io/mcp`. tools/list 8개·`memo`·`reminders` 노출 확인.
+- 실측: 톡캘린더 **알림 팝업은 제목·시각·장소만** 노출, memo는 상세 화면에서만(→ 경로는 memo에, 제목은 안 늘림). [[talk-calendar-notification-surface]]
+
+**남은 작업 (이 순서대로, 각각 TDD·설계분기/배포는 STOP·승인 대기)**:
+
+1. [x] **잠실 매칭 버그 수정 ✅** — "잠실"이 잠실역 아닌 잠실새내역으로 오해소되던 버그 수정.
+   - 원인(라이브 확인): 카카오 SW8(지하철) 필터가 맨몸 "잠실"에 **잠실역을 누락**(상류 quirk) → matching `_promote_station` 2차 확장이 남은 유일 잠실\*역(잠실새내역)을 오승격.
+   - 수정: `service._match_place`의 SW8 재질의를 `_requery_stations`로 추출 — **맨몸 `query` + `"{query}역"` 두 검색을 `asyncio.gather` 병렬 union**(좌표 중복 제거) → 잠실역이 후보 편입 → 1차 base-exact("잠실역") 승리, 2차 확장 안 탐. matching.py는 무변경(재료 공급만 보강).
+   - gate: **534 green**(신규 test_service 2 = 잠실 승격·홍대 확장 회귀)·ruff clean. 회귀 유지: 홍대→홍대입구역, 강남/시청 재질의·메모이즈 테스트 무수정 통과.
+
+2. [ ] **create 이동 일정 → travel_block 태그 (옵션 A, 합의됨)** — `create_calendar_event`로 등록한 이동 일정이 `review_schedule`에서 일반 약속으로 오해돼 "이동의 이동"을 계산하는 버그 방지.
+   - 원인: create는 일반 user event라 `type:travel_block` 태그 없음 → review 필터가 못 거름.
+   - 방향: `create_calendar_event`에 이동 표식(예 `kind` 파라미터) → travel이면 description에 `type:travel_block` 태그 삽입 → review가 제외. **동작변화: create 이동 일정은 review 타임라인에서 제외됨(약속만 정리) — 사용자 합의.**
+   - 파일: `app/server.py` create_calendar_event 도구, `app/service.py` create_calendar_event, `app/services/talk_calendar_source.py`(review 필터 `_keep`/`_TRAVEL_BLOCK_TAG`).
+
+3. [ ] **되묻기 정책 재평가** — 잠실 수정 후, 진짜 애매 케이스(예 "시청"=서울/부산)에 `candidates` 되묻기 + 후보 개수 5개로 늘릴지 결정. 잠실은 버그였으므로(애매 아님) 수정 후 급하지 않을 수 있음. 현재 candidates 구조 있음(`search_place`).
+
+---
+
 ## 한 줄 요약
 **도착 시각을 기준으로 언제 출발해야 하는지** 자연어 한 문장으로 알려주는 MCP 서버(Python/FastMCP), 카카오 PlayMCP에 배포. 정체성은 **Stateless Departure Assistant**(현재 구현)에서 **Calendar-backed Schedule Assistant**(하루 일정·톡캘린더 연동까지 관리하는 일정 비서, 확장 중)로 이동하고 있다(ADR-024/025). **[2026-07-07] 방향 B '등록 창구' 피벗(ADR-027)** — C2 라이브 반증(kapi는 우리 앱 생성분·구독분만 read, 사용자 본인 일정은 못 읽음)으로 "자동 read"를 폐기하고, **일반 일정까지 우리 API로 등록(`create_calendar_event`)→우리 거라 read→등록·정리·동선·알림 한 흐름**으로 전환. write(Phase D)가 핵심 경로가 됨.
 차별점: **도착 시각 역산**(한국 앱/API엔 없고 구글맵만) + 자연어 + 여유시간·날씨 종합 + 하루 일정 체이닝. 예) "내일 오후 2시 신도림역 도착하려면 신정역에서 몇 시에 나가?"

@@ -231,6 +231,17 @@ CITYHALL_BUSAN = PlaceRef(name="시청역", x=129.0750, y=35.1800, category="SW8
 CITYHALL_DAEJEON = PlaceRef(name="시청역", x=127.3850, y=36.3500, category="SW8")
 CITYHALL_PLAZA = PlaceRef(name="시청플라자", x=126.978, y=37.566)  # 비역 원 질의 후보
 CITYHALL_STORE = PlaceRef(name="시청부동산", x=126.979, y=37.567)
+# "잠실" 버그(라이브 발견): 카카오 SW8 필터가 맨몸 "잠실"에 정작 잠실역을 누락하고 잠실새내역만
+# 반환 → 남은 유일 잠실*역이 2차 확장으로 오승격. "{query}역" 재질의를 합쳐 잠실역을 편입해 방어.
+JAMSIL_2 = PlaceRef(name="잠실역 2호선", x=127.1000, y=37.5133, category="SW8")
+JAMSIL_8 = PlaceRef(name="잠실역 8호선", x=127.1003, y=37.5136, category="SW8")
+JAMSILSAENAE = PlaceRef(name="잠실새내역 2호선", x=127.0863, y=37.5115, category="SW8")
+JAMSIL_STORE1 = PlaceRef(name="잠실나루", x=127.103, y=37.520)  # 비역 원 질의 후보
+JAMSIL_STORE2 = PlaceRef(name="잠실교회", x=127.095, y=37.510)
+# 홍대역은 실존 X → 1차 base-exact 무매치, 2차 확장(홍대입구역)이 여전히 성립해야 한다.
+HONGDAE_IPGU_2 = PlaceRef(name="홍대입구역 2호선", x=126.9238, y=37.5569, category="SW8")
+HONGDAE_IPGU_AREX = PlaceRef(name="홍대입구역 공항철도", x=126.9245, y=37.5573, category="SW8")
+HONGDAE_STORE = PlaceRef(name="홍대 클럽", x=126.922, y=37.556)
 
 
 async def test_match_promotes_area_to_station_via_sw8_requery():
@@ -255,6 +266,30 @@ async def test_match_keeps_asking_when_stations_scatter():
     res = await _service(geocoder=geo).search_place("시청")
     assert res.resolved is None
     assert {c.name for c in res.candidates} == {"시청플라자", "시청부동산"}
+
+
+async def test_match_jamsil_prefers_station_via_suffixed_requery():
+    # 라이브 버그: 카카오 SW8 필터가 맨몸 "잠실"에 잠실역을 누락(상류 quirk)하고 잠실새내역만
+    # 반환 → 남은 유일 잠실*역이 2차 확장으로 오승격. "{query}역" 재질의를 합쳐 잠실역을 후보에
+    # 편입하면 1차 base-exact("잠실역")가 이겨 잠실새내역 오승격을 막는다.
+    geo = FakeGeocoder(
+        {"잠실": [JAMSIL_STORE1, JAMSIL_STORE2]},
+        sw8_mapping={"잠실": [JAMSILSAENAE], "잠실역": [JAMSIL_2, JAMSIL_8]},
+    )
+    res = await _service(geocoder=geo).search_place("잠실")
+    assert res.resolved is not None and res.resolved.name == "잠실역"
+    assert geo.sw8_calls.get("잠실역") == 1  # 접미 재질의 발생
+
+
+async def test_match_hongdae_still_expands_when_no_bare_station():
+    # 홍대역 실존 X → 1차 base-exact 무매치, 2차 확장(홍대입구역)이 여전히 승격해야 한다.
+    # "{query}역"("홍대역") 재질의가 빈 결과여도 맨몸 재질의 후보로 확장이 성립(union 회귀).
+    geo = FakeGeocoder(
+        {"홍대": [HONGDAE_STORE]},
+        sw8_mapping={"홍대": [HONGDAE_IPGU_2, HONGDAE_IPGU_AREX]},  # "홍대역" 키 없음 → []
+    )
+    res = await _service(geocoder=geo).search_place("홍대")
+    assert res.resolved is not None and res.resolved.name == "홍대입구역"
 
 
 async def test_no_requery_when_confident():
