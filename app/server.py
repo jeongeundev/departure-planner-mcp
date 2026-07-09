@@ -154,8 +154,9 @@ _ROUTE_DESC = (
 _CREATE_EVENT_DESC = (
     "Register a real appointment on the user's calendar with 언제나가(Eonjenaga). Call ONLY when "
     "the user explicitly asks to add/register/save an event (e.g. '내일 10시 신도림 미팅 등록해줘') "
-    "— never as a side effect of organizing or reviewing a day. Requires title and start (KST); "
-    "end defaults to +1 hour when omitted. place is optional — when given it is geocoded to attach "
+    "— never as a side effect of organizing or reviewing a day. Requires start (KST); end defaults "
+    "to +1 hour when omitted. title is OPTIONAL — if the user does not name the event, do NOT ask "
+    "for one; a default is used (the place name plus '약속', or '약속'). place is optional — when given it is geocoded to attach "
     "coordinates, and if the name is ambiguous the event is still registered by name with "
     "candidates returned for the user to confirm (name_only=true). A placeless event is accepted. "
     "Registers to the user's base calendar (this is a real event, not a travel block). This CREATES "
@@ -374,8 +375,8 @@ def _register_write_tools(server: FastMCP, service: TripService) -> None:
         annotations=ToolAnnotations(title="Create calendar event", **_write_kwargs()),
     )
     async def create_calendar_event(
-        title: str,
         start: datetime,
+        title: str | None = None,
         end: datetime | None = None,
         place: str | None = None,
     ) -> CreateEventResult:

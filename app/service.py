@@ -871,7 +871,7 @@ class TripService:
 
     async def create_calendar_event(
         self,
-        title: str,
+        title: str | None,
         start: datetime,
         end: datetime | None = None,
         place: str | None = None,
@@ -879,10 +879,14 @@ class TripService:
     ) -> CreateEventResult:
         """일반 user event를 기본 캘린더에 등록한다(등록 창구 진입점, ADR-028 ②).
 
-        end 미제공 시 +1h. place는 지오코딩해 좌표를 붙이되(단일특정), 모호하면 이름만으로
-        등록하고 후보를 돌려준다(등록 자체는 성공). 무장소도 수용. 지오코딩은 여기(서비스)서 끝내
-        writer엔 해소된 EventLocation만 넘긴다(경계: writer는 순수 쓰기). 미연결이면 not_linked.
+        title 미제공 시 **되묻지 않고 기본 제목**을 쓴다(장소 기반 "{place} 약속", 없으면 "약속") —
+        UX 마찰 감소(ADR-028 ② 갱신). end 미제공 시 +1h. place는 지오코딩해 좌표를 붙이되(단일특정),
+        모호하면 이름만으로 등록하고 후보를 돌려준다(등록 자체는 성공). 무장소도 수용. 지오코딩은
+        여기(서비스)서 끝내 writer엔 해소된 EventLocation만 넘긴다(경계: writer는 순수 쓰기).
+        미연결이면 not_linked.
         """
+        if not (title and title.strip()):
+            title = f"{place.strip()} 약속" if place and place.strip() else "약속"
         start = _as_naive_kst(start)
         end = _as_naive_kst(end) if end is not None else start + timedelta(hours=1)
         location: EventLocation | None = None

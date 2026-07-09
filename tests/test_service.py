@@ -1210,6 +1210,25 @@ async def test_create_event_placeless_accepted():
     assert writer.created[0]["location"] is None  # 무장소 수용
 
 
+async def test_create_event_defaults_title_from_place_when_omitted():
+    # 제목 미제공 시 되묻지 않고 장소 기반 기본 제목 사용(ADR-028 ② UX).
+    writer = FakeWriter()
+    svc = _service(geocoder=FakeGeocoder({"강남역": [GANGNAM]}), calendar_writer=writer)
+    res = await svc.create_calendar_event(None, datetime(2026, 7, 8, 14, 0), place="강남역")
+    assert res.status == "created"
+    assert res.title == "강남역 약속"
+    assert writer.created[0]["title"] == "강남역 약속"
+
+
+async def test_create_event_defaults_title_placeless_when_omitted():
+    # 장소도 없고 제목도 없으면(빈 문자열 포함) "약속".
+    writer = FakeWriter()
+    svc = _service(calendar_writer=writer)
+    res = await svc.create_calendar_event("", datetime(2026, 7, 8, 14, 0))
+    assert res.status == "created"
+    assert res.title == "약속"
+
+
 async def test_create_event_ambiguous_place_registers_name_only_with_candidates():
     writer = FakeWriter()
     svc = _service(
