@@ -27,7 +27,9 @@
    - 구현: `create_calendar_event`에 `kind: Literal["appointment","travel"]`(기본 appointment) 노출 → `kind="travel"`이면 TripService가 writer에 `is_travel=True` 전달 → **태그 주입은 writer(`talk_calendar_source._with_travel_tag`)가 소유**(TripService는 태그 문자열 미노출·경계 유지) → description에 `type:travel_block` 삽입 → 기존 `_keep` 필터가 제외. **동작변화: create 이동 일정은 review 타임라인에서 제외됨(약속만 정리) — 사용자 합의.**
    - gate: **539 green**(신규 5: writer 태그 3·service kind 2·server 스키마 1)·ruff clean. 합성 검증 = create 태그 주입 + 기존 `test_excludes_travel_block_by_description_tag`(`_keep` 제외). 파일: `app/server.py`·`app/service.py`·`app/services/talk_calendar_source.py`.
 
-3. [ ] **되묻기 정책 재평가** — 잠실 수정 후, 진짜 애매 케이스(예 "시청"=서울/부산)에 `candidates` 되묻기 + 후보 개수 5개로 늘릴지 결정. 잠실은 버그였으므로(애매 아님) 수정 후 급하지 않을 수 있음. 현재 candidates 구조 있음(`search_place`).
+3. [x] **되묻기 정책 재평가 → 현 상태 유지·코드 변경 없음 ✅** (2026-07-10 결정).
+   - 조사 결과 두 하위 항목이 **이미 충족**: ⓐ `_MAX_CANDIDATES = 5`가 배포본(`e623ff9`·커밋 `8ba1c90`)부터 이미 5 — "5개로 늘리기" 불요. ⓑ candidates 되묻기 구조 존재 — 명시 "시청역"은 전국 시청역 3곳을 군집별 대표로 되묻음(`test_match_keeps_asking_when_stations_scatter`).
+   - 남은 판단거리는 "맨몸 애매 질의(예 "시청", '역' 없이)" 되묻기 내용뿐: 현재는 역이 도시별로 흩어지면 비역 키워드 후보(시청플라자 등)를 되묻고 단일 군집일 때만 역 승격. **결정: 현행 유지**(잠실은 버그였고 애매 아님 — Task 1에서 해결). 대중교통 앵커로 맨몸 질의도 흩어진 역을 되묻는 개선은 보류(필요 시 후속).
 
 ---
 
