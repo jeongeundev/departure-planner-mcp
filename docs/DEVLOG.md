@@ -773,3 +773,35 @@ SDK 덤프 전수 검증: 익명 6/auth 8 유지 · 전 도구 desc ≤1,024B ·
 - **A-5/A-6** cold-start 첫 호출 >3s·연속 테스트 시 ODsay 총량 429(발견 8) — 심사 채팅 테스트 시 유의.
 - **B-1** auth 빌드 단일 등록이면 읽기 도구까지 OAuth 벽 — 익명 빌드 병행 등록(KC 인당 2대)은 제품 결정.
 - **B-2** ODsay 장애·봉투 429가 raw 에러로 노출 — degrade는 발견 8 v1.2 예고 그대로 미구현.
+
+## 2026-07-09 — D6 Track2 auth 8도구 라이브 배포·검증 (KC Git 소스 + PlayMCP)
+
+**배포 방식 확정 = KC Git 소스 빌드(private repo).** 시크릿 주입 개통(ADR-029 2026-07-08b)으로
+"이미지에 키 굽기" 강제가 풀리며 이미지(ghcr) 대신 **Git 소스**를 선택(사용자 확정) — KC가 private
+repo `departure-planner-mcp`(Fine-grained PAT Contents:Read, 브랜치 `feat/route-planning`)의
+`Dockerfile`을 자체 빌드. 이미지=코드만.
+
+**KC env 실측 제약 → 분배.** 콘솔이 **시크릿 ≤5·환경변수 ≤10**만 허용 → 13키를 시크릿5(cipher·
+JWT secret·OAuth client secret·kakao secret·DSN)+환경변수8로 나눔. 둘 다 컨테이너 env로 주입돼 앱은
+동일하게 `os.environ` 읽음(차이는 콘솔 마스킹뿐). **포트 = KC가 "컨테이너 포트" 값을 `PORT` env로
+주입**(Knative) → 8000/8080 무엇이든 일치만 하면 동작(권장 8080, Dockerfile ENV와 정렬).
+
+**부트스트랩 순서(닭-달걀).** auth는 `PLAYMCP_REDIRECT_URI`(mcpId 종속) 없으면 부팅 거부 →
+① 익명(키3)으로 먼저 띄워 엔드포인트 URL 확보 → ② PlayMCP OAuth 폼 입력 시 **PlayMCP가 Redirect
+URI 발급**(`.../applied-mcps/65773741535198597/authorize/oauth:callback`) → ③ 13키 전부 넣고
+재생성(KC는 수정 불가라 삭제+동일이름 재생성, URL 유지). base=`https://eonjenaga.playmcp-endpoint.kakaocloud.io`.
+
+**라이브 E2E PASS.** OAuth 로그인 완주 · 무토큰 `/mcp` 401 · `/health` 200 · Supabase 토큰
+저장(Fernet 암호문) · **`create_calendar_event`가 실제 톡캘린더 이벤트 생성**(전체 스택 관통).
+sslmode=`require`로 부팅 시 Supabase 접속·스키마 생성 성공(DSN 검증 겸함).
+
+**title-optional UX 수정(`9fe50d1`).** "약속 등록해줘"에 제목 되묻는 마찰 → `create_calendar_event.title`
+inputSchema optional(required=[title,start]→[start])·서버 기본 제목("{place} 약속"). 재배포 후
+request에 title 부재로 반영 확인. (확인 프롬프트 "등록할까요?"는 호스트 LLM 재량·description 넛지
+발현이라 비결정적 — title 되묻기와 별개, 후속 판단.)
+
+**PlayMCP listTools = 수동 입력.** OAuth 게이트라 PlayMCP "정보 불러오기"가 8도구 자동 조회 불가
+(익명 캐시 6개에 머묾). 등록 화면이 **listTools JSON 직접 입력**을 요구(심사 리뷰어용). PlayMCP
+정규화 포맷(각 노드 {type,description,anyOf,enum}·중첩 items/$defs 버림·annotations 제외)을 스크린샷으로
+확인 → **`scripts/gen_playmcp_listtools.py`**로 코드에서 8도구 JSON 생성(배포 서버와 동일). 새 세션
+재개 지점·잔여(A-4 warm/A-8 Inspector/unlink/보안/제출)는 PROGRESS D6 Track2 참조.
