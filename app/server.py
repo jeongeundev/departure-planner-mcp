@@ -15,7 +15,7 @@ import logging
 import os
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Literal
 from urllib.parse import urlsplit
 
 from mcp.server.auth.settings import AuthSettings
@@ -423,8 +423,18 @@ def _register_write_tools(server: FastMCP, service: TripService) -> None:
                 "e.g. '🚇 강남 -[2호선]- 잠실'."
             )),
         ] = None,
+        kind: Annotated[
+            Literal["appointment", "travel"],
+            Field(description=(
+                "Event kind. Use 'travel' for a travel/departure block you computed (so it is "
+                "excluded from review_schedule and does not get its own travel leg); use the "
+                "default 'appointment' for a normal user appointment."
+            )),
+        ] = "appointment",
     ) -> CreateEventResult:
-        return await service.create_calendar_event(title, start, end, place, reminders, memo)
+        return await service.create_calendar_event(
+            title, start, end, place, reminders, memo, kind
+        )
 
     @server.tool(
         name="sync_travel_blocks",

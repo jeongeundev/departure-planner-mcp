@@ -22,10 +22,10 @@
    - 수정: `service._match_place`의 SW8 재질의를 `_requery_stations`로 추출 — **맨몸 `query` + `"{query}역"` 두 검색을 `asyncio.gather` 병렬 union**(좌표 중복 제거) → 잠실역이 후보 편입 → 1차 base-exact("잠실역") 승리, 2차 확장 안 탐. matching.py는 무변경(재료 공급만 보강).
    - gate: **534 green**(신규 test_service 2 = 잠실 승격·홍대 확장 회귀)·ruff clean. 회귀 유지: 홍대→홍대입구역, 강남/시청 재질의·메모이즈 테스트 무수정 통과.
 
-2. [ ] **create 이동 일정 → travel_block 태그 (옵션 A, 합의됨)** — `create_calendar_event`로 등록한 이동 일정이 `review_schedule`에서 일반 약속으로 오해돼 "이동의 이동"을 계산하는 버그 방지.
+2. [x] **create 이동 일정 → travel_block 태그 (옵션 A, 합의됨) ✅** — `create_calendar_event`로 등록한 이동 일정이 `review_schedule`에서 일반 약속으로 오해돼 "이동의 이동"을 계산하던 버그 방지.
    - 원인: create는 일반 user event라 `type:travel_block` 태그 없음 → review 필터가 못 거름.
-   - 방향: `create_calendar_event`에 이동 표식(예 `kind` 파라미터) → travel이면 description에 `type:travel_block` 태그 삽입 → review가 제외. **동작변화: create 이동 일정은 review 타임라인에서 제외됨(약속만 정리) — 사용자 합의.**
-   - 파일: `app/server.py` create_calendar_event 도구, `app/service.py` create_calendar_event, `app/services/talk_calendar_source.py`(review 필터 `_keep`/`_TRAVEL_BLOCK_TAG`).
+   - 구현: `create_calendar_event`에 `kind: Literal["appointment","travel"]`(기본 appointment) 노출 → `kind="travel"`이면 TripService가 writer에 `is_travel=True` 전달 → **태그 주입은 writer(`talk_calendar_source._with_travel_tag`)가 소유**(TripService는 태그 문자열 미노출·경계 유지) → description에 `type:travel_block` 삽입 → 기존 `_keep` 필터가 제외. **동작변화: create 이동 일정은 review 타임라인에서 제외됨(약속만 정리) — 사용자 합의.**
+   - gate: **539 green**(신규 5: writer 태그 3·service kind 2·server 스키마 1)·ruff clean. 합성 검증 = create 태그 주입 + 기존 `test_excludes_travel_block_by_description_tag`(`_keep` 제외). 파일: `app/server.py`·`app/service.py`·`app/services/talk_calendar_source.py`.
 
 3. [ ] **되묻기 정책 재평가** — 잠실 수정 후, 진짜 애매 케이스(예 "시청"=서울/부산)에 `candidates` 되묻기 + 후보 개수 5개로 늘릴지 결정. 잠실은 버그였으므로(애매 아님) 수정 후 급하지 않을 수 있음. 현재 candidates 구조 있음(`search_place`).
 

@@ -109,7 +109,8 @@ class FakeWriter:
         self.upsert_day = None
 
     async def create_event(
-        self, *, title, start, end, location=None, reminders=None, description=None
+        self, *, title, start, end, location=None, reminders=None, description=None,
+        is_travel=False,
     ):
         if self.not_linked:
             from app.services.talk_calendar_source import CalendarNotLinkedError
@@ -117,7 +118,7 @@ class FakeWriter:
             raise CalendarNotLinkedError("not linked")
         self.created.append(
             {"title": title, "start": start, "end": end, "location": location,
-             "reminders": reminders, "description": description}
+             "reminders": reminders, "description": description, "is_travel": is_travel}
         )
         return "EVID-1"
 
@@ -1325,6 +1326,25 @@ async def test_create_event_no_memo_leaves_description_none():
     svc = _service(calendar_writer=writer)
     await svc.create_calendar_event("약속", datetime(2026, 7, 8, 14, 0))
     assert writer.created[0]["description"] is None
+
+
+async def test_create_event_kind_travel_flags_writer():
+    # kind="travel" → writer에 is_travel=True 전달(태그 주입은 writer 몫). review가 이 태그로
+    # 이동 일정을 제외해 "이동의 이동" 계산을 막는다(ADR-028 ①, 사용자 합의).
+    writer = FakeWriter()
+    svc = _service(calendar_writer=writer)
+    await svc.create_calendar_event(
+        "이동: 집 → 강남역", datetime(2026, 7, 8, 13, 0), kind="travel"
+    )
+    assert writer.created[0]["is_travel"] is True
+
+
+async def test_create_event_default_kind_is_appointment():
+    # kind 미지정(기본 appointment) → is_travel=False(일반 약속은 review에 노출·기존 계약 불변).
+    writer = FakeWriter()
+    svc = _service(calendar_writer=writer)
+    await svc.create_calendar_event("약속", datetime(2026, 7, 8, 14, 0))
+    assert writer.created[0]["is_travel"] is False
 
 
 # --- sync_travel_blocks (D4) — review와 동일 leg 계산 → travel block upsert -------------

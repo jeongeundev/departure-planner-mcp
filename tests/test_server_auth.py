@@ -195,6 +195,9 @@ async def test_write_tools_annotations_and_descriptions(tmp_path: Path):
         schema = tools["create_calendar_event"].inputSchema
         assert "reminders" in schema["properties"]
         assert "reminders" not in schema.get("required", [])
+        # kind = 이동 일정 표식(travel) 노출(옵션·비필수 — 기본 appointment). travel은 review 제외.
+        assert "kind" in schema["properties"]
+        assert "kind" not in schema.get("required", [])
     finally:
         await store.close()
 

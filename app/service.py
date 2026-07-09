@@ -152,6 +152,7 @@ class CalendarWriter(Protocol):
         location: EventLocation | None = None,
         reminders: list[int] | None = None,
         description: str | None = None,
+        is_travel: bool = False,
     ) -> str: ...
 
     async def upsert_travel_blocks(
@@ -883,6 +884,7 @@ class TripService:
         place: str | None = None,
         reminders: list[int] | None = None,
         memo: str | None = None,
+        kind: str = "appointment",
     ) -> CreateEventResult:
         """일반 user event를 기본 캘린더에 등록한다(등록 창구 진입점, ADR-028 ②).
 
@@ -890,7 +892,8 @@ class TripService:
         UX 마찰 감소(ADR-028 ② 갱신). end 미제공 시 +1h. place는 지오코딩해 좌표를 붙이되(단일특정),
         모호하면 이름만으로 등록하고 후보를 돌려준다(등록 자체는 성공). 무장소도 수용. 지오코딩은
         여기(서비스)서 끝내 writer엔 해소된 EventLocation만 넘긴다(경계: writer는 순수 쓰기).
-        미연결이면 not_linked.
+        kind="travel"이면 이동 일정 표식을 writer에 넘겨 review가 제외하게 한다("이동의 이동"
+        방지, ADR-028 ①). 미연결이면 not_linked.
         """
         if not (title and title.strip()):
             title = f"{place.strip()} 약속" if place and place.strip() else "약속"
@@ -922,7 +925,7 @@ class TripService:
         try:
             event_id = await self._calendar_writer.create_event(
                 title=title, start=start, end=end, location=location, reminders=reminders,
-                description=memo,
+                description=memo, is_travel=(kind == "travel"),
             )
         except CalendarNotLinkedError:
             return CreateEventResult(

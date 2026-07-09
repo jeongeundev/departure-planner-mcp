@@ -530,6 +530,44 @@ async def test_create_event_no_auth_raises():
             )
 
 
+async def test_create_event_travel_kind_tags_description():
+    # kind=travel(is_travel=True) 등록분은 description에 type:travel_block 태그를 심어 review가
+    # 제외한다(이동의 이동 방지, ADR-028 ①). 사람용 메모(경로)는 태그 위에 보존한다.
+    client = _FakeClient()
+    with _as_user("778899"):
+        await _source(client=client).create_event(
+            title="이동: 집 → 강남역",
+            start=datetime(2026, 7, 7, 13, 0),
+            end=datetime(2026, 7, 7, 14, 0),
+            description="🚇 집 -[2호선]- 강남",
+            is_travel=True,
+        )
+    desc = client.created[0]["description"]
+    assert "type:travel_block" in desc  # review 제외 키(_keep이 걸러냄)
+    assert desc.splitlines()[0] == "🚇 집 -[2호선]- 강남"  # 경로 줄 보존(상세 화면 가독)
+
+
+async def test_create_event_travel_kind_tags_only_when_no_memo():
+    client = _FakeClient()
+    with _as_user("778899"):
+        await _source(client=client).create_event(
+            title="이동", start=datetime(2026, 7, 7, 13, 0),
+            end=datetime(2026, 7, 7, 14, 0), is_travel=True,
+        )
+    assert client.created[0]["description"] == "type:travel_block"  # 메모 없으면 태그만
+
+
+async def test_create_event_appointment_kind_keeps_memo_untagged():
+    # 기본(is_travel=False)은 메모가 있어도 태그를 심지 않는다 — 일반 등록분은 review에 노출.
+    client = _FakeClient()
+    with _as_user("778899"):
+        await _source(client=client).create_event(
+            title="강남 미팅", start=datetime(2026, 7, 7, 14, 0),
+            end=datetime(2026, 7, 7, 15, 0), description="메모",
+        )
+    assert client.created[0]["description"] == "메모"  # 태그 미주입
+
+
 # --- CalendarWriter: upsert_travel_blocks (전용 서브캘린더·멱등) --------------------------
 
 _SUB = CalendarSummary(id="user_sub", name="언제나가 이동")

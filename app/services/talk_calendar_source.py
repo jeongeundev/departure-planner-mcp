@@ -165,14 +165,19 @@ class KakaoTalkCalendarSource:
         location: EventLocation | None = None,
         reminders: list[int] | None = None,
         description: str | None = None,
+        is_travel: bool = False,
     ) -> str:
         """일반 user event를 **기본 캘린더**에 생성한다(등록 창구 핵심 진입점, ADR-028 ②).
 
-        머신 태그를 심지 않는다 — kapi가 우리 생성분을 풀 필드로 주므로 provenance 태그 불요이고,
-        태그가 있으면 review 필터가 되레 걸러낸다. place 지오코딩은 상위(TripService)의 몫이라
-        여기엔 이미 해소된 EventLocation(name-only ② 포함)이 들어온다. event_id를 돌려준다.
+        기본(is_travel=False)은 머신 태그를 심지 않는다 — kapi가 우리 생성분을 풀 필드로 주므로
+        provenance 태그 불요이고, 태그가 있으면 review 필터가 되레 걸러낸다. is_travel=True면
+        `type:travel_block` kind 태그를 description에 심어 review가 이 이동 일정을 제외하게 한다
+        ("이동의 이동" 방지, ADR-028 ①). place 지오코딩은 상위(TripService)의 몫이라 여기엔 이미
+        해소된 EventLocation(name-only ② 포함)이 들어온다. event_id를 돌려준다.
         """
         access = await self._require_access()
+        if is_travel:
+            description = _with_travel_tag(description)
         return await self._client.create_event(
             access, title=title, start=start, end=end, location=location,
             reminders=reminders, description=description,
@@ -410,6 +415,18 @@ def _travel_description(
     if route_summary:
         return f"{_mode_emoji(mode)} {route_summary}\n\n{tag}"
     return tag
+
+
+def _with_travel_tag(description: str | None) -> str:
+    """create_calendar_event(kind=travel)용 — 사람용 메모(있으면) + kind 태그(review 제외 키).
+
+    sync의 `_travel_description`과 달리 target/sig 멱등 태그는 없다(create 이동 일정은 upsert
+    관리 밖이라 불요). `_keep`이 이 `type:travel_block` 태그로 review 타임라인에서 제외한다
+    ("이동의 이동" 방지, ADR-028 ①). 경로 줄은 태그 위에 두어 상세 화면 가독성을 지킨다.
+    """
+    if description and description.strip():
+        return f"{description}\n\n{_TRAVEL_BLOCK_TAG}"
+    return _TRAVEL_BLOCK_TAG
 
 
 def _index_travel_blocks(
