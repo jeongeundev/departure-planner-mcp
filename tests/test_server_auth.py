@@ -191,6 +191,10 @@ async def test_write_tools_annotations_and_descriptions(tmp_path: Path):
         # sync_travel_blocks = 멱등·파괴(기존 블록 갱신·정리)
         assert tools["sync_travel_blocks"].annotations.destructiveHint is True
         assert tools["sync_travel_blocks"].annotations.idempotentHint is True
+        # create_calendar_event = 이동/출발 일정에 출발 알림을 붙일 수 있게 reminders 노출(옵션·비필수)
+        schema = tools["create_calendar_event"].inputSchema
+        assert "reminders" in schema["properties"]
+        assert "reminders" not in schema.get("required", [])
     finally:
         await store.close()
 

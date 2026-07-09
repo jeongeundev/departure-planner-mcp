@@ -151,6 +151,7 @@ class CalendarWriter(Protocol):
         end: datetime,
         location: EventLocation | None = None,
         reminders: list[int] | None = None,
+        description: str | None = None,
     ) -> str: ...
 
     async def upsert_travel_blocks(
@@ -727,6 +728,9 @@ class TripService:
         now = self._clock()
         depart_eff = _as_naive_kst(depart_at) if depart_at is not None else now
         finish_eff = _as_naive_kst(finish_by) if finish_by is not None else None
+        # 시각 앵커 = depart_at·finish_by 중 하나라도 주어졌는가. 없으면 now 기준으로 내부 체이닝은
+        # 하되(순서·소요 계산엔 기준시각 필요) 절대 시각을 노출하지 않는다 — 근거 없는 시각 단정 회피.
+        anchored = depart_at is not None or finish_by is not None
 
         node_ref: dict[int, PlaceRef | None] = {START: start_ref, END: end_ref}
         node_ref.update({i: visit_refs[i] for i in range(len(visit_refs))})
@@ -802,6 +806,7 @@ class TripService:
         briefing = route_briefing(
             visit_order,
             has_start=has_start,
+            anchored=anchored,
             first_depart=timeline[0].start if timeline else None,
             total_travel_min=chain.total_travel_min,
             feasible=chain.feasible,
@@ -813,7 +818,7 @@ class TripService:
             feasible=chain.feasible,
             rationale=rationale,
             alternatives=alternatives,
-            depart_at=depart_eff,
+            depart_at=depart_eff if anchored else None,
             message=chain.note,
             briefing=briefing,
             display=route_display(
@@ -823,6 +828,7 @@ class TripService:
                 alternatives=[(a.visit_order, a.total_travel_min) for a in alternatives],
                 default_stay_used=any(v.stay_minutes == 60 for v in visits),
                 show_start_nudge=not has_start,
+                anchored=anchored,
                 disclaimer=DISCLAIMER,
                 attribution=ODSAY_ATTRIBUTION,
             ),
@@ -876,6 +882,7 @@ class TripService:
         end: datetime | None = None,
         place: str | None = None,
         reminders: list[int] | None = None,
+        memo: str | None = None,
     ) -> CreateEventResult:
         """일반 user event를 기본 캘린더에 등록한다(등록 창구 진입점, ADR-028 ②).
 
@@ -914,7 +921,8 @@ class TripService:
             )
         try:
             event_id = await self._calendar_writer.create_event(
-                title=title, start=start, end=end, location=location, reminders=reminders
+                title=title, start=start, end=end, location=location, reminders=reminders,
+                description=memo,
             )
         except CalendarNotLinkedError:
             return CreateEventResult(
@@ -991,6 +999,7 @@ class TripService:
                     target_title=e.title,
                     target_start=_as_naive_kst(e.start),
                     place=ref,
+                    mode=ch.mode,
                     reminders=[0],  # 출발 시각 알림
                 )
             )

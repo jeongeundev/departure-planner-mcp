@@ -17,7 +17,7 @@ from mcp.server.auth.provider import AccessToken
 
 import pytest
 
-from app.models import PlaceRef, ScheduleEvent, TravelBlockDraft
+from app.models import PlaceRef, RouteMode, ScheduleEvent, TravelBlockDraft
 from app.services.kakao_oauth_client import KakaoOAuthError, KakaoTokenResponse
 from app.services.talk_calendar_client import (
     CalendarEvent,
@@ -30,6 +30,7 @@ from app.services.talk_calendar_source import (
     KakaoTalkCalendarSource,
     _content_sig,
     _target_key,
+    _travel_description,
 )
 from app.store import KakaoTokens
 
@@ -489,6 +490,19 @@ def test_content_sig_changes_with_departure():
     assert _content_sig(base) != _content_sig(later)
 
 
+def test_travel_description_prepends_route_line_with_emoji():
+    desc = _travel_description("man:abc", "deadbeef", "집-[2호선]-강남", RouteMode.SUBWAY)
+    lines = desc.splitlines()
+    assert lines[0] == "🚇 집-[2호선]-강남"       # 경로 줄이 맨 위
+    assert "type:travel_block" in desc            # 머신 태그 공존
+    assert "target:man:abc" in desc and "sig:deadbeef" in desc
+
+
+def test_travel_description_no_route_is_tags_only():
+    desc = _travel_description("evt:E1", "cafe")
+    assert desc.startswith("type:travel_block")   # 경로 없으면 태그만
+
+
 # --- CalendarWriter: create_event (일반 user event, 기본 캘린더·태그 없음) ----------------
 
 
@@ -533,9 +547,19 @@ async def test_upsert_creates_block_with_tags_in_subcalendar():
     assert "type:travel_block" in desc
     assert "created_by:eonjenaga-mcp" in desc
     assert "target:man:" in desc and "sig:" in desc
+    assert "🧭 집-[2호선]-강남" in desc  # mode 없으면 범용 🧭 + route_summary(경로 줄)
     assert c["reminders"] == [0]
     # place(PlaceRef x=경도·y=위도) → EventLocation(lat=y, lon=x) 변환(_to_location)
     assert c["location"].latitude == 37.4979 and c["location"].longitude == 127.0276
+
+
+async def test_upsert_block_memo_uses_mode_emoji():
+    client = _FakeClient(calendars=[_SUB])
+    with _as_user("778899"):
+        await _source(client=client).upsert_travel_blocks(
+            date(2026, 7, 7), [_draft(mode=RouteMode.SUBWAY)]
+        )
+    assert "🚇 집-[2호선]-강남" in client.created[0]["description"]  # 지하철 mode → 🚇
 
 
 async def test_upsert_creates_subcalendar_when_absent():

@@ -6,6 +6,7 @@
 
 import asyncio
 import json
+import re
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -107,13 +108,16 @@ class FakeWriter:
         self.upserted = []
         self.upsert_day = None
 
-    async def create_event(self, *, title, start, end, location=None, reminders=None):
+    async def create_event(
+        self, *, title, start, end, location=None, reminders=None, description=None
+    ):
         if self.not_linked:
             from app.services.talk_calendar_source import CalendarNotLinkedError
 
             raise CalendarNotLinkedError("not linked")
         self.created.append(
-            {"title": title, "start": start, "end": end, "location": location}
+            {"title": title, "start": start, "end": end, "location": location,
+             "reminders": reminders, "description": description}
         )
         return "EVID-1"
 
@@ -1253,6 +1257,41 @@ async def test_create_event_no_writer_returns_not_linked():
     assert res.status == "not_linked"
 
 
+async def test_create_event_passes_reminders_to_writer():
+    # 이동/출발 일정 등록 시 reminders=[0](출발 알림)이 writer까지 전달된다(알림 갭 보완).
+    writer = FakeWriter()
+    svc = _service(calendar_writer=writer)
+    await svc.create_calendar_event(
+        "이동: 양천도서관 → 잠실역", datetime(2026, 7, 10, 13, 55), reminders=[0]
+    )
+    assert writer.created[0]["reminders"] == [0]
+
+
+async def test_create_event_no_reminders_by_default():
+    # 일반 약속(reminders 미제공)은 알림 없음(None) — 기본 동작 유지.
+    writer = FakeWriter()
+    svc = _service(calendar_writer=writer)
+    await svc.create_calendar_event("약속", datetime(2026, 7, 8, 14, 0))
+    assert writer.created[0]["reminders"] is None
+
+
+async def test_create_event_passes_memo_to_writer():
+    # 이동 일정 경로를 memo로 넘기면 writer의 description으로 전달된다(상세 화면 노출용).
+    writer = FakeWriter()
+    svc = _service(calendar_writer=writer)
+    await svc.create_calendar_event(
+        "이동: 집 → 강남역", datetime(2026, 7, 8, 13, 0), memo="🚇 집 -[2호선]- 강남"
+    )
+    assert writer.created[0]["description"] == "🚇 집 -[2호선]- 강남"
+
+
+async def test_create_event_no_memo_leaves_description_none():
+    writer = FakeWriter()
+    svc = _service(calendar_writer=writer)
+    await svc.create_calendar_event("약속", datetime(2026, 7, 8, 14, 0))
+    assert writer.created[0]["description"] is None
+
+
 # --- sync_travel_blocks (D4) — review와 동일 leg 계산 → travel block upsert -------------
 
 
@@ -1436,10 +1475,34 @@ async def test_route_unresolved_returns_candidates_no_plan():
     assert router.calls == []  # 순서 탐색·실측 진입 안 함
 
 
-async def test_route_depart_at_defaults_to_now():
+async def test_route_unanchored_hides_depart_at():
+    # 시간 제약(depart_at·finish_by) 없으면 절대 출발시각을 노출하지 않는다 — 근거 없는 시각 단정 회피.
+    # (동선·소요시간만 물은 질문에 now를 날조해 자정 넘김 타임라인을 만들던 문제를 차단.)
     svc = _service(geocoder=_route_geocoder(), router=CoordRouter(default=[_leg(19)]))
     plan = await svc.plan_route_schedule([RouteVisit(place="A역"), RouteVisit(place="B역")])
-    assert plan.depart_at == CLOCK  # 미지정 시 주입 시계
+    assert plan.depart_at is None
+    assert "나서면" not in (plan.briefing or "")
+
+
+async def test_route_unanchored_display_omits_clock_and_stay():
+    # 시간 제약 없으면 display에 HH:MM 시각·체류·여유 없이 순서+구간 소요만 + 안내 문구.
+    svc = _service(geocoder=_route_geocoder(), router=CoordRouter(default=[_leg(19)]))
+    plan = await svc.plan_route_schedule([RouteVisit(place="A역"), RouteVisit(place="B역")])
+    assert re.search(r"\d\d:\d\d", plan.display or "") is None  # 절대 시각 없음
+    assert "· 여유" not in plan.display  # 이동 행 여유 표기 없음(안내 문구의 '도착·여유'와 구분)
+    assert "체류 ~" not in plan.display  # 방문 체류창 없음
+    assert "출발 시각을 알려주시면" in plan.display
+    assert "약 19분" in plan.display  # 구간 소요는 유지
+
+
+async def test_route_anchored_shows_clock_times():
+    # depart_at을 주면 절대 시각 타임라인 복원(기존 동작 — 시각 근거가 생김).
+    svc = _service(geocoder=_route_geocoder(), router=CoordRouter(default=[_leg(19)]))
+    plan = await svc.plan_route_schedule(
+        [RouteVisit(place="A역"), RouteVisit(place="B역")], depart_at=CLOCK
+    )
+    assert plan.depart_at == CLOCK
+    assert re.search(r"\d\d:\d\d", plan.display or "") is not None
 
 
 async def test_route_finish_by_exceeded_infeasible():

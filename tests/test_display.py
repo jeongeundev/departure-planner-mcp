@@ -71,9 +71,9 @@ def test_full_block_two_events_with_start_from():
         "\n"
         "2건 일정 사이 이동 2구간을 검토했어요. 가장 먼저 집 → 신림역 구간은 10:05에 나서세요.\n"
         "\n"
-        "- 10:05 🚶 집 → 신림역 (지하철 47분 · 여유 8분)\n"
+        "- ⏰ 10:05 출발 · 집 → 신림역 (지하철 47분 · 여유 8분)\n"
         "- 11:00 📍 신림역 미팅 — 신림역\n"
-        "- 14:45 🚶 신림역 → 판교역 (지하철 67분 · 여유 8분)\n"
+        "- ⏰ 14:45 출발 · 신림역 → 판교역 (지하철 67분 · 여유 8분)\n"
         "- 16:00 📍 판교 회의 — 판교역\n"
         "\n"
         "⏰ 출발 시각\n"
@@ -99,10 +99,10 @@ def test_full_block_with_path_summary_sublines():
         "\n"
         "2건 일정 사이 이동 2구간을 검토했어요. 가장 먼저 집 → 신림역 구간은 10:05에 나서세요.\n"
         "\n"
-        "- 10:05 🚶 집 → 신림역 (지하철 47분 · 여유 8분)\n"
+        "- ⏰ 10:05 출발 · 집 → 신림역 (지하철 47분 · 여유 8분)\n"
         "  - 경로: 신정 -[수도권 2호선]- 신도림\n"
         "- 11:00 📍 신림역 미팅 — 신림역\n"
-        "- 14:45 🚶 신림역 → 판교역 (지하철 67분 · 여유 8분)\n"
+        "- ⏰ 14:45 출발 · 신림역 → 판교역 (지하철 67분 · 여유 8분)\n"
         "  - 경로: 신도림 -[수도권 2호선]- 강남\n"
         "- 16:00 📍 판교 회의 — 판교역\n"
         "\n"
@@ -156,7 +156,7 @@ def test_cross_midnight_shows_prev_day():
         _item(SILLIM, datetime(2026, 6, 30, 1, 0), datetime(2026, 6, 29, 23, 46), total=19, buffer=5),
     ]
     out = itinerary_display(items, start_from_name="집", disclaimer=DISCLAIMER)
-    assert "- 전날 23:46 🚶 집 → 신림역 (지하철 19분 · 여유 5분)" in out
+    assert "- ⏰ 전날 23:46 출발 · 집 → 신림역 (지하철 19분 · 여유 5분)" in out
     assert "- 01:00 📍 신림역" in out
     assert "⏰ 출발 시각\n- 전날 23:46 집 → 신림역" in out
 
@@ -244,8 +244,8 @@ def test_departure_rows_always_show_origin():
         _item(PANGYO, datetime(2026, 6, 30, 16, 0), datetime(2026, 6, 30, 14, 45), total=67, title="판교 회의"),
     ]
     out = itinerary_display(items, start_from_name="집", disclaimer=DISCLAIMER)
-    assert "- 10:05 🚶 집 → 신림역 (지하철 47분 · 여유 8분)" in out
-    assert "- 14:45 🚶 신림역 → 판교역 (지하철 67분 · 여유 8분)" in out
+    assert "- ⏰ 10:05 출발 · 집 → 신림역 (지하철 47분 · 여유 8분)" in out
+    assert "- ⏰ 14:45 출발 · 신림역 → 판교역 (지하철 67분 · 여유 8분)" in out
     assert "출발(" not in out and "🚶 출발 →" not in out  # 'origin?' 괄호·bare '출발' 폐지
 
 
@@ -253,7 +253,7 @@ def test_departure_row_origin_falls_back_when_no_start_from():
     # start_from 미제공이면 첫 구간 출발지는 '출발지'로 표기(임의 이름 날조 금지).
     items = [_item(SILLIM, datetime(2026, 6, 30, 11, 0), datetime(2026, 6, 30, 10, 5), total=47)]
     out = itinerary_display(items, disclaimer=DISCLAIMER)
-    assert "- 10:05 🚶 출발지 → 신림역 (지하철 47분 · 여유 8분)" in out
+    assert "- ⏰ 10:05 출발 · 출발지 → 신림역 (지하철 47분 · 여유 8분)" in out
 
 
 def test_event_row_omits_place_suffix_when_same_as_label():
@@ -361,7 +361,7 @@ def test_route_display_full_block():
         "📅 동선 추천\n\n"
         "A역 → B역 순서를 추천해요. 10:00에 나서면 좋아요. 이동은 총 약 19분이에요.\n\n"
         "- 10:00 📍 A역 (체류 ~11:00)\n"
-        "- 11:00 🚶 A역 → B역 (지하철 19분 · 여유 5분)\n"
+        "- ⏰ 11:00 출발 · A역 → B역 (지하철 19분 · 여유 5분)\n"
         "  - 경로: A -[2호선]- B\n"
         "- 11:24 📍 B역 (체류 ~12:24)\n\n"
         "🧭 방문 순서 근거\n"
@@ -385,7 +385,7 @@ def test_route_display_no_route_leg_shows_unknown():
         timeline, lead=None, rationale=None, alternatives=[],
         default_stay_used=False, disclaimer=DISCLAIMER,
     )
-    assert "- 10:30 🚶 A역 → B역 (경로 미상)" in block
+    assert "- ⏰ 10:30 출발 · A역 → B역 (경로 미상)" in block
     assert "  - ⚠️ 이 구간 경로를 찾지 못했어요" in block
 
 
@@ -428,9 +428,9 @@ def test_route_display_end_place_arrival_row():
         timeline, lead=None, rationale=None, alternatives=[], default_stay_used=False,
         disclaimer=DISCLAIMER,
     )
-    assert "- 11:00 🚶 A역 → 식당 (지하철 19분 · 여유 5분)" in block
+    assert "- ⏰ 11:00 출발 · A역 → 식당 (지하철 19분 · 여유 5분)" in block
     assert "- 11:24 📍 식당 도착" in block  # 종료지 도착 행
     lines = block.splitlines()
     assert lines.index("- 11:24 📍 식당 도착") > lines.index(
-        "- 11:00 🚶 A역 → 식당 (지하철 19분 · 여유 5분)"
+        "- ⏰ 11:00 출발 · A역 → 식당 (지하철 19분 · 여유 5분)"
     )  # 이동 행 뒤에 옴

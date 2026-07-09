@@ -60,10 +60,10 @@ SERVER_INSTRUCTIONS = (
     "as the whole answer body instead (it already includes the briefing) — do not re-order or "
     "re-derive its numbers. When the user asks to organize or brief their day and a calendar tool "
     "can list events, fetch those events first and pass them to review_schedule — listing events "
-    "alone is not a plan. When organizing a whole day and the conversation does not say where the "
-    "user starts from, ask for the departure point first and pass it as start_from. Likewise, "
-    "before plan_departure, if the conversation does not say where the user leaves from, ask for "
-    "the origin first — never invent 'home' or a current location. When the user "
+    "alone is not a plan. When organizing a whole day, organize it even without a start point "
+    "(only the leg to the first event is skipped) — do not ask just for that. Before plan_departure, "
+    "however, if the conversation does not say where the user leaves from, ask for the origin first "
+    "— never invent 'home' or a current location. When the user "
     "lists several places to visit but has not fixed the times, use plan_route_schedule to recommend "
     "a visit order; if they approve, register each visit with create_calendar_event. If a calendar "
     "tool is available in this session, offer to register the "
@@ -120,8 +120,9 @@ _WEATHER_DESC = (
 _REVIEW_DESC = (
     "Turn a whole DAY of multiple events into an executable plan using 언제나가(Eonjenaga). Use "
     "this when the user asks to organize or brief their day (일정 정리·일정 브리핑·하루 계획). "
-    "Ask the user where they start from and pass it as start_from (e.g. home) — without it "
-    "the travel leg to the first event is skipped. Given the events (each "
+    "Do NOT ask for a start point first — organize the day even without start_from (only the "
+    "leg to the first event is skipped); pass start_from (e.g. home) only if the user states it. "
+    "Given the events (each "
     "{title, place, start, end?}) and start_from, it builds a timeline: when to leave each "
     "location, the transit route, and conflict or past-departure flags. Print the returned "
     "`display` block verbatim. If a calendar tool can list the user's events, fetch them "
@@ -164,7 +165,8 @@ _CREATE_EVENT_DESC = (
     "for one; a default is used (the place name plus '약속', or '약속'). place is optional — when given it is geocoded to attach "
     "coordinates, and if the name is ambiguous the event is still registered by name with "
     "candidates returned for the user to confirm (name_only=true). A placeless event is accepted. "
-    "Registers to the user's base calendar (this is a real event, not a travel block). This CREATES "
+    "Registers to the user's base calendar (this is a real event, not a travel block). For a "
+    "departure/travel event, pass reminders=[0] to alert at departure time. This CREATES "
     "data — show the title/start/end summary and confirm with the user before calling. Do NOT use "
     "to compute a departure time (plan_departure) or to sync travel blocks (sync_travel_blocks)."
 )
@@ -283,8 +285,8 @@ def build_server(service: TripService, *, auth: AuthWiring | None = None) -> Fas
             str | None,
             Field(description=(
                 "Where the user departs from before the first event "
-                "(station/place name or address, e.g. home). Ask the user if unknown "
-                "— adding it unlocks the travel leg to the first event."
+                "(station/place name or address, e.g. home). Optional — do NOT ask just for "
+                "this; pass it only if the user states it, to add the leg to the first event."
             )),
         ] = None,
         buffer_minutes: int | None = None,
@@ -405,8 +407,24 @@ def _register_write_tools(server: FastMCP, service: TripService) -> None:
         title: str | None = None,
         end: datetime | None = None,
         place: str | None = None,
+        reminders: Annotated[
+            list[int] | None,
+            Field(description=(
+                "Minute offsets before start for alarms (KST); [0] alerts exactly at the start "
+                "time. For a departure/travel event pass [0] so the user is pinged when to "
+                "leave. Kakao allows at most 2 alarms in 5-minute steps; omit for no alarm."
+            )),
+        ] = None,
+        memo: Annotated[
+            str | None,
+            Field(description=(
+                "Optional free-text note saved to the event's description (shown in the event "
+                "detail, not the notification popup). For a travel event put the route here, "
+                "e.g. '🚇 강남 -[2호선]- 잠실'."
+            )),
+        ] = None,
     ) -> CreateEventResult:
-        return await service.create_calendar_event(title, start, end, place)
+        return await service.create_calendar_event(title, start, end, place, reminders, memo)
 
     @server.tool(
         name="sync_travel_blocks",

@@ -51,6 +51,13 @@ _PROVENANCE_TAG = "created_by:eonjenaga-mcp"
 # 전용 travel block 서브캘린더 이름(사용자 캘린더 앱 노출용). 서비스명 가칭 — 확정 시 일괄 치환.
 TRAVEL_CALENDAR_NAME = "언제나가 이동"
 
+_MODE_EMOJI = {"subway": "🚇", "bus": "🚌", "mixed": "🚇🚌"}
+
+
+def _mode_emoji(mode) -> str:
+    """RouteMode → 수단 이모지(memo 경로 줄). 미상/None은 범용 🧭."""
+    return _MODE_EMOJI.get(getattr(mode, "value", mode), "🧭")
+
 
 class CalendarNotLinkedError(RuntimeError):
     """쓰기 요청 시 인증 사용자/저장 토큰이 없거나 갱신에 실패했을 때(읽기와 달리 강등 대신 명시 실패).
@@ -157,6 +164,7 @@ class KakaoTalkCalendarSource:
         end: datetime,
         location: EventLocation | None = None,
         reminders: list[int] | None = None,
+        description: str | None = None,
     ) -> str:
         """일반 user event를 **기본 캘린더**에 생성한다(등록 창구 핵심 진입점, ADR-028 ②).
 
@@ -166,7 +174,8 @@ class KakaoTalkCalendarSource:
         """
         access = await self._require_access()
         return await self._client.create_event(
-            access, title=title, start=start, end=end, location=location, reminders=reminders
+            access, title=title, start=start, end=end, location=location,
+            reminders=reminders, description=description,
         )
 
     async def upsert_travel_blocks(
@@ -230,7 +239,7 @@ class KakaoTalkCalendarSource:
             end=block.arrive,
             calendar_id=calendar_id,
             location=_to_location(block.place),
-            description=_travel_description(key, sig),
+            description=_travel_description(key, sig, block.route_summary, block.mode),
             reminders=list(block.reminders) if block.reminders else None,
         )
 
@@ -259,7 +268,7 @@ class KakaoTalkCalendarSource:
                     end=block.arrive,
                     calendar_id=calendar_id,
                     location=_to_location(block.place),
-                    description=_travel_description(key, sig),
+                    description=_travel_description(key, sig, block.route_summary, block.mode),
                     reminders=list(block.reminders) if block.reminders else None,
                 )
                 return  # in-place 갱신 성공 → create 안 함(event_id 유지)
@@ -389,9 +398,18 @@ def _content_sig(block: TravelBlockDraft) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()[:10]
 
 
-def _travel_description(target_key: str, sig: str) -> str:
-    """travel block description 머신 태그 블록(ADR-028 태그 스키마). review 필터·멱등의 단일 소스."""
-    return "\n".join([_TRAVEL_BLOCK_TAG, _PROVENANCE_TAG, f"target:{target_key}", f"sig:{sig}"])
+def _travel_description(
+    target_key: str, sig: str, route_summary: str | None = None, mode=None
+) -> str:
+    """travel block description — 사람용 경로(이모지) + 머신 태그 블록(ADR-028 태그 스키마).
+
+    경로 줄은 상세 화면 가독성용(알림 팝업엔 미노출 — 실측). target·sig 머신 태그는 review 필터·멱등의
+    단일 소스이며, _parse_target_sig가 target:/sig: 줄만 읽으므로 경로 줄은 파싱에 무해하다.
+    """
+    tag = "\n".join([_TRAVEL_BLOCK_TAG, _PROVENANCE_TAG, f"target:{target_key}", f"sig:{sig}"])
+    if route_summary:
+        return f"{_mode_emoji(mode)} {route_summary}\n\n{tag}"
+    return tag
 
 
 def _index_travel_blocks(

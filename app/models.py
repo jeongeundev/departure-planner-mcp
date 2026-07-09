@@ -179,6 +179,7 @@ class TravelBlockDraft(BaseModel):
     depart: datetime  # 이동 시작(출발시각) — event start
     arrive: datetime  # 이동 종료(도착시각) — event end
     route_summary: str  # sig 산정용 경로 요약(mode·역)
+    mode: RouteMode | None = None  # 대표 수단(memo 경로 이모지용) — 없으면 🧭
     target_event_id: str | None = None  # 우리 등록분이면 kapi event_id → target=evt:<id>
     target_title: str | None = None  # manual 대상 일정 제목(+start로 target 해시)
     target_start: datetime | None = None

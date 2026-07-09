@@ -170,10 +170,12 @@ async def test_review_start_from_param_has_description():
     assert "first event" in desc  # 미제공 시 첫 구간 잠금 해제 안내
 
 
-def test_server_instructions_ask_start_from():
-    # 서버 안내: 하루 정리 시 출발지가 대화에 없으면 먼저 묻고 start_from으로 넘기라는 문장 추가.
-    assert "start_from" in SERVER_INSTRUCTIONS
-    assert "departure point" in SERVER_INSTRUCTIONS
+def test_server_instructions_review_no_ask_plan_departure_asks():
+    # 서버 안내: 하루 정리(review)는 출발지 없어도 진행 — 굳이 먼저 묻지 않는다. 단 plan_departure는
+    # origin을 먼저 묻는다(대비 정책 — review 묻지 않기 / 단일 이동은 출발지 필수).
+    assert "organize it even without a start point" in SERVER_INSTRUCTIONS
+    assert "do not ask just for that" in SERVER_INSTRUCTIONS
+    assert "ask for the origin first" in SERVER_INSTRUCTIONS
 
 
 async def test_review_date_param_optional_with_description():
