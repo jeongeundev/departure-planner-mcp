@@ -28,6 +28,7 @@ _OAUTH_ENV = {
     "KAKAO_CLIENT_SECRET": "kakao-secret",
     "KAKAO_REDIRECT_URI": "https://mcp.eonjenaga.example/kakao/callback",
     "PLAYMCP_REDIRECT_URI": "https://playmcp.example/cb",
+    "KAKAO_ADMIN_KEY": "kakao-admin",  # unlink 웹훅 진위 검증 필수 env(create_auth_wiring)
 }
 
 _TOGGLE_VARS = (

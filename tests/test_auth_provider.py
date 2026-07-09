@@ -75,7 +75,8 @@ def _kakao(handler) -> KakaoOAuthClient:
 
 
 async def _provider(
-    tmp_path: Path, *, kakao: KakaoOAuthClient | None = None, clock=_fixed_clock
+    tmp_path: Path, *, kakao: KakaoOAuthClient | None = None, clock=_fixed_clock,
+    unlink_admin_key: str | None = None,
 ) -> KakaoOAuthProvider:
     from app.auth.crypto import TokenCipher
 
@@ -100,6 +101,7 @@ async def _provider(
         kakao_authorize_endpoint=KAKAO_AUTHORIZE,
         kakao_scopes=("talk_calendar",),
         clock=clock,
+        unlink_admin_key=unlink_admin_key,
     )
 
 
@@ -563,5 +565,36 @@ async def test_exchange_refresh_no_linked_account_is_invalid_grant(tmp_path: Pat
         with pytest.raises(TokenError) as exc:
             await provider.exchange_refresh_token(client, rt, [])
         assert exc.value.error == "invalid_grant"
+    finally:
+        await provider._store.close()
+
+
+# --- unlink 웹훅 진위 검증 (Authorization: KakaoAK <대표 어드민 키>, ADR-026 ⓔ 보강) ----
+
+
+async def test_check_unlink_authorization_accepts_matching_admin_key(tmp_path: Path) -> None:
+    provider = await _provider(tmp_path, unlink_admin_key="primary-admin-xyz")
+    try:
+        assert provider.check_unlink_authorization("KakaoAK primary-admin-xyz") is True
+    finally:
+        await provider._store.close()
+
+
+async def test_check_unlink_authorization_rejects_wrong_prefix_or_missing(tmp_path: Path) -> None:
+    provider = await _provider(tmp_path, unlink_admin_key="primary-admin-xyz")
+    try:
+        assert provider.check_unlink_authorization("KakaoAK wrong-key") is False
+        assert provider.check_unlink_authorization("primary-admin-xyz") is False  # 접두어 없음
+        assert provider.check_unlink_authorization("Bearer primary-admin-xyz") is False
+        assert provider.check_unlink_authorization(None) is False
+        assert provider.check_unlink_authorization("") is False
+    finally:
+        await provider._store.close()
+
+
+async def test_check_unlink_authorization_fail_closed_when_key_unset(tmp_path: Path) -> None:
+    provider = await _provider(tmp_path)  # unlink_admin_key 미설정 → 검증 불가 = 거부
+    try:
+        assert provider.check_unlink_authorization("KakaoAK anything") is False
     finally:
         await provider._store.close()

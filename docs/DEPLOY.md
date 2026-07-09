@@ -18,11 +18,11 @@ KC(카카오클라우드) → PlayMCP 등록·심사. **모든 외부 단계는 
 - 어느 방식이든 시크릿은 이미지/빌드에 없다. 아래 "주입 env"를 **KC 등록 시 런타임 env/시크릿으로** 넣는다.
 
 ### 주입 env 목록 (auth8 빌드)
-- 🔴 **시크릿(8)**: `ODSAY_API_KEY`·`KAKAO_REST_KEY`·`KMA_SERVICE_KEY`·`MCP_TOKEN_CIPHER_KEY`(Fernet)·`USERSTORE_DB_URL`(**`?sslmode=require` 포함**·Supavisor 세션 풀러 5432, 슬롯 소진 시 6543=자동 `statement_cache_size=0`)·`KAKAO_CLIENT_SECRET`·`MCP_OAUTH_CLIENT_SECRET`·`MCP_JWT_SECRET`
+- 🔴 **시크릿(9)**: `ODSAY_API_KEY`·`KAKAO_REST_KEY`·`KMA_SERVICE_KEY`·`MCP_TOKEN_CIPHER_KEY`(Fernet)·`USERSTORE_DB_URL`(**`?sslmode=require` 포함**·Supavisor 세션 풀러 5432, 슬롯 소진 시 6543=자동 `statement_cache_size=0`)·`KAKAO_CLIENT_SECRET`·`MCP_OAUTH_CLIENT_SECRET`·`MCP_JWT_SECRET`·**`KAKAO_ADMIN_KEY`**(대표 어드민 키 = unlink 웹훅 진위 검증 `Authorization: KakaoAK`; 카카오 콘솔 앱 설정→앱 키→어드민 키. **KC secret 슬롯 5개 소진 → env 변수로 주입**, API 키 3종과 동일 방식)
 - 🟡 **설정(5)**: `MCP_ISSUER_URL`(=KC 엔드포인트)·`MCP_OAUTH_CLIENT_ID`·`MCP_JWT_KID`·`KAKAO_REDIRECT_URI`(=`{issuer}/kakao/callback`)·`PLAYMCP_REDIRECT_URI`(=PlayMCP mcpId 콜백)
 - 🟢 **옵션**: `MCP_CLIENT_SCOPES`(기본 `calendar`)·`MCP_ALLOWED_HOSTS`(KC 호스트)·`USERSTORE_STATEMENT_CACHE_SIZE`(6543 수동 override — 자동감지라 보통 불요)
 - 이미지 ENV(주입 아님): `MCP_TRANSPORT=http`·`HOST=0.0.0.0`·`PORT=8080`. **컨테이너 포트 = 8080**(KC 포트 지정 UI로 선언).
-- ⚠️ **불변식**: `USERSTORE_DB_URL` 필수 · `USERSTORE_ALLOW_SQLITE` **설정 금지**(fail-fast). 엔드포인트 종속 3키(issuer·KAKAO/PLAYMCP redirect)는 KC URL/mcpId 확보 후 확정 → env라 재시작만.
+- ⚠️ **불변식**: `USERSTORE_DB_URL` 필수 · `USERSTORE_ALLOW_SQLITE` **설정 금지**(fail-fast) · `KAKAO_ADMIN_KEY` 필수(**미설정 auth 빌드는 부팅 실패** — 무인증 파괴적 `/kakao/unlink` 방지). 엔드포인트 종속 3키(issuer·KAKAO/PLAYMCP redirect)는 KC URL/mcpId 확보 후 확정 → env라 재시작만.
 
 ## 1.5 로컬 스모크 (게이트 — Dockerfile·부팅·/health 검증, 방식 무관)
 KC가 빌드할 것과 동일한 `Dockerfile`을 로컬에서 검증한다(주입 env로 코드가 라이브 키를 잘 받는지):

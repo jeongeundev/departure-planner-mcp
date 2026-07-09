@@ -109,10 +109,10 @@
     - [x] **재등록 전 외부 관점 최종 리뷰**(2026-07-08): 심사 리스크 A/제품 UX B 양축, SDK 스키마 덤프 근거 — **Critical 0 → GO**. 즉시 수정 2건(`bf5a70b`, 494 green): **A-1** 입력 모델 docstring이 inputSchema `$defs`로 공개 유출("구글 캘린더 매핑"·ADR 참조 → 영문 안전 설명 교체·내부 노트 `#` 주석 이동) · **A-2** desc 3건 UTF-8 1,030~1,066B → **1,013/993/1,014B** 압축(1,024 한도 바이트 해석 리스크 제거·계약 의미/트리거/테스트 문구 불변). 상세·잔여 리스크 목록 = DEVLOG(2026-07-08).
     - [x] **Supabase V3/V5**(2026-07-09): 실 Supabase 계약 통과(testcontainers V5 32 green)·`_create_user_store` 6543 자동감지·cold-start 재시도 하드닝(`f4aa427`).
     - [ ] **제출 전 잔여(새 세션 재개 지점)**:
-      1. **PlayMCP listTools 필드에 8도구 JSON 붙여넣기** — auth 게이트라 PlayMCP가 자동 조회 못 함(6개=익명 캐시). **`scripts/gen_playmcp_listtools.py` 실행(→ pbcopy → 붙여넣기)**. PlayMCP 정규화 포맷({type,description,anyOf,enum}·annotations 제외)으로 코드에서 생성, 배포 서버와 일치. **[심사 리뷰어가 보는 목록이라 필수]**.
+      1. ✅ **PlayMCP listTools 8도구 JSON 붙여넣기 완료**(2026-07-09, 콘솔 8개 확인). auth 게이트라 PlayMCP가 사용자 OAuth 前 `tools/list`를 못 불러(401) 자동 조회 불가 → PlayMCP가 제공하는 **수동 listTools 필드**(이 필드의 존재 자체가 auth 서버는 수동 입력이 정상 경로라는 증거)에 `scripts/gen_playmcp_listtools.py` 산출 JSON 붙여넣음(정규화 포맷 {type,description,anyOf,enum}·annotations 제외, 배포 서버와 일치). **stale 캐시 이슈 없음** — 과거 "6개=익명 캐시" 서술은 오기(옛 익명 배포=5도구, 익명 6은 E1-4 이후·`35179d0`). ⚠️ **도구 계약(이름/스키마/설명) 변경 시에만 재생성·재붙여넣기** 필요(어드민키·하드닝 잔여작업은 계약 drift 0이라 재붙여넣기 불요).
       2. **warm p99 실측(A-4)** — KC+auth+Supabase 라이브 구성. plan_route_schedule N=6(현 PASS는 로컬 익명 경로).
       3. **MCP Inspector 8도구 auth 빌드 재점검(A-8)** — 공개 엔드포인트로(기록이 5도구 시절).
-      4. **unlink(연결해제) 삭제 검증 + 보안 점검** → **심사 요청**(비가역, 통상 1~2일·최대 7일). 심사 리드타임 마감 대비 역산(사용자 지시).
+      4. **unlink(연결해제) 삭제 검증** ✅ 완료(2026-07-09): 콘솔 연결해제 웹훅 **POST** 등록(`{base}/kakao/unlink`) → 스모크(없는 user_id→200·warm ~0.1s·GET 405) → **본인 계정 실 언링크 → Supabase `userstore.kakao_tokens` 해당 subject row 삭제(tokens=0) 확인**. 삭제 happy-path는 현 배포본으로 라이브 검증. ⚠️ 잔여 2건 = ⓐ **하드닝 커밋 `24eb995`(실패 시 200 유지·warning/info/exception 로깅) 미재배포**(유닛 테스트만·라이브 실패경로 미검증) ⓑ **웹훅 어드민 키 헤더 검증 미구현**(공개 destructive 엔드포인트가 무인증 — 임의 user_id POST로 타인 토큰 삭제 가능, 카카오 문서 "대표 어드민 키 검증" 요건 미충족). → **보안 점검(ⓑ) 처리 후 심사 요청**(비가역, 통상 1~2일·최대 7일). 심사 리드타임 마감 대비 역산(사용자 지시).
     - **후속(제출 후/선택)**: create 확인 프롬프트 UX(title vs confirm, 사용자 "나중에 확인" 보류) · keep-alive `SUPABASE_KEEPALIVE_DSN` secret 등록(cron main에 있음) · ODsay 429 degrade(발견 8 v1.2).
 - **각 subphase: TDD → gate(pytest·ruff·읽기5도구 계약 diff 0·익명 회귀 0) → conventional commit.** 세부 계획서 = `~/.claude/plans/progress-adr-027-architecture-claude-md-radiant-rabin.md`.
 

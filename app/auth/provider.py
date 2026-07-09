@@ -31,6 +31,7 @@ refresh JWT가 살아 있어도 이 실검증이 `invalid_grant`로 끊어 토�
 
 from __future__ import annotations
 
+import hmac
 from datetime import datetime, timedelta, timezone
 from typing import Mapping
 
@@ -92,12 +93,14 @@ class KakaoOAuthProvider:
         kakao_authorize_endpoint: str = DEFAULT_KAKAO_AUTHORIZE_ENDPOINT,
         kakao_scopes: tuple[str, ...] = (),
         client_scopes: tuple[str, ...] = (),
+        unlink_admin_key: str | None = None,
         pending_ttl_seconds: int = PENDING_STATE_TTL_SECONDS,
         clock=_utcnow,
     ) -> None:
         if not redirect_uris:
             raise ValueError("redirect_uris is required (정적 단일 client)")
         self._kakao = kakao
+        self._unlink_admin_key = unlink_admin_key
         self._issuer = issuer
         self._store = store
         self._client_id = client_id
@@ -362,6 +365,22 @@ class KakaoOAuthProvider:
             expires_at=int(claims.expires_at.timestamp()),
             subject=claims.subject,
         )
+
+    def check_unlink_authorization(self, authorization_header: str | None) -> bool:
+        """카카오 unlink 웹훅의 진위 검증(ADR-026 ⓔ 보강).
+
+        카카오는 웹훅에 `Authorization: KakaoAK <대표 어드민 키>`를 실어 보낸다. 이 값이 우리
+        앱의 대표 어드민 키와 **상수시간 비교**로 일치할 때만 True. 대표 어드민 키가 미설정(None)
+        이면 검증 불가 → **fail-closed(False)**. 위조·누락 요청이 삭제(handle_unlink)에 도달하지
+        못하도록 라우트가 이 게이트를 먼저 통과시킨다(무인증 파괴적 엔드포인트 방지).
+        """
+        if not self._unlink_admin_key or not authorization_header:
+            return False
+        prefix = "KakaoAK "
+        if not authorization_header.startswith(prefix):
+            return False
+        presented = authorization_header[len(prefix):].strip()
+        return hmac.compare_digest(presented, self._unlink_admin_key)
 
     async def handle_unlink(self, subject: str) -> None:
         """카카오 unlink 웹훅 삭제 경로(ADR-026 ⓔ) — 저장한 카카오 토큰·미교환 auth code 제거.

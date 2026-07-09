@@ -439,7 +439,12 @@ def _register_auth_routes(server: FastMCP, provider: "KakaoOAuthProvider") -> No
     @server.custom_route("/kakao/unlink", methods=["POST"])
     async def kakao_unlink(request: Request) -> Response:
         # 카카오 연결 해제 알림(form: app_id·user_id·referrer_type). user_id=회원번호로 삭제.
-        # 카카오는 3초 내 200을 기대 → 사용자 없음·삭제 오류에도 항상 200(smoke §60). 회원번호는 로그 미기록.
+        # 진위 검증 먼저(Authorization: KakaoAK <대표 어드민 키>) — 위조·누락은 401로 거부해
+        # 무인증 파괴적 삭제를 차단. 통과 뒤엔 카카오 3초 200 기대에 맞춰 사용자 없음·삭제 오류에도
+        # 항상 200(smoke §60). 회원번호·토큰·키는 로그 미기록.
+        if not provider.check_unlink_authorization(request.headers.get("Authorization")):
+            logger.warning("kakao unlink webhook rejected: invalid or missing admin key")
+            return Response(status_code=401)
         form = await request.form()
         user_id = form.get("user_id")
         if not user_id:
@@ -573,6 +578,9 @@ async def create_auth_wiring() -> AuthWiring | None:
         "MCP_OAUTH_CLIENT_ID", "MCP_OAUTH_CLIENT_SECRET", "MCP_JWT_SECRET", "MCP_JWT_KID",
         "MCP_TOKEN_CIPHER_KEY", "KAKAO_REST_KEY", "KAKAO_CLIENT_SECRET", "KAKAO_REDIRECT_URI",
         "PLAYMCP_REDIRECT_URI",
+        # unlink 웹훅 진위 검증용 대표 어드민 키 — 미설정 auth 빌드는 부팅 실패(fail-fast)로 막아
+        # 무인증 파괴적 /kakao/unlink가 조용히 살아있는 것을 방지(ADR-026 ⓔ 보강).
+        "KAKAO_ADMIN_KEY",
     )
     missing = [k for k in required if not os.environ.get(k)]
     if missing:
@@ -603,6 +611,7 @@ async def create_auth_wiring() -> AuthWiring | None:
         client_scopes=tuple(
             s.strip() for s in os.environ.get("MCP_CLIENT_SCOPES", "calendar").split(",") if s.strip()
         ),
+        unlink_admin_key=os.environ["KAKAO_ADMIN_KEY"],  # unlink 웹훅 진위 검증(required 강제됨)
     )
     allowed_hosts = tuple(
         h.strip() for h in os.environ.get("MCP_ALLOWED_HOSTS", "").split(",") if h.strip()

@@ -33,6 +33,7 @@ from app.service import TripService
 
 ISSUER = "http://localhost"
 RESOURCE = "http://localhost/mcp"
+ADMIN_KEY = "test-primary-admin-key"  # unlink 웹훅 진위 검증용(카카오 대표 어드민 키 대역)
 
 
 class _Stub:
@@ -79,6 +80,7 @@ async def _provider(tmp_path: Path, issuer: AccessTokenIssuer | None = None):
         callback_url="https://mcp.example/kakao/callback",
         kakao_scopes=("talk_calendar",),
         client_scopes=("calendar",),
+        unlink_admin_key=ADMIN_KEY,
     )
     return store, provider
 
@@ -294,7 +296,10 @@ async def test_handle_unlink_deletes_stored_tokens(tmp_path: Path):
 
 
 # --- 4b. /kakao/unlink 웹훅 라우트(HTTP 레벨) --------------------------------
-# 카카오는 3초 내 200을 기대 → 정상·미기재·삭제실패 모두 200. 삭제는 provider.handle_unlink 위임.
+# 진위 검증(Authorization: KakaoAK <어드민키>) 통과 후: 정상·미기재·삭제실패 모두 200.
+# 위조/누락 헤더 → 401(삭제 안 함). 삭제는 provider.handle_unlink 위임. 3초 내 200 기대.
+
+_UNLINK_HDR = {"Authorization": f"KakaoAK {ADMIN_KEY}"}  # 진짜 카카오 웹훅이 실어 보내는 헤더
 
 
 def _unlink_server(provider):
@@ -321,6 +326,7 @@ async def test_unlink_route_deletes_and_returns_200(tmp_path: Path):
             r = await c.post(
                 "/kakao/unlink",
                 data={"app_id": "1", "user_id": "112233", "referrer_type": "UNLINK_FROM_APPS"},
+                headers=_UNLINK_HDR,
             )
         assert r.status_code == 200
         assert await store.get_kakao_tokens("112233") is None  # 삭제됨 = handle_unlink 호출 증명
@@ -343,7 +349,10 @@ async def test_unlink_route_missing_user_id_skips_and_returns_200(tmp_path: Path
         transport = httpx.ASGITransport(app=_unlink_server(provider).streamable_http_app())
         async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
             with caplog.at_level(logging.WARNING, logger="app.server"):
-                r = await c.post("/kakao/unlink", data={"app_id": "1", "referrer_type": "X"})
+                r = await c.post(
+                    "/kakao/unlink", data={"app_id": "1", "referrer_type": "X"},
+                    headers=_UNLINK_HDR,
+                )
         assert r.status_code == 200
         assert calls == []  # 삭제 위임 안 함
         assert any("missing user_id" in rec.message for rec in caplog.records)
@@ -363,8 +372,57 @@ async def test_unlink_route_deletion_failure_still_returns_200(tmp_path: Path, c
         transport = httpx.ASGITransport(app=_unlink_server(provider).streamable_http_app())
         async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
             with caplog.at_level(logging.ERROR, logger="app.server"):
-                r = await c.post("/kakao/unlink", data={"user_id": "112233"})
+                r = await c.post(
+                    "/kakao/unlink", data={"user_id": "112233"}, headers=_UNLINK_HDR
+                )
         assert r.status_code == 200
         assert any("unlink deletion failed" in rec.message for rec in caplog.records)
+    finally:
+        await store.close()
+
+
+async def test_unlink_route_missing_admin_key_returns_401(tmp_path: Path, caplog):
+    # Authorization 헤더 없음(위조 가능성) → 401 + 삭제 안 함(토큰 생존).
+    store, provider = await _provider(tmp_path)
+    try:
+        now = datetime.now(timezone.utc)
+        await store.save_kakao_tokens(
+            "112233",
+            KakaoTokens(
+                access_token="A", refresh_token="R", access_expires_at=now,
+                scopes=("talk_calendar",), updated_at=now,
+            ),
+        )
+        transport = httpx.ASGITransport(app=_unlink_server(provider).streamable_http_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
+            with caplog.at_level(logging.WARNING, logger="app.server"):
+                r = await c.post("/kakao/unlink", data={"user_id": "112233"})  # 헤더 없음
+        assert r.status_code == 401
+        assert await store.get_kakao_tokens("112233") is not None  # 삭제 안 됨
+        assert any("rejected" in rec.message for rec in caplog.records)
+    finally:
+        await store.close()
+
+
+async def test_unlink_route_wrong_admin_key_returns_401(tmp_path: Path):
+    # 틀린 어드민 키 → 401 + 삭제 안 함(토큰 생존).
+    store, provider = await _provider(tmp_path)
+    try:
+        now = datetime.now(timezone.utc)
+        await store.save_kakao_tokens(
+            "112233",
+            KakaoTokens(
+                access_token="A", refresh_token="R", access_expires_at=now,
+                scopes=("talk_calendar",), updated_at=now,
+            ),
+        )
+        transport = httpx.ASGITransport(app=_unlink_server(provider).streamable_http_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
+            r = await c.post(
+                "/kakao/unlink", data={"user_id": "112233"},
+                headers={"Authorization": "KakaoAK wrong-key"},
+            )
+        assert r.status_code == 401
+        assert await store.get_kakao_tokens("112233") is not None  # 삭제 안 됨
     finally:
         await store.close()
