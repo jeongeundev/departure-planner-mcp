@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -288,5 +289,82 @@ async def test_handle_unlink_deletes_stored_tokens(tmp_path: Path):
         await provider.handle_unlink("778899")
         assert await store.get_kakao_tokens("778899") is None
         await provider.handle_unlink("778899")  # 멱등 — 없는 사용자도 안전
+    finally:
+        await store.close()
+
+
+# --- 4b. /kakao/unlink 웹훅 라우트(HTTP 레벨) --------------------------------
+# 카카오는 3초 내 200을 기대 → 정상·미기재·삭제실패 모두 200. 삭제는 provider.handle_unlink 위임.
+
+
+def _unlink_server(provider):
+    return build_server(
+        _service(),
+        auth=AuthWiring(provider=provider, issuer_url=ISSUER, resource_url=RESOURCE),
+    )
+
+
+async def test_unlink_route_deletes_and_returns_200(tmp_path: Path):
+    # 정상 user_id form POST → handle_unlink 위임(실삭제로 증명) + 200.
+    store, provider = await _provider(tmp_path)
+    try:
+        now = datetime.now(timezone.utc)
+        await store.save_kakao_tokens(
+            "112233",
+            KakaoTokens(
+                access_token="A", refresh_token="R", access_expires_at=now,
+                scopes=("talk_calendar",), updated_at=now,
+            ),
+        )
+        transport = httpx.ASGITransport(app=_unlink_server(provider).streamable_http_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
+            r = await c.post(
+                "/kakao/unlink",
+                data={"app_id": "1", "user_id": "112233", "referrer_type": "UNLINK_FROM_APPS"},
+            )
+        assert r.status_code == 200
+        assert await store.get_kakao_tokens("112233") is None  # 삭제됨 = handle_unlink 호출 증명
+    finally:
+        await store.close()
+
+
+async def test_unlink_route_missing_user_id_skips_and_returns_200(tmp_path: Path, caplog):
+    # user_id 없음 → handle_unlink 미호출 + 200 + warning 로그.
+    store, provider = await _provider(tmp_path)
+    calls: list[str] = []
+    original = provider.handle_unlink
+
+    async def spy(subject: str) -> None:
+        calls.append(subject)
+        await original(subject)
+
+    provider.handle_unlink = spy
+    try:
+        transport = httpx.ASGITransport(app=_unlink_server(provider).streamable_http_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
+            with caplog.at_level(logging.WARNING, logger="app.server"):
+                r = await c.post("/kakao/unlink", data={"app_id": "1", "referrer_type": "X"})
+        assert r.status_code == 200
+        assert calls == []  # 삭제 위임 안 함
+        assert any("missing user_id" in rec.message for rec in caplog.records)
+    finally:
+        await store.close()
+
+
+async def test_unlink_route_deletion_failure_still_returns_200(tmp_path: Path, caplog):
+    # handle_unlink 예외(DB 오류 등) → 200 유지 + exception 로그.
+    store, provider = await _provider(tmp_path)
+
+    async def boom(subject: str) -> None:
+        raise RuntimeError("db down")
+
+    provider.handle_unlink = boom
+    try:
+        transport = httpx.ASGITransport(app=_unlink_server(provider).streamable_http_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
+            with caplog.at_level(logging.ERROR, logger="app.server"):
+                r = await c.post("/kakao/unlink", data={"user_id": "112233"})
+        assert r.status_code == 200
+        assert any("unlink deletion failed" in rec.message for rec in caplog.records)
     finally:
         await store.close()

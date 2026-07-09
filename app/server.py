@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -42,6 +43,8 @@ from app.services.odsay_client import OdsayClient
 
 if TYPE_CHECKING:
     from app.auth.provider import KakaoOAuthProvider
+
+logger = logging.getLogger(__name__)
 
 # DNS rebinding 보호를 켤 때(터널) 로컬 접근을 함께 허용하기 위한 host 패턴(FastMCP 기본과 동형).
 _LOCAL_HOSTS = ("127.0.0.1:*", "localhost:*", "[::1]:*")
@@ -434,11 +437,19 @@ def _register_auth_routes(server: FastMCP, provider: "KakaoOAuthProvider") -> No
     @server.custom_route("/kakao/unlink", methods=["POST"])
     async def kakao_unlink(request: Request) -> Response:
         # 카카오 연결 해제 알림(form: app_id·user_id·referrer_type). user_id=회원번호로 삭제.
+        # 카카오는 3초 내 200을 기대 → 사용자 없음·삭제 오류에도 항상 200(smoke §60). 회원번호는 로그 미기록.
         form = await request.form()
         user_id = form.get("user_id")
-        if user_id:
+        if not user_id:
+            logger.warning("kakao unlink webhook missing user_id; skipping deletion")
+            return Response(status_code=200)
+        try:
             await provider.handle_unlink(str(user_id))
-        return Response(status_code=200)  # 사용자 없음·오류에도 200(smoke §60)
+        except Exception:  # 삭제 실패(DB 오류 등)해도 200 유지, 예외는 로그로 관측
+            logger.exception("kakao unlink deletion failed")
+            return Response(status_code=200)
+        logger.info("kakao unlink deletion succeeded")
+        return Response(status_code=200)
 
 
 def _read_only_kwargs() -> dict[str, bool]:
