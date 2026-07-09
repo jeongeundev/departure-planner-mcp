@@ -98,6 +98,22 @@ def test_plan_description_leads_with_briefing_and_offers_calendar():
     assert "briefing" in _PLAN_DESC and "calendar_suggestion" in _PLAN_DESC
 
 
+def test_plan_description_asks_for_origin_and_forbids_placeholder():
+    # 출발지 미제공 시 되묻고 'home' 같은 대체어를 지어내지 말라는 유도(도착 역산 origin UX).
+    # 서버엔 집주소 저장이 없어(unresolved로만 되돌아옴) 호출 전 되묻는 게 정답.
+    from app.server import _PLAN_DESC
+
+    assert len(_PLAN_DESC) <= 1024  # PlayMCP 1,024자 한도 유지
+    assert "ask" in _PLAN_DESC.lower()  # 출발지 없으면 먼저 물어보라
+    assert "invent" in _PLAN_DESC.lower() and "'home'" in _PLAN_DESC  # 대체어 날조 금지
+
+
+def test_server_instructions_ask_for_origin_before_plan_departure():
+    # 서버 안내: plan_departure 호출 전 출발지 미확인이면 origin을 먼저 묻고 'home' 등 대체어 금지.
+    assert "origin" in SERVER_INSTRUCTIONS
+    assert "'home'" in SERVER_INSTRUCTIONS
+
+
 def test_review_description_guides_trigger_chaining_and_no_invented_place():
     # review_schedule 설명(R1 발견 2): 한국어 트리거 병기 + 캘린더 체이닝 + place 날조 금지.
     from app.server import _REVIEW_DESC
