@@ -1,91 +1,58 @@
-# 진행 상황 (PROGRESS) — 언제나가(Eonjenaga) AI 일정 비서 MCP
+# 진행 상황 (PROGRESS) — 언제나가(Eonjenaga) Calendar-backed Schedule Assistant
 
 > **새 세션은 이 파일부터 읽으세요.** 현재 상태·다음 작업이 여기 있습니다.
 > 설계 근거는 `docs/PRD.md`(제품) · `docs/ARCHITECTURE.md`(구조·확정 API/필드) · `docs/ADR.md`(결정).
-> 프로젝트 지침은 루트 `CLAUDE.md`.
-> **기능 업그레이드 후보(경쟁 공백 리서치, 2026-07-02)는 `docs/RESEARCH-features.md`** — 실시간 도착·지연 인지(TAGO/TOPIS)·막차 시간표·중간지점 추천·다목적지 최적화 등, 무상태 제약 내 우선순위 + 마감 관점 실행 노트.
+> 프로젝트 지침은 루트 `CLAUDE.md`. 문제 해결 서사·과거 실측 기록은 `docs/DEVLOG.md`.
+> 기능 업그레이드 후보(경쟁 공백 리서치)는 `docs/RESEARCH-features.md`.
+
+## ⏭️ 다음 작업 (2026-07-10 시나리오 테스트 세션에서 인계 — 새 세션은 여기부터)
+
+**직전 세션 결과 (커밋 `e623ff9`, KC 배포·라이브 검증 완료)** — 심사 전 시나리오 테스트로 UX 이슈 4건 수정·배포:
+- `create_calendar_event`: `reminders`·`memo` 파라미터 노출 (이동 일정 출발 알림 + 경로 메모)
+- `plan_route_schedule`: 시간(`depart_at`/`finish_by`) 미지정 시 절대시각 대신 **상대 타임라인**(순서+구간 소요만)
+- `review_schedule`: 출발지 안 묻고 정리 + 이동 행 `⏰ HH:MM 출발` 형식(plan_route_schedule 포함), `SERVER_INSTRUCTIONS` 정합
+- sync/create memo에 경로(수단 이모지 🚇/🚌/🚇🚌) — 톡캘린더 **상세 화면**에 노출
+- 배포: `feat/anon-discovery-gate` → KC. Endpoint `https://eonjenaga.playmcp-endpoint.kakaocloud.io/mcp`. tools/list 8개·`memo`·`reminders` 노출 확인.
+- 실측: 톡캘린더 **알림 팝업은 제목·시각·장소만** 노출, memo는 상세 화면에서만(→ 경로는 memo에, 제목은 안 늘림). [[talk-calendar-notification-surface]]
+
+**남은 작업 (이 순서대로, 각각 TDD·설계분기/배포는 STOP·승인 대기)**:
+
+1. [x] **잠실 매칭 버그 수정 ✅** — "잠실"이 잠실역 아닌 잠실새내역으로 오해소되던 버그 수정.
+   - 원인(라이브 확인): 카카오 SW8(지하철) 필터가 맨몸 "잠실"에 **잠실역을 누락**(상류 quirk) → matching `_promote_station` 2차 확장이 남은 유일 잠실\*역(잠실새내역)을 오승격.
+   - 수정: `service._match_place`의 SW8 재질의를 `_requery_stations`로 추출 — **맨몸 `query` + `"{query}역"` 두 검색을 `asyncio.gather` 병렬 union**(좌표 중복 제거) → 잠실역이 후보 편입 → 1차 base-exact("잠실역") 승리, 2차 확장 안 탐. matching.py는 무변경(재료 공급만 보강).
+   - gate: **534 green**(신규 test_service 2 = 잠실 승격·홍대 확장 회귀)·ruff clean. 회귀 유지: 홍대→홍대입구역, 강남/시청 재질의·메모이즈 테스트 무수정 통과.
+
+2. [x] **create 이동 일정 → travel_block 태그 (옵션 A, 합의됨) ✅** — `create_calendar_event`로 등록한 이동 일정이 `review_schedule`에서 일반 약속으로 오해돼 "이동의 이동"을 계산하던 버그 방지.
+   - 원인: create는 일반 user event라 `type:travel_block` 태그 없음 → review 필터가 못 거름.
+   - 구현: `create_calendar_event`에 `kind: Literal["appointment","travel"]`(기본 appointment) 노출 → `kind="travel"`이면 TripService가 writer에 `is_travel=True` 전달 → **태그 주입은 writer(`talk_calendar_source._with_travel_tag`)가 소유**(TripService는 태그 문자열 미노출·경계 유지) → description에 `type:travel_block` 삽입 → 기존 `_keep` 필터가 제외. **동작변화: create 이동 일정은 review 타임라인에서 제외됨(약속만 정리) — 사용자 합의.**
+   - gate: **539 green**(신규 5: writer 태그 3·service kind 2·server 스키마 1)·ruff clean. 합성 검증 = create 태그 주입 + 기존 `test_excludes_travel_block_by_description_tag`(`_keep` 제외). 파일: `app/server.py`·`app/service.py`·`app/services/talk_calendar_source.py`.
+
+3. [x] **되묻기 정책 재평가 → 현 상태 유지·코드 변경 없음 ✅** (2026-07-10 결정).
+   - 조사 결과 두 하위 항목이 **이미 충족**: ⓐ `_MAX_CANDIDATES = 5`가 배포본(`e623ff9`·커밋 `8ba1c90`)부터 이미 5 — "5개로 늘리기" 불요. ⓑ candidates 되묻기 구조 존재 — 명시 "시청역"은 전국 시청역 3곳을 군집별 대표로 되묻음(`test_match_keeps_asking_when_stations_scatter`).
+   - 남은 판단거리는 "맨몸 애매 질의(예 "시청", '역' 없이)" 되묻기 내용뿐: 현재는 역이 도시별로 흩어지면 비역 키워드 후보(시청플라자 등)를 되묻고 단일 군집일 때만 역 승격. **결정: 현행 유지**(잠실은 버그였고 애매 아님 — Task 1에서 해결). 대중교통 앵커로 맨몸 질의도 흩어진 역을 되묻는 개선은 보류(필요 시 후속).
+
+---
 
 ## 한 줄 요약
-**도착 시각을 기준으로 언제 출발해야 하는지** 자연어 한 문장으로 알려주는 **무상태 MCP 서버**(Python/FastMCP). 카카오 PlayMCP 등록 목표.
-차별점: **도착 시각 역산**(한국 앱/API엔 없고 구글맵만) + 자연어 + 여유시간·날씨 종합. 예) "내일 오후 2시 신도림역 도착하려면 신정역에서 몇 시에 나가?"
-
-## 제출 일정 (역산)
-⚠️ **최종 제출(심사 요청) 마감 = 7/7 [확정]** — 공개 등록엔 심사가 선행되고 심사는 **최대 약 7일**. 7/7까지 제출하면 기간 내 심사 완료 예정, 이후 제출은 기간 내 심사 미완료 위험 → **7/7을 최종 마감으로 간주**. 심사 최대 7일·반려 흔함 → **1차 심사 요청을 7/7보다 최대한 앞당겨**(반려 1회 재요청 여유). 7/7 직전 첫 요청은 재요청 시간이 없어 위험.
+**도착 시각을 기준으로 언제 출발해야 하는지** 자연어 한 문장으로 알려주는 MCP 서버(Python/FastMCP), 카카오 PlayMCP에 배포. 정체성은 **Stateless Departure Assistant**(현재 구현)에서 **Calendar-backed Schedule Assistant**(하루 일정·톡캘린더 연동까지 관리하는 일정 비서, 확장 중)로 이동하고 있다(ADR-024/025). **[2026-07-07] 방향 B '등록 창구' 피벗(ADR-027)** — C2 라이브 반증(kapi는 우리 앱 생성분·구독분만 read, 사용자 본인 일정은 못 읽음)으로 "자동 read"를 폐기하고, **일반 일정까지 우리 API로 등록(`create_calendar_event`)→우리 거라 read→등록·정리·동선·알림 한 흐름**으로 전환. write(Phase D)가 핵심 경로가 됨.
+차별점: **도착 시각 역산**(한국 앱/API엔 없고 구글맵만) + 자연어 + 여유시간·날씨 종합 + 하루 일정 체이닝. 예) "내일 오후 2시 신도림역 도착하려면 신정역에서 몇 시에 나가?"
 
 ## 재개 방법 (cold start)
 1. 이 파일 + `docs/ARCHITECTURE.md` + `docs/ADR.md` + 루트 `CLAUDE.md` 읽기.
 2. 환경: `.venv` 없으면 `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"`.
-3. **API 키 3종 발급·`.env` 작성**(아래 "잔여 사용자 액션"). `.env` 자동로드 없음 → API 명령 앞 `set -a; source .env; set +a`.
+3. API 키 3종(`.env`, gitignore) — 아래 "핵심 컨텍스트" 참고. 자동로드 없음 → API 명령 앞 `set -a; source .env; set +a`.
 4. 상태 확인: `.venv/bin/pytest -q && .venv/bin/ruff check .`
-5. 아래 "다음 작업"부터 **TDD(테스트 먼저)** 로.
+5. **다음 = Phase D(쓰기 2도구, 방향 B 핵심 경로 — ADR-027)**. Phase C2(톡캘린더 read 실연동, `feat/talk-calendar-read`)는 **코드 완료(366 green)이나 목표 전환** — C2 라이브 반증(kapi는 우리 생성분·구독분만 read)으로 "사용자 캘린더 자동 read"는 폐기되고, C2 코드는 "등록분·구독분 되읽기"로 존치(아래 "방향 B 피벗" 참조). Phase A(`DeparturePlanner` 추출)·B(`TimelineItem[]`+`CalendarSource` seam)·**진입 게이트(OAuth 스모크 → γ 확정, ADR-026)**·C0(γ 문서 정렬)·**C1(OAuth Authorization Server — C1-1~C1-4 전부, 라이브 인증 완주+teardown 완료)**·C2(read client/source/wiring 코드) 완료. 아래 "확장 로드맵"을 **TDD(테스트 먼저)** 로, **subphase마다** gate 통과 → 커밋 → **STOP·승인 대기**(다음 subphase 자동 진행 금지).
 
-## 빌드 순서 & 현황
-약손(`../kakao_mcp`)의 검증된 4계층(엔진·클라이언트·서버·배포)을 미러링. **약손 재활용 경로는 `docs/ARCHITECTURE.md` 참조.**
+## 현재 상태 (스냅샷)
+- **읽기 5도구 구현·배포 완료**: `search_place`·`plan_departure`·`get_weather`·`review_schedule`·`find_available_slot`. 250 tests green, ruff clean.
+- **Phase C 진입 게이트(OAuth 스모크) 통과 — 인증 구조 γ 확정**(우리 서버=OAuth AS 겸임, ADR-026·`docs/RESEARCH-oauth-smoke.md`). UserStore 토큰 저장+at-rest 암호화 필수로 전환. **C1(OAuth AS)·C2(read client/source/wiring) 코드 완료 — 366 tests green.**
+- **[2026-07-07] C2 라이브 반증 → 방향 B 피벗(ADR-027)**: kapi read 정책상 사용자 본인 일정은 못 읽음(문서+스태프 3중 확정). 자동 read 폐기·**등록 창구화**로 전환, write(Phase D)가 핵심 경로. write 라이브 PASS(우리 생성분 좌표 round-trip). 상세 = 아래 "방향 B 피벗" + `docs/DEVLOG.md`(2026-07-07).
+- **배포 파이프라인 가동 중** — ghcr(private, 키 baked) → KC(Kakao Cloud) digest 지정 재배포 → 공개 Endpoint. 절차는 `docs/DEPLOY.md`.
+- **핫패스 SLA**: 실측 ~0.5–0.7s(p99 3s 여유), 라이브 검증 반복 완료.
+- 상세 문제 해결 서사(발견 1~20, R1~R4 실측 라운드, display v1→v3 반복)는 `docs/DEVLOG.md` 참조 — 이 파일은 그 결과만 요약한다.
 
-**A. 엔진 (순수 로직, 키 불필요) ← 여기부터 시작**
-- [x] `engine/geo.py` — 위경도→격자(nx,ny) LCC DFS 변환. ✅ 4 tests green (서울 60,127 / 부산 98,76 / 제주 53,38 KMA 대조 일치).
-- [x] `engine/forecast.py` — base_time 선택·예보 슬롯 추출(POP/PTY/SKY/TMP, 없으면 None). ✅ 8 tests green (발표 지연·자정 경계·정시 내림·슬롯 부재).
-- [x] `engine/buffer.py` — `compute_buffer(transfer_count, *, transit_intervals?)`: 배차간격 주면 base(발권·승강장)+배차대기(headway), 없으면 base+환승가산 폴백. 도보·날씨 제외(ADR-007). ✅ 15 tests green (배차대기 첫차/환승/임계값/상한 + 폴백·음수·정책).
-- [x] `engine/schedule.py` — `reverse_departure`·`curate_routes`(최소시간/환승/도보 + 심야 후처리, ADR-008)·`rank_routes`·`recommend`. ✅ 8 tests green (자정 경계·과거출발 flag·최늦추천·무경로·심야 제거).
-
-**B. 데이터 클라이언트 (httpx.MockTransport + 실응답 픽스처)**
-- [x] `models.py` — 응답 Pydantic(PlaceRef·PlaceResult·WeatherInfo·WeatherResult·RouteOption·DeparturePlan, 전부 disclaimer). ✅ 6 tests green.
-- [x] `services/kakao_client.py` — 로컬 키워드 검색(KakaoAK 헤더, x/y 무swap 파싱). ✅ 4 tests green (실응답 픽스처·헤더·4xx 무재시도).
-- [x] `services/odsay_client.py` — 경로(searchPubTransPathT)+정류장 검색(apiKey 쿼리, totalTime/도보합산/환승/요금/역명, 심야·저빈도 플래그, 무경로=음수code→[]·오류=양수code→raise). ✅ 8 tests green (실응답 픽스처 + 합성 심야/저빈도/에러봉투).
-- [x] `services/kma_client.py` — 단기예보(serviceKey, resultCode 검증, NODATA→[], 지수백오프 재시도). ✅ 5 tests green (MockTransport + 실응답 픽스처).
-- [x] `matching.py` — 장소명 단일특정(약손 거의 그대로, PlaceRef). ✅ 5 tests green (exact 유일만 confident).
-
-**C. 서버**
-- [x] `service.py` `TripService` — 지오코딩→경로→날씨→역산(가짜 client+실엔진 TDD, gather 병렬, 날씨실패→None 강등, 좌표 특정불가→unresolved, buffer override, KST 정규화). ✅ 10 tests green.
-- [x] `server.py` — FastMCP 글루(도구 3개·annotations 5종·"kakao" 부재·≤1024자+Eonjenaga 병기·stateless). ✅ 5 tests green. MCP SDK 1.28.1 = 프로토콜 2025-03-26~2025-11-25(PlayMCP 범위 충족).
-
-**D. 마감·배포**
-- [x] pyproject.toml(eonjenaga-mcp)·.env.example(IP주의)·.dockerignore·README 작성.
-- [x] Dockerfile(키 3종 build-arg→ENV, **DB COPY 없음**, 8080/0.0.0.0) → **amd64 이미지 빌드 완료**(`eonjenaga`) + **컨테이너 E2E 스모크 통과**(baked 키로 review_schedule 신정역→신림(12:24)→판교(16:15) 실 타임라인 반환, ODsay 실데이터). ⚠️ amd64는 arm64 Mac에서 qemu로 *실행은* 되나 기동이 느림(레이스 주의) — 실배포는 KC 네이티브. ⚠️ **로컬 `eonjenaga` 이미지엔 키가 구워져 있음 → public 레지스트리 push 금지.**
-- [x] **MCP Inspector 점검** — `--cli`로 도구 5개·annotations 5종·설명(≤1024·Eonjenaga·kakao부재)·input/output 스키마·tools/call(search_place) 정상 확인. **전체 PASS.**
-- 📋 **배포 명령어·체크리스트는 `docs/DEPLOY.md`** (ghcr→KC→ODsay IP→PlayMCP).
-- [x] **HTTP 스모크 + 예시 발화 E2E** — streamable-http 서버 기동 + MCP 클라이언트로 도구 3개 실 API 왕복. 신정역→신도림역 도착 역산 정상(추천 지하철 19분 + 대안), 날씨 채워짐(429 재시도 후). **핫패스 ~580ms·get_weather ~450ms(SLA p99 3s 이내).** 스모크가 matching·429 버그 2건 적발(아래).
-- [x] **ghcr private push 완료** — `ghcr.io/jeongeundev/eonjenaga:latest`(재빌드 digest `sha256:e96eb716…`, datetime fix 포함 / 최초 `sha256:9a1cad1bb805…`), 가시성 **private**(키 baked). ⚠️ 샌드박스가 ghcr.io egress를 막아 push는 sandbox 해제로 실행. gh 토큰에 `write:packages` scope 추가함.
-- [x] **KC 이미지 등록 → Endpoint 발급** — `https://eonjenaga.playmcp-endpoint.kakaocloud.io/mcp`(Active). MCP 프로토콜·tools/list 정상. search_place·get_weather 라이브 OK.
-- [x] **ODsay egress IP 해결** — PlayMCP 관리형 egress 고정 IP는 `210.109.82.101/32`·`210.109.54.0/24`(카카오 답변, 재빌드/재등록에도 불변). ODsay는 CIDR·전체허용 미지원 → 단일 IP `210.109.82.101`만 등록 → 라이브 ODsay 인증 통과 확인(ApiKeyAuthFailed 해소). `210.109.54.x` 추가 등록은 ODsay에 재문의 중.
-- [x] **datetime RFC 3339 버그 fix** — 라이브 plan_departure가 `-32602`(structured content != outputSchema, `format:date-time`). 원인=응답 datetime이 naive KST라 오프셋 없음. → `models.KstDateTime`(직렬화 시 +09:00, 입력·엔진 불변). 106 tests green. 재빌드·push 완료.
-- [x] **KC 재배포 + 라이브 재검증 완료** — 새 이미지 pull 후 5개 도구 전부 정상: plan_departure(신정→신도림 13:36 출발·ODsay 실데이터), review_schedule(강남 17:27 출발), find_available_slot(홍대 15:21~17:13). datetime 전부 `+09:00`, `-32602` 해소. ⚠️ 핫패스 plan_departure의 weather는 예산 컷(2s)으로 종종 null 강등될 수 있음(ADR-011, 설계상 허용 — get_weather 단독은 정상).
-  - (폴백) Docker 빌드가 막히면 **KC에 Git 소스 직접 등록**으로 Endpoint 발급 가능.
-- [x] **Claude Code 연결 라이브 테스트 → 발견 10건 → 발견 1~8 수정 (2026-07-02, `docs/DEVLOG.md`)** — 도구 5종 실호출로 오류 케이스 점검. **발견 1**(날씨 실패/지평밖 사유 구분 `weather_status` + 예산 튜닝, ADR-013)·**2**(카카오 주소 검색 폴백)·**3**(되묻기 후보 5개 제한)·**4**(과거 출발 note)·**5**(심야 막차 경고)·**6**(빈 query·duration≤0 검증)·**8**(ODsay 동시성 세마포어) 수정·머지·실서버 재검증 완료(PR #3·#4·#5). **발견 9**(영문 장소명)·**10**(동일 출발=도착 안내)은 낮음, 기록만.
-  - ⚠️ **배포 함정(해결)**: 재빌드 이미지가 카카오 401 — `source .env`가 ODSAY 키 `/`로 깨져 `KAKAO_REST_KEY`가 빈 값으로 구워짐. **shlex 안전 추출** 재빌드로 해결(DEPLOY.md 1단계·Dockerfile 주석 정정). `:latest`는 KC가 캐시할 수 있어 재배포 시 **digest 지정** 권장.
-  - ✅ **해결(2026-07-03)**: **main 813621a(발견 8~14 + headway 버퍼 + ADR-016 표현 강화 + 날씨 지평/429 수정 전부 포함) 이미지 ghcr push** → `ghcr.io/jeongeundev/eonjenaga@sha256:b2e0412df51f5e0f2c1428262d2cec93dc79a9a7f91770aca943b103124cb819`. 로컬 amd64 스모크 PASS 후 **KC 재배포 + 공개 Endpoint 라이브 재검증 PASS**(2026-07-03): plan_departure 표현 필드 4종(`labels`·`path_summary`·`timing_summary`·`buffer_breakdown={base:5, headway:10}`) · get_weather **모레 09시 available**(지평 복원) · 자정 경계 "**전날** 23:46 출발" + 심야 N73 경고 · 맑은 날 `unremarkable` 생략. 핫패스 날씨는 간헐 `unavailable` 가능(429/예산 — 설계상 허용, ADR-011). 스키마 확장(하위호환) → PlayMCP 재등록 불필요. (구 digest `bd25303d…`는 폐기)
-- [x] **PlayMCP AI 채팅 테스트 발견 11 수정(2026-07-03, ADR-015)** — "양천도서관 날씨"가 unresolved: 카카오 정식 명칭 "서울특별시교육청양천도서관"(수식어가 앞)이 exact 실패 + 되묻기 1순위가 "양천도서관 주차장". → 스코어 suffix 단계(붙은 이름만) + 폴백 군집 승격. 라이브 스윕이 "신도림"→"롯데시네마 신도림" 오단정 회귀를 적발해 띄어진 꼬리 토큰 구분 추가. 140 tests green·라이브 검증(양천도서관 confident, 시청역/신도림 되묻기 불변). 브랜치 `fix/matching-suffix-official-name`. ✅ 2026-07-03 재배포(digest `b2e0412d…`)에 포함.
-- [x] **발견 12 수정(2026-07-03, `docs/DEVLOG.md`)** — `find_available_slot`이 종료 시각(`end`) 없는 일정("10시 신림·1시 강남·5시 판교"처럼 시작만 말한 최빈 케이스)에서 빈 시간을 못 찾고 **침묵** → 호스트 LLM이 "시간 없음"으로 오답. 장소 미상 안내(발견 7)와 대칭으로, 직전 일정에 종료 시각이 없으면 "언제 끝나는지 알려달라"를 message로 안내(근거 없는 폴백 대신 되묻기 — CLAUDE.md CRITICAL 준수). 141 tests green·ruff green. 브랜치 `fix/slot-missing-end-notice`. ✅ 2026-07-03 재배포(digest `b2e0412d…`)에 포함.
-- [x] **plan_departure 응답 표현 강화(2026-07-03, ADR-016, `docs/DEVLOG.md`)** — 각 경로에 **path_summary**(승하차·노선 한 줄 "신정 -[수도권 2호선]- 신도림", odsay leg 상세 재활용)·**labels**(fastest/fewest_transfers/least_walking, 복수 가능)·**timing_summary**(역산 한 줄 "21:00 도착 - 이동 19분 - 여유 5분 = 20:36 출발", 순수 헬퍼) 추가. **날씨 조건부**: 특이 날씨(강수·POP≥60·폭염/한파)일 때만 포함, 아니면 `weather_status=unremarkable`(신설)로 생략 — get_weather는 필터 안 함. path_summary는 RouteInput frozen 동등성에 참여해 과잉 dedup 해소(의도). 스키마 확장(하위호환) → PlayMCP 재등록 불필요. 155 tests green·ruff green. 브랜치 `feat/response-enrichment`. ✅ 2026-07-03 재배포(digest `b2e0412d…`)에 포함.
-- [x] **발견 13·14 수정(2026-07-03, `docs/DEVLOG.md`)** — MCP stdio 라이브 검증: ⓐ `get_weather` 내일 14시가 `out_of_horizon` 오판(kma_client `numOfRows` 300→1000, 지평 ~+72h 전체 커버) ⓑ 핫패스 날씨 첫 호출 429로 즉시 강등(`_HOTPATH_WEATHER_RETRIES` 0→1, 예산이 상한이라 SLA 불변 · ADR-011 갱신). 142 tests green·ruff green. 브랜치 `fix/weather-horizon-429`. ✅ 2026-07-03 재배포(digest `b2e0412d…`)에 포함.
-- [x] **비서 브리핑 필드 + calendar_suggestion(2026-07-03, ADR-017, `docs/DEVLOG.md`)** — 호스트 LLM이 서버 한국어 문장은 인용·구조화 필드는 나열하는 실측 성향을 역이용: 순수 함수 4종(`engine/briefing.py`)으로 도구 응답에 `briefing`(존댓말·2~3문장·조사-중립, 기존 필드값 그대로) 제공 + `plan_departure`에 `calendar_suggestion`(호스트가 캘린더 도구로 등록 제안할 재료 — 서버는 등록 안 함). 서버 `instructions`·description을 "briefing 우선 인용→상세, 캘린더 도구 있으면 등록 제안"으로 갱신("kakao"·특정 캘린더 제품명 금지). 스키마 확장(하위호환) → PlayMCP 재등록 불필요. 179 tests green·ruff green. 브랜치 `feat/briefing-calendar`, main 머지(PR #19, 2026-07-04). ⚠️ **KC 배포는 보류** — 실측 우선 전략(아래)에 따라 baseline(R1) 판정 후 결정(라이브는 briefing 미포함 digest `b2e0412d…`).
-- [x] **실측 우선 전략 채택(2026-07-03)** — 측정 없이 개입하지 않는다: KC 배포 main으로 톡캘린더 MCP 연동 baseline(R1)을 먼저 실측하고, 실패 확인 시에만 개입 사다리(① desc/instructions 유도 → ② briefing 필드 → ③ display 타임라인) 적용. briefing/`calendar_suggestion`(ADR-017)은 **구현 완료·main 머지·KC 배포 보류**. 실측 준비물 `docs/RESEARCH-talkcalendar.md` 작성(도구 카탈로그·GetEvent→ScheduleEvent 매핑표·평가 기준 ⓐ~ⓔ·시나리오 A~C 기록 템플릿).
-- [x] **톡캘린더 연동 baseline(R1) 실측 → fail 판정(2026-07-04, `docs/RESEARCH-talkcalendar.md`)** — 임시 등록 + 톡캘린더 동시 도구함으로 시나리오 A~C 실측. **발견 15~18**(`docs/DEVLOG.md`): GetEvent에 location 없음(호스트가 제목에서 place 추출 — 본선 직접 API 근거) · "정리/브리핑" 발화는 캘린더 도구 선점(체이닝 불안정) · 장소 없는 일정에 place 날조 + 우리 unresolved 침묵 · 쓰기 연동은 길이 0 이벤트로 CreateEvent 오류(calendar_suggestion 가치 실증). 숫자 왜곡(시각·재계산)은 없었음.
-- [x] **R1 개입 4종 구현(2026-07-04, ADR-018·019, 브랜치 `feat/r1-interventions`)** — ⓐ unresolved 안내 message(review_schedule + find_available_slot 침묵 해소) ⓑ 역 승격 폴백(ADR-018: "신도림"→신도림역, SW8 단일 군집일 때만·시청류 되묻기 유지) ⓒ desc/instructions(한국어 트리거·캘린더 체이닝·place 날조 금지) ⓓ **자기완결 display 블록**(ADR-019: 예선 기준을 "단독 사용 완결 브리핑"으로 재설정 — 📅 헤더+이벤트 블록+오늘 핵심+참고를 서버가 완제품으로, verbatim 출력 유도). ✅ 2026-07-06 재배포 반영(아래).
-- [x] **KC 재배포 + 라이브 검증 PASS(2026-07-06)** — main(PR #21, briefing/ADR-017 동반) 이미지 push → `ghcr.io/jeongeundev/eonjenaga@sha256:f1fbb24ea86edc7118e95de06ea8027c0d17d5f4aff27336e52fcc3836a9180b` → KC digest 지정 재배포. 공개 Endpoint 검증: tools/list 새 desc(1021자·한국어 트리거·display 마커) · `review_schedule` **display 블록 목표 포맷 그대로** + **역 승격 라이브**("신도림"→신도림역, unresolved 0) + 장소 없는 일정 시간 블록 처리 · `plan_departure` briefing(배차 경고 포함)+**calendar_suggestion**(start=출발 13:03·end=도착 14:00 — R1 발견 18의 길이 0 오류 해소 재료) · unresolved 안내 message 발화 확인. 빌드는 신설 `scripts/deploy_build.sh`(shlex 추출 + 키 길이 32/43/64 게이트, `source .env` 금지)로 표준화. (구 digest `b2e0412d…` 대체)
-- [x] **R2 실측 → R1 기준 3종 통과 + 피드백 3건(2026-07-06, `docs/DEVLOG.md`)** — 재배포(digest f1fbb24e) 후 PlayMCP 호스트에서 데모 프롬프트 2번("내일 일정 정리 — 오전 10시 신도림·오후 1시 강남역·오후 5시 판교역") 라이브. **R1 개입 기준 3종 PASS**: ① review_schedule 한 방 호출 ② display 거의 verbatim 출력 ③ "신도림"→신도림역 SW8 승격(ADR-018 폴백 작동). 피드백 3건: ⓐ 이벤트 번호 블록이라 **출발 시각이 하위 불릿에 숨어** "언제 나가야 하는지 감이 안 잡힌다" ⓑ 출발지 없으면 **첫 구간 조용한 생략** ⓒ "⚠️ 참고"가 정적 disclaimer뿐(그날 조건 미반영). 방향은 사용자 AskUserQuestion으로 확정(타임라인/푸터 강등/비차단).
-- [x] **R2 개입 2종 구현(2026-07-06, ADR-020·021, 브랜치 `feat/r2-interventions`)** —
-  - [x] **display 타임라인 재설계**(ADR-020, `engine/display.py` 재작성): 번호 블록 → 시간순 타임라인(`- HH:MM 🚶 출발` / `- HH:MM 📍 이벤트`, 예상 도착 행 제거) — 출발 시각을 최상위 행으로.
-  - [x] **참고 조건부 조언**: 러시아워(주중 07:00–09:00·17:30–19:30 구간 겹침)·긴 배차(leg `max(transit_intervals)` ≥ 15분) 불릿화 + 정적 disclaimer. **판정은 bool 정보성만 — 버퍼·출발시각 산식 불변**(ADR-007). `RouteOption.transit_intervals` 필드 추가(조언 근거 운반, 버퍼 미사용).
-  - [x] **ODsay 표기 푸터 강등**: "경로 정보 powered by ODsay"를 본문에서 빼고 display 맨 끝 단독 푸터 "powered by ODsay"(모델 `ODSAY_ATTRIBUTION`, ToS 유지). 구조화 `disclaimer` 필드·상수 불변.
-  - [x] **start_from 비차단 넛지**(ADR-021): `_REVIEW_DESC` 재작성(1,019자)·`SERVER_INSTRUCTIONS` 한 문장·`start_from` Annotated/Field inputSchema description으로 출발지 선질문 유도 + 없이 오면 정상 응답 + message·display에 "출발지를 알려주시면…" 넛지(💡 줄). 차단형 `need_start_from`은 기각(부분 가치 상실).
-  - 스키마 확장(하위호환) → PlayMCP 재등록 불필요, **KC 재배포만** 필요.
-- [x] **KC 재배포 + 라이브 검증 PASS(2026-07-06, PR #23 머지 반영)** — `scripts/deploy_build.sh` 빌드 → push 전 로컬 컨테이너 게이트(§1.5: search_place 401 아님·새 display 서빙) → ghcr push `ghcr.io/jeongeundev/eonjenaga@sha256:62a9e5b55469f8cf2e22e78928a3625a0656b5b0d7bcd5161e462238368991c6` → KC digest 지정 재배포. 공개 Endpoint 검증: tools/list 새 desc(1,019자·"ask the user where they start from"·start_from inputSchema description) · `review_schedule` **시간순 타임라인 display**(신도림/강남/판교 — 출발시각 12:27·16:40으로 R2 실측과 동일=산식 불변) + 💡 넛지(message 병행) + "powered by ODsay" 푸터 + `transit_intervals` 노출([5]·[8]분 — 15분 임계 미만이라 배차 불릿 없음, 정상). (구 digest `f1fbb24e…` 대체)
-- [x] **R3 실측 → 개입 기준 2종 통과 + 발견 2건(2026-07-06, `docs/DEVLOG.md`)** — ⓐ 타임라인 verbatim 렌더링 ✅(불릿 dash는 호스트가 벗기나 구조 유지) ⓒ **호스트가 출발지를 먼저 물음** ✅(사용자 답 "신정동 973-5"가 start_from으로 전달 → 첫 구간 계산·주소 폴백 작동). ⓑ 조건부 불릿은 시나리오가 조건 밖이라 미확인. **발견 19**: place가 "강남"·"판교"(역 없는 지역명)로 오면 unresolved — 역 승격 폴백(ADR-018)은 로직은 있으나 카카오 키워드 상위에 역이 안 잡혀(강남 상위 15건에 SW8 0건, 실측) 재료 부족으로 발동 불가. **발견 20**: display verbatim 규칙 탓에 message의 재계산 안내가 사용자에게 안 보여 "왜 빠졌지"에서 멈춤.
-- [x] **R3 개입 2종 구현(2026-07-06, ADR-022, 브랜치 `feat/r3-interventions`)** —
-  - [x] **SW8 재질의 승격 폴백**(발견 19): 판정이 unresolved로 끝났을 때만 카카오 `category_group_code=SW8` 재질의 1회로 재료 공급, 판정은 기존 `match_place` 재사용(로직 무변경). 실 API 검증: 강남→강남역·판교→판교역·홍대→홍대입구역 승격, **시청은 되묻기 유지**(임의 선택 금지 보존), 주소 폴백 무회귀. 재질의는 메모이즈에 포함.
-  - [x] **unresolved 회복 유도 문구**(발견 20): display의 위치 미특정 불릿에 " — 정확한 역명·주소를 알려주시면 다시 계산해요." 부가(display 자기완결, ADR-019 연장).
-- [x] **KC 재배포 + 라이브 검증 PASS(2026-07-06, PR #25 머지 반영)** — 빌드(§1 게이트)→로컬 컨테이너 스모크(강남→강남역·판교→판교역 승격, 시청 되묻기)→ghcr push `ghcr.io/jeongeundev/eonjenaga@sha256:712759874923d234c47b9cc89ccf7f62dc225cc52bb58df1f3b337809661389e`→KC digest 지정 재배포. 공개 Endpoint 검증: ⓐ **R3 실패 시나리오 재현 PASS** — 신정동 973-5 출발 + 신도림·강남·판교(지역명)가 3구간 완결 타임라인(강남역·판교역 승격, 출발 09:42/12:27/16:40) ⓑ **러시아워 불릿 PASS** — 화 09:00 강남역 도착 시나리오(08:07 출발, 07–09 창 겹침)에서 "출퇴근 혼잡 시간대 이동이 있어요" 노출 ⓒ 시청 되묻기 유지. (구 digest `62a9e5b5…` 대체)
-- [x] **R4 실측 → 강남·판교 승격 라이브 PASS + 표현 피드백 3건(2026-07-06)** — R3 실패 프롬프트 재실행: 신정동 973-5 출발 + 신도림·강남·판교 **3구간 완결 타임라인 verbatim** ✅. 피드백: ⓐ "✅ 오늘 핵심"의 "12:27 전에는 이동을 시작해야 해요"(최장 구간 출발시각)가 **하루 첫 출발(09:42)로 오독**됨 ⓑ 중간 구간 출발 행이 출발지를 안 보여줌("출발 → 강남역") ⓒ **"어떻게 가는지"(노선) 부재** — plan_departure의 path_summary(ADR-016)가 review_schedule 구간엔 미스레딩 ⓓ ODsay 표기는 괄호 축약 요청.
-- [x] **display v3 구현(2026-07-06, ADR-023, 브랜치 `feat/display-v3`)** — ⓐ 모든 출발 행 "출발지 → 도착지" 표기 ⓑ 구간별 `  - 경로: A -[노선]- B` 하위 줄(`_leg_option`에 path_summary 스레딩, 추가 콜 0) ⓒ "✅ 오늘 핵심" → **"⏰ 출발 시각"** 구간별 요약(- HH:MM A → B)으로 교체, 빠듯·위치 미특정 경고 유지, 최장 구간 불릿 폐지 ⓓ "powered by ODsay" 단독 푸터 → 참고 마지막 불릿 끝 괄호 " (powered by ODsay)"(ToS 원문 유지). 232 tests green·실 API 스모크 목표 포맷 일치.
-- [x] **KC 재배포 + 라이브 검증 PASS(2026-07-06, PR #27 머지 반영)** — 빌드→컨테이너 게이트(v3 포맷 확인)→ghcr push `ghcr.io/jeongeundev/eonjenaga@sha256:e2874ad23edc4396d6a947289369de28d6456b2cf1bde43f57427ca2647a7c8d`→KC digest 지정 재배포. 공개 Endpoint 검증: 경로 상세 줄("신정네거리 -[수도권 2호선]- 신도림")·⏰ 출발 시각 요약·중간 구간 출발지 표기·ODsay 괄호 축약(단독 푸터 없음)·"오늘 핵심" 부재 전부 확인 + 러시아워 불릿 회귀 없음. (구 digest `71275987…` 대체)
-- [ ] **R5 확인(PlayMCP AI 채팅) → 심사 요청(마감 7/7, 오늘 중)** — R4 프롬프트 재실행으로 v3 display가 verbatim 렌더링되는지(경로 하위 줄 들여쓰기 생존 주의) 확인 → 통과 시 즉시 심사 요청.
-- [ ] PlayMCP 콘솔 "새 MCP 서버 등록" → Endpoint URL 입력 → **"정보 불러오기" 성공** 확인.
-- [ ] **"임시 등록"** (⚠️ 이 단계에서 "등록 및 심사요청" 누르지 말 것) → "도구함에 추가".
-- [ ] **PlayMCP AI 채팅으로 충분히 테스트** → 통과 후에만 **"심사 요청"**(통상 1~2일·최대 7일, 반려 1회 여유).
-- [ ] 승인 후 공개 상태 **"전체 공개"로 전환**(기본 "나에게만 공개"면 접수 제외) → 상세페이지 URL 복사 → 공모전 비즈폼 접수(최대 2서버·제출 1회).
-
-### 데모 프롬프트 5종 (고정 — PlayMCP AI 채팅 테스트 & 제출 데모)
+## 사용 예시 5종
 > 자연어로 입력(호스트 LLM이 구조화 인자 추출 = 핵심 설계). 프롬프트 → 기대 도구 → 통과 기준.
 1. **단일 출발 역산** → `plan_departure`: "내일 오후 2시 신도림역에 도착하려면 신정역에서 몇 시에 나가야 해?" → 추천 출발시각 + 경로 대안(최소시간/환승/도보) + 배차 안내 + 디스클레이머.
 2. **하루 일정 리뷰** → `review_schedule`: "내일 일정 정리해줘 — 오전 10시 신림역 약속, 오후 1시 강남역 미팅, 오후 5시 판교역." → 구간 이동 끼운 타임라인 + 구간별 추천 출발시각.
@@ -93,52 +60,141 @@
 4. **모호한 장소 되묻기** → `search_place`: "시청역이 어디야?" → 단일특정 안 되고 후보 여러 개(전국 시청역) 되물음(ADR-009).
 5. **날씨 단독 조회** → `get_weather`: "오늘 저녁 7시 강남역 날씨 어때?" → 단기예보 슬롯(강수확률·기온), 지평 밖이면 확인 불가(날조 금지).
 
-## 다음 작업 (즉시)
-**✅ B2 배차대기 버퍼(경쟁 리서치 "실시간 인지"의 무상태 실현) — 135 tests green, ruff clean.**
-- ODsay `intervalTime`(subPath 레벨, 버스·지하철 다 있음 — 실측 확인)을 파싱해 버퍼를 **배차간격 인지**로. 첫 승차=배차 전체(놓치면 통째 대기)·환승 연결=절반, 임계값 10분 미만은 base 흡수, leg당 상한 15분(초과는 note "시간표 확인 권장"). `note`+`buffer_breakdown["headway"]`로만 노출 → **출력 스키마 불변**(PlayMCP 재등록 리스크 없음).
-- **이중계산 버그 수정**: 기존 `per_transfer(환승×3)`는 환승 도보(이미 totalTime 포함)를 중복 계상 → 제거하고 배차대기로 대체. base는 "배차miss"를 빼고 발권·승강장·현실오차만.
-- **스코프**: `plan_departure`만. `itinerary`(review_schedule/find_slot)는 LegInput/GapInput에 배차 데이터가 없어 기존 환승 폴백 유지(배차 안내도 그 도구엔 미노출 — 도구별 일관성). 지하철 확정 시간표(B3 `subwayPathSchedule`)는 심사 후.
-- **다음**: 스키마 불변이라 발견 8(세마포어)과 함께 **KC 재배포만** 하면 반영(재등록 불필요) → 아래 PlayMCP 등록 단계로. 근거 `docs/RESEARCH-features.md`·설계 grilling.
+## 확장 로드맵 — Calendar-backed Schedule Assistant (ADR-024/025)
 
----
-**✅ v1.1 일정 매니저(branch `feat/schedule-manager`) — 100 tests green, 커버리지 98%, ruff clean.**
-- 정체성 전환: "언제 출발" → **일정 위 시간 최적화**(AI 일정 매니저). 도구 3→5. ADR-012.
-- 신규: `engine/itinerary.py`(순수, build_itinerary·find_slots) + `review_schedule`(이동 끼운 타임라인)·`find_available_slot`(빈 시간) + 모델(ScheduleEvent·Itinerary·SlotResult). 지오코딩 메모이즈(ADR-003), 다구간 병렬 gather.
-- **이벤트 소스/엔진 분리**: 캘린더는 우리가 안 읽음 — 익명(LLM 입력)·호스트 캘린더MCP(`events` 인자)·본선 서버 OAuth 셋 다 동일 엔진. `events` 없으면 `need_events`. 본선=GoogleCalendarClient+OAuth만 얹음(무상태 해제).
-- 스모크가 적발해 고친 버그: **ODsay `error`가 list(`[{code,message}]`)로도 옴**(앞엔 dict·`msg`) → dict/list·msg/message 모두 처리 + 테스트.
-- ✅ **실 API HTTP 스모크 통과**(`scratchpad/schedule_smoke.py`): review_schedule 신정역→신림(출발12:24,28분)→판교(출발16:15,37분) 653ms, find_available_slot 신림역 90분 빈틈 11:54~16:15 527ms. SLA p99 3s 여유.
-- ⚠️ **ODsay는 IP 허용목록(키별 등록 IP) 제한이 있음** — 등록 IP와 호출 IP 불일치 시 `ApiKeyAuthFailed`(quota 아님). 로컬은 현재 공인 IP 등록으로 해결. **배포 시 KC 서버 공인 IP를 ODsay 허용목록에 반드시 등록**(아래 잔여 액션).
-- 3-tool 배포본은 `feat/data-clients` 브랜치에 폴백 보존.
+> Phase별 진행. **각 Phase = `main`에서 딴 피처 브랜치 1개 → gate 통과 → conventional commit → STOP·승인 대기**(다음 Phase 자동 진행 금지). 세부 계획은 세션 계획서(`~/.claude/plans/calendar-backed-schedule-assistant-*.md`), 근거는 ADR-024/025.
 
----
-**(이전) ✅ A·B·C + 로컬 HTTP 스모크 + 날씨 격리 + 갭 테스트 — 84 tests, 97%. 실 API E2E 확인.**
-- 스모크가 적발해 고친 3건:
-  - **장소 해소 재설계(ADR-009)**: 카카오가 역을 호선별로 쪼개 줘 기존 "exact 유일"론 전부 unresolved. → 타입필터(SW8)→base名 exact→좌표 클러스터링(1km)→판정. `PlaceRef.category` 추가. 신도림역/강남역/서울역 해소·시청역(전국) 되묻기 검증.
-  - **429/408 재시도(ADR-010)**: 4xx를 일괄 영구 처리해 KMA 429가 weather=null로 삼켜짐. → 429·408은 재시도. 세 클라이언트 일괄.
-  - **날씨 timeout 격리(ADR-011)**: best-effort 날씨가 핫패스를 SLA 코앞(실측 2750ms)까지 끌었음. → KMA 클라 `max_retries`·`timeout` 맥락별 주입. 핫패스=재시도0+httpx(c1.0/r1.8)+`wait_for(2.0s)`; 단독=재시도 유지+read4s; `gather(return_exceptions)`로 날씨 죽어도 경로 격리. **예산 2000ms는 실측 역산**(지오코딩 콜드 p95 85 + ODsay p95 527 + 오버헤드 83, 마진~830).
-- 실측: 핫패스 정상 **~480–580ms**(SLA p99 3s 여유, 메모이즈 없이도). 단독 get_weather는 느린 KMA에도 끝까지 시도(실측 1746ms·성공). KMA 느려도 핫패스는 ~2.2s로 묶임.
+**[병행 트랙]** 톡캘린더 REST **scope 권한 신청** — Phase A 착수와 **동시 제출**(외부 승인 지연이 최장 리드타임, Phase C 진입 블로커).
 
-**다음 = D. 마감·배포(외부 등록 전까지).** `.dockerignore`·`README` → **Dockerfile(키 3종 ARG, DB COPY 없음)** amd64 빌드 → MCP Inspector 점검.
-- ⚠️ 그 다음(ghcr push·KC 등록·PlayMCP 등록·심사요청)은 **키/되돌리기 어려운 외부 단계 → 사용자 확인 후 진행.**
-- ⚠️ **실제 겪음(2026-07-02)**: `.env` shell `source`는 ODSAY 키의 `/`로 깨져 KAKAO가 빈 값→카카오 401. 빌드·스크립트는 **shlex 안전 추출**(DEPLOY.md 1단계), 서버는 `load_env` Python 파서 사용. `source .env` 쓰지 말 것.
+### ⭐ 방향 B '등록 창구' 피벗 (2026-07-07, ADR-027) — 로드맵 재조정 근거
+
+**반증**: Phase C2 라이브 스모크(DEVLOG 2026-07-07)에서 kapi read 정책 확정 — **목록/상세는 "우리 앱이 만든 일정 + 구독 공개 캘린더"에만 풀 필드를 주고, 사용자 본인이 앱/타 서비스로 만든 일정은 `time`만 반환**(id 없어 상세 조회 불가). 문서 verbatim + 스코프 무관 + 카카오 스태프 확답(의도된 프라이버시·영구) 3중 확정. **티어 1 "사용자 캘린더 자동 read"가 구조적으로 막힘.**
+
+**전환**: 자동 read 폐기 → **등록 창구화.** 언제나가가 등록 창구가 된다 — 일반 일정까지 `create_calendar_event`로 우리 API를 통해 등록 → 우리 거라 read 가능 → **등록·정리·동선·알림이 한 흐름.** manual(`events`)은 미등록 일정 보완. (카카오 권장 패턴 "API로 만들고 API로 읽어라"와 동일 = Option B.)
+
+**정정 목록**:
+- `RESEARCH-talkcalendar.md §6`("톡캘린더 REST = 장소·좌표 포함") = **앱 생성 일정 기준의 오판** → 정정 완료(우리 생성분·구독분만 read).
+- ADR-024 ⓐ 티어 1·provider 근거, ADR-025 ⓑ/ⓔ dual-source read 전제 = **부분 Superseded(ADR-027)** — 본문 보존, 마킹 완료. write·Protocol·UserStore·TimelineItem·DeparturePlanner는 존속.
+- `review_schedule` calendar mode = **병합(배타→MERGE 동작 변경)**: 읽을 수 있는 이벤트(등록분+구독분)+manual `events` 시간순 병합, **제목+시작시각 완전중복만 제거**(유사도 판정 없음·결정론). 기존 events-only 테스트 기대값 갱신(Phase D 착수 시 TDD).
+
+**Phase 순서 재조정**: **Phase D(write)가 핵심 경로로 앞당겨짐.** C2 read 코드(366 green)는 폐기 않고 존치(등록분·구독분 되읽기엔 유효) — 목표만 "자동 read"→"등록분 되읽기"로 전환. Phase E(동선 최적화)는 등록 창구로 등록되어 흐름에 진입(아래 각 Phase 참조).
+
+### Phase A — `DeparturePlanner` 추출 (behavior-preserving, ADR-025 ⓗ) ✅ 완료 `refactor/departure-planner`
+- [x] 변경범위: 신규 `app/planner.py`(이동 계산 공통 레이어) + `TripService` 위임 전환. 엔진 순수함수(rank_routes/build_itinerary/find_slots)·기존 tool 계약은 불변. `_to_option`/`_leg_option` 중복은 통합 않고 이사만(과잉 추상화 금지).
+- [x] gate: **동작 변화 0** — 기존 232 tests **무수정** 통과(+신규 test_planner 9 = 241) · ruff clean · 5도구 스키마 diff 0.
+- [x] 커밋: `refactor(planner):`(a8873b0) 추출 → `refactor(service):`(53f41c8) 위임 배선 → `docs:`(29d03d0) 코드 맵 반영.
+
+### Phase B — `TimelineItem[]` + `CalendarSource` seam (additive) ✅ 완료 `feat/timeline-calendar-seam`
+- [x] 변경범위: `TimelineItem` 모델 + `Itinerary.timeline` 필드 **추가**(`itinerary_display` 렌더러·포맷 불변, ADR-025 ⓕ). `CalendarSource`(읽기 Protocol `fetch_events`) + `ManualCalendarSource`(events 인자 어댑터). `TripService(calendar_source=None)` keyword 주입, `need_events` 자리 폴백(기존 계약·익명 모드 보존). `CalendarWriter`는 여기서 정의 안 함(Phase D).
+- [x] gate: 기존 전체 무수정 통과(특히 display 스냅샷) · 응답 diff=`timeline` 필드 추가뿐(inputSchema·server.py 불변) · ruff clean(총 250 tests).
+- [x] 커밋: `feat(review):`(a8b4e3d) TimelineItem → `feat(calendar):`(f2f4d5e) CalendarSource seam.
+
+### Phase C — 캘린더 실연동 (티어 1) — 진입 게이트 ✅ 통과·γ 확정, C0~C2 분할
+- [x] **진입 게이트(OAuth 스모크, docs 산출물 = `docs/RESEARCH-oauth-smoke.md`)**: 항목 1~4·6·8 PASS · 7 docs-PASS(웹훅 발화 실증은 배포 시 잔여) · **5 = γ 확정** — 우리 서버가 OAuth AS 겸임, 카카오는 upstream IdP 위임(**ADR-026**). β "토큰 미저장 가능" 폐기 → **UserStore 토큰 저장 + at-rest 암호화 필수.**
+- 잔여 미검증(구현 중 확인): 실사용자가 카카오톡 앱에서 장소 찍어 만든 일정의 좌표 유무(스모크 4 파생) — 없으면 name/address → 기존 지오코딩 폴백(ADR-009/015/018/022).
+
+#### Phase C0 — γ 문서 정렬 (코드 0) ✅ 완료
+- [x] ADR-026 신설(β→γ 전환 근거·보안 결정 4건) + ADR-025 갱신 노트(본문 보존) + PROGRESS C1 분할 반영 + ARCHITECTURE OAuth AS 계층 + CLAUDE.md 문구 + `RESEARCH-oauth-smoke.md` 커밋.
+
+#### Phase C1 — OAuth Authorization Server `feat/oauth-authorization-server`
+> **subphase마다: tests 먼저 → 구현 → pytest/ruff → commit → STOP**(다음 subphase 자동 진행 금지). **실행 제약: C1-4 전까지 PlayMCP/KC/카카오 콘솔 변경이 걸린 live smoke 금지** — C1-1~3은 로컬 unit/integration만. 모든 gate 공통: **기존 5도구 계약(inputSchema·응답·display) diff 0 · 익명 경로 회귀 없음 · 기존 250 tests 무수정 유지.**
+- [x] **C1-1. Store + crypto + token primitives**: `app/store.py`(`UserStore` Protocol + SQLite(aiosqlite) adapter — **개발용, 이 상태로 프로덕션 배포 금지**) · Fernet 암호화 · `app/auth/tokens.py` JWT mint/verify(HS256·`kid`) · auth code/state 저장 정책(state=CSPRNG·code TTL 5분·1회성). **MCP access token TTL은 짧게**(카카오 access ~6h보다 충분히 짧은 값, 예: 1h — 스펙 Third-Party Authorization Flow의 Session Binding MUST §2 "validate third-party token status before honoring MCP tokens"를 폐기 반영 지연 상한으로 근사, ADR-026 참조). **외부 OAuth 엔드포인트 배선 없음.**
+  - gate: unit tests + 기존 250 무수정 + ruff. **보안 gate(필수 테스트)**: JWT **aud 불일치·만료·서명 위조 거부** / auth code **원자적 consume(delete+return) — 동시 교환에도 1회만 성공** / SQLite 파일 원문에 refresh token **평문 부재 단언**.
+  - ✅ 완료: 커밋 `feat(auth):`(5b96bcf) JWT mint/verify(`app/auth/tokens.py`) → `feat(store):`(9ffe719) UserStore+SQLite+Fernet(`app/store.py`·`app/auth/crypto.py`). **272 passed** baseline(기존 250 무수정 + 신규 22)·ruff clean. 보안 gate 3종 테스트 통과, `server.py` 미변경(5도구 계약·익명 경로 diff 0). deps에 PyJWT·cryptography·aiosqlite 명시. 인가 인프라 시각=tz-aware UTC(도메인 naive KST와 분리). 외부 배선 없음.
+- [x] **C1-2. Kakao OAuth client**: `app/services/kakao_oauth_client.py` — code→token(`KAKAO_CLIENT_SECRET` 필수, KOE010)·refresh·access_token_info(회원번호). MockTransport 테스트. **실제 서버 배선 없음.**
+  - gate: unit tests + 기존 250 무수정 + ruff.
+  - ✅ 완료: 커밋 `feat(services):`(bc81966) `app/services/kakao_oauth_client.py`(code→token·refresh·access_token_info, 카카오=upstream IdP 위임 순수 transport) + MockTransport 9 tests. **281 passed** baseline(기존 272 무수정 + 신규 9)·ruff clean. client_secret 생성자 강제+항상 전송으로 KOE010 회피, refresh 응답 refresh_token 누락 허용(None), 카카오 에러 봉투→`KakaoOAuthError`(error_code 보존 — C1-3의 `invalid_grant` 매핑·Session Binding 실검증용, ADR-026 ⓖ). 시계·저장·JWT 매핑은 provider(C1-3)에 잔류. `server.py`/`store.py`/기존 5도구 미변경, 외부 호출 없음.
+- [x] **C1-3. OAuth provider core**: `app/auth/provider.py`(authorize state 저장→카카오 URL / kakao callback 처리 로직 / auth code 발급 / token exchange) + `app/auth/middleware.py`(**HTTP Basic+body client 인증** — SDK가 client_id를 form body에서만 읽는 함정 해결, ADR-026 ⓓ). **`exchange_refresh_token`은 카카오 refresh(또는 `access_token_info`)를 실제 수행해 카카오 토큰 상태를 실검증** — 실패(unlink·revoke 등) 시 `invalid_grant`로 거부(스펙 Session Binding MUST §2, ADR-026 ⓖ). `/kakao/callback`은 **사용자 거부·카카오 에러 시 표준 OAuth 에러(`error=access_denied` 등)+`state`로 PlayMCP redirect_uri에 리다이렉트**(스펙 Third-Party 보안 고려사항 §5). pending state(카카오 왕복 중 원본 AuthorizationParams 매핑) **TTL 10분** 확정. 가능하면 ASGI 인메모리 E2E(스모크 8 패턴).
+  - gate: unit/integration + 기존 250 무수정 + ruff. **보안 gate(필수 테스트)**: PKCE S256 실패 시 invalid_grant · state 불일치·재사용·TTL 만료 거부 / 카카오 왕복 중 **원본 AuthorizationParams(code_challenge·redirect_uri·resource) 보존** / **HTTP Basic 단독 요청(PlayMCP 재현)이 미들웨어로 통과되는 ASGI 테스트** / **refresh 시 카카오 토큰 실패 → invalid_grant 거부 테스트** / callback 에러 경로가 `error`+`state`로 정상 리다이렉트되는 테스트.
+  - ✅ 완료(a/b/c 분할, 커밋 6건): **C1-3a**(`33b8d4e` pending state store·원자적 consume·TTL 10분 → `02532c9` provider authorize·kakao callback·open-redirector 방지 400) · **C1-3b**(`2df4681` typ=refresh JWT self-encoding+읽기전용 get_auth_code → `8a57909` exchange: 원자적 consume 성공 후에만 JWT·refresh 시 카카오 상태 매요청 실검증 스킵/캐시 없음) · **C1-3c**(`db40520` BasicAuthFormMiddleware Basic→form shim + create_auth_routes 인메모리 E2E). **319 passed** baseline(기존 281 무수정 + 신규 38)·ruff clean. 결정: consume-at-exchange(+get_auth_code) · refresh=typ 구분 JWT(회수 테이블 없음 → 카카오 실검증이 유일 무효화 경로, 불변식 B docstring 기록) · client=client_secret_post 등록(Basic·body 단일 form 수렴). **PKCE S256·redirect_uri 검증은 SDK /token 담당** — provider는 auth code에 보존만. server.py·models.py·기존 5도구 미변경. `load_access_token`·`revoke_token`은 C1-4 스텁.
+- [x] **C1-4. server.py 배선 + live smoke**: `/.well-known`·`/authorize`·`/token`·`/kakao/callback`·unlink 웹훅 라우트(`build_server` optional 인자 — 기존 테스트 무수정) → **PlayMCP 인증 완주 테스트**(터널). ⚠️ **외부 등록(터널·카카오 콘솔 Redirect URI·PlayMCP) 필요 — 실행 전 무엇을 어디에 등록하는지 보고·승인 대기.** 검증 후 **teardown(임시 Redirect URI·등록 해제)까지 완료 조건.** 토큰·시크릿·키 원문 로그·기록 금지.
+  - gate: 전체 pytest(기존 무수정) + ruff + **라이브 인증 완주** + 5도구 계약 diff 0·익명 회귀 없음.
+  - ✅ 완료(2026-07-07): 커밋 `feat(server):`(4b86506) `build_server(service, *, auth=None)` optional 배선(FastMCP `auth_server_provider`+`AuthSettings` → SDK가 `/.well-known`·`/authorize`·`/token`·`/mcp` Bearer 게이트 자동 마운트) + `/kakao/callback`·`/kakao/unlink` custom route(인증 면제) + `load_access_token`(JWT→AccessToken, subject=회원번호)·`handle_unlink`(→`store.delete_user`) 실구현 + `create_auth_wiring`(env→provider) + `main` 단일루프(anyio) http+auth 분기(`BasicAuthFormMiddleware`+uvicorn) → `fix(auth):`(1ccff42) **client scope 등록**(PlayMCP `scope=calendar` → SDK invalid_scope 방지, 라이브 발견). **325 passed**(기존 319 무수정 + 신규 6)·ruff clean. **라이브 완주(터널 cloudflared + 카카오 콘솔 Redirect URI + PlayMCP OAuth 폼)**: `/token` **200**(PlayMCP=Basic 자격 → `BasicAuthFormMiddleware` 투영 → `client_secret_post` 검증 — **β 실패 지점 극복**) · 무토큰 `/mcp` 401 / 유효 Bearer 200 · UserStore 회원번호 행+카카오 토큰 **Fernet 암호문**(평문 부재). teardown 완료(PlayMCP 등록·카카오 Redirect URI 제거·테스트계정 앱 연결 해제·터널/서버/DB 정리). 서사·발견 2건은 DEVLOG(2026-07-07). **`revoke_token`은 `/revoke` 미사용이라 스텁 유지(삭제는 unlink 웹훅).** server.py·5도구 계약 익명 경로 diff 0.
+
+#### Phase C2 — 톡캘린더 read 실연동 `feat/talk-calendar-read` ✅ 코드 완료 · ⚠️ 목표 전환(자동 read → 등록분 되읽기, ADR-027)
+- [x] 변경범위: `app/services/talk_calendar_client.py`(`KakaoTalkCalendarClient` — 목록+**상세 N+1 `asyncio.gather` 병렬**(location은 상세에만, 스모크 4), **UTC ISO→naive KST 변환은 이 경계에서**, ADR-025 ⓖ) + `KakaoTalkCalendarSource`(CalendarSource — **호출 시점 `get_access_token().subject`로 사용자 해석** → UserStore 카카오 토큰 조회·만료 시 refresh, travel block 캘린더 기본 제외) + `create_service()` 주입 배선(익명 모드 100% 보존 — events 인자 우선 계약 불변).
+- [x] gate: 전체 pytest(기존 무수정)·ruff **366 green** · **라이브 실토큰 E2E 완료** · 무토큰 익명 모드 회귀 없음·5도구 계약 diff 0. **실사용자 일정 좌표 유무 실측 = 반증**: kapi는 사용자 본인 일정을 아예 못 읽음(내용 은닉·좌표 이전 문제). id 없는 bare-time brief 제외 fix 포함(`354e666`).
+- [x] 커밋: `feat(services):`(`d50f00d`) client → `feat(calendar):`(`ec26e7f`) source → `feat(server):`(`d832181`) 주입 배선 → `find_available_slot` date(`eae86ad`) → bare-time 제외 fix(`354e666`) → 라이브 발견 docs 3건.
+- **⚠️ 목표 전환(ADR-027)**: 겨냥한 use case("사용자 캘린더 자동 read")는 kapi 정책으로 폐기. 코드는 **존치** — `KakaoTalkCalendarSource`가 읽는 것은 이제 ① 우리 앱 생성분(travel block·`create_calendar_event` 등록분) ② 구독 공개 캘린더. `review_schedule` 병합(위 방향 B) 배선은 Phase D에서 확정.
+
+### Phase D — 쓰기 2도구 (티어 2) — **방향 B 핵심 경로(ADR-027)** `feat/calendar-write-tools`(C2 위 스택)
+> **위상 승격**: 방향 B에서 write는 부가 기능이 아니라 read/정리/동선/알림을 성립시키는 **핵심 진입점**이다. `create_calendar_event`로 등록해야 kapi로 되읽을 수 있다.
+> **브랜치 스택**(마감 임박, 머지는 대회 후): B→C0→C1→C2 미머지, `feat/talk-calendar-read`(C2) 위에 `feat/calendar-write-tools` 스택(main 분기 안 함).
+
+**4대 설계 결정 확정(2026-07-07, ADR-028)** — ① 식별=전용 서브캘린더 1차+태그 보조(travel block만 서브캘린더, 일반 등록분은 기본 캘린더) / ② `create_calendar_event` 필드=`title`·`start` 필수·`end` 미제공 시 +1h·place 선택(서버 지오코딩, 실패 시 name-only) / ③ time-only(미등록 일정)=busy 표시+재등록 유도(slot 충돌 계산 포함, 시작시각 일치 시 time-only drop·manual 우선) / ④ 멱등=대상 키+내용 비교·**갱신은 delete+create 보장 경로(B-결정), update-in-place는 D6 확정 최적화(플래그 off)**.
+**D0 문서조회(라이브 0)**: ①서브캘린더 스모크 #6 검증됨·③ EventBrief `time`에 start/end 존재·reminders=`Integer[]`·get-or-create는 name echo로 가능·④ update 엔드포인트 존재하나 런타임 미실측 → **라이브는 D6 한 번으로 합침(D0 토큰 재확보 생략), D1(로컬)부터 자율**.
+
+- [x] **D0 — 문서 전용(코드 0·라이브 0)**: ADR-028(4결정+B-결정+D0 문서조회) + ARCHITECTURE 쓰기 시그니처 확정 + DEPLOY 메모(Supabase vs KC 관리형 DB) + DEVLOG. 커밋 `docs(adr):`.
+- [x] **D1 — client write 메서드**(MockTransport TDD): `create_event`·`delete_event`·서브캘린더 `create/list/delete_calendar`·(플래그용)`update_event`. `_utc_iso` 재사용·비멱등 create/update는 재시도 없음(중복 방지)·`EventLocation`/`CalendarSummary` 추가·`_get_json`→`_request_json` 일반화. **377 green(+11)**·server.py/5도구 미변경. 커밋 `feat(services):`.
+- [x] **D2 — `CalendarWriter` Protocol + Source 쓰기 + 식별 최종 전환**: `create_event`(기본 캘린더·태그 없음)/`upsert_travel_blocks`(전용 서브캘린더 get-or-create 이름매칭·태그 스키마 심기·동일 skip/다름 **delete+create**/잔존 delete). `_keep` 필터를 `type:travel_block` 기준으로 좁힘(created_by만으론 제외 안 함 — 일반 등록분 보존). `TravelBlockDraft`/`TravelSyncResult`(models)·`CalendarNotLinkedError`·순수 helper `_target_key`(start_iso 정규화 결정론)/`_content_sig`. **389 green(+12)**·D1 client 미변경·기존 travel-block 필터 테스트 무수정. 커밋 `feat(calendar):`.
+- [x] **D3 — `create_calendar_event` tool**: ② 계약(title·start 필수·end +1h·place 선택 지오코딩·단일특정 실패 시 name-only+후보·무장소 수용)·annotations `_write_kwargs`(readOnly/destructive/idempotent=false). **auth build에서만 노출**(익명은 읽기 5도구 유지, `EXPECTED_WRITE_TOOL_NAMES`, 6=5+1). 지오코딩은 TripService, writer는 EventLocation만 받음(경계). `CreateEventResult`·`_create_event_briefing`. **398 green(+9)**·익명 회귀 0. 커밋 `feat(server):`.
+- [x] **D4 — `sync_travel_blocks` tool**: review와 동일 leg 계산(planner)→travel block ④ upsert(동일 skip/다름 delete+create/잔존 정리). **잔존 삭제는 이번 sync 블록 시간범위 내로 한정**(부분 리뷰 시 범위 밖 보존, `_index_travel_blocks`에 start 추가). reminders `[0]` 명시·annotations `_write_kwargs(destructive=true·idempotent=true)`. **auth build에만 노출**(`EXPECTED_WRITE_TOOL_NAMES` 2, 7=5+2), 익명 5 유지. `TravelSyncResult` status/message/briefing. **405 green(+7)**. 커밋 `feat(server):`.
+- [x] **D5 — time-only busy + `review_schedule`/`find_available_slot` 병합(ADR-027 ⓓ+결정 ③)**: client가 id 없는 bare-time을 **busy 블록**(synthetic `busy:<hash>` id, 상세 조회 없음)으로 유지. `_events_or_fetch(merge=True)` 병합(제목+시작 완전중복 제거·time-only 같은시작 drop·manual 우선·place 보강, `_merge_events`) — review/find_slot만, **sync(D4)는 merge=False로 계약 불변**. placeless busy는 `find_available_slot`에서 `_subtract_busy`로 슬롯 차단(leg엔 미사용). display "(제목 미상) 일정"+등록 넛지. 익명(무 소스)=events-only 회귀 0. 배타→병합으로 기존 3테스트+display 1테스트 의도적 갱신. **413 green**·write 도구 D3/D4 미변경. 커밋 `feat(calendar):`→`feat(review):`.
+- **D6 — 라이브 E2E + 문서 + PlayMCP 재등록**(본인 계정 4977944420 + 전용 [TEST] 서브캘린더):
+  - [x] **Track1 — kapi write E2E**(2026-07-08, direct-kakao 경량 토큰, PlayMCP 불요): ①get-or-create 멱등 ②create 좌표/name-only round-trip ③sync skip=2/update=1(delete+create)/fetch 되먹임 제외 0 ④**update round-trip PASS(event_id 보존·reminders 생존, B-결정 게이트)** ⑤병합 dedup — **전부 PASS**, teardown 잔존 0(delete/event×3+delete/calendar×1). **update-in-place 플래그 on 코드 반영**(sig-diff=update 주경로·delete+create 폴백, `KakaoTalkCalendarError`만 폴백; 417 green). 상세=DEVLOG(2026-07-08).
+  - [~] **Track2 — PlayMCP 재등록**(진행 중, 2026-07-09): auth 8도구 라이브 배포·검증 완료, 제출 직전 잔여만 남음. **배포 방식 = KC Git 소스 빌드(private repo `departure-planner-mcp` + Fine-grained PAT Contents:Read, 브랜치 `feat/route-planning`)**, 이미지=코드만·시크릿 KC 주입(ADR-029 2026-07-08b). **엔드포인트 = `https://eonjenaga.playmcp-endpoint.kakaocloud.io`**(base; `/mcp`·`/health`·`/kakao/callback`). **컨테이너 포트 8080**(KC가 PORT env 주입). **KC env 제약 = 시크릿 ≤5·환경변수 ≤10** → 시크릿5(cipher/JWT/OAuth secret/kakao secret/DSN)+환경변수8(나머지)로 분배. **sslmode=`require`**(ADR-029 2026-07-08c). **라이브 E2E PASS**: OAuth 로그인 완주·무토큰 401·Supabase 토큰 저장(Fernet)·`create_calendar_event` 실제 톡캘린더 이벤트 생성. PlayMCP mcpId=`65773741535198597`(OAuth 폼: authorize/token=`{base}/authorize|/token`·client_id=`eonjenaga-playmcp-client`·scope=`calendar`, redirect=PlayMCP 발급). ⚠️ **V1·V2는 throwaway egress probe로 선행 완료(2026-07-08)**.
+    - [x] **title-optional 반영·배포**(2026-07-09, `9fe50d1`): 라이브 UX에서 "약속 등록해줘"에 제목 되묻던 마찰 → `create_calendar_event.title` optional(required=[start])·서버 기본 제목("{place} 약속"). 재배포 후 라이브 검증(request에 title 부재=반영 증거). 확인 프롬프트(등록할까요?)는 호스트 LLM 재량·비결정적(별도, 후속). 503 green.
+    - [x] **재등록 전 외부 관점 최종 리뷰**(2026-07-08): 심사 리스크 A/제품 UX B 양축, SDK 스키마 덤프 근거 — **Critical 0 → GO**. 즉시 수정 2건(`bf5a70b`, 494 green): **A-1** 입력 모델 docstring이 inputSchema `$defs`로 공개 유출("구글 캘린더 매핑"·ADR 참조 → 영문 안전 설명 교체·내부 노트 `#` 주석 이동) · **A-2** desc 3건 UTF-8 1,030~1,066B → **1,013/993/1,014B** 압축(1,024 한도 바이트 해석 리스크 제거·계약 의미/트리거/테스트 문구 불변). 상세·잔여 리스크 목록 = DEVLOG(2026-07-08).
+    - [x] **Supabase V3/V5**(2026-07-09): 실 Supabase 계약 통과(testcontainers V5 32 green)·`_create_user_store` 6543 자동감지·cold-start 재시도 하드닝(`f4aa427`).
+    - [ ] **제출 전 잔여(새 세션 재개 지점)**:
+      1. ⚠️ **PlayMCP listTools 8도구 JSON 붙여넣기 — 취약함 확인, 코드 수정으로 대체 완료**(2026-07-09). 최초엔 수동 listTools 필드(`scripts/gen_playmcp_listtools.py` 산출 JSON)로 임시 해결했으나, **심사자가 콘솔에서 "정보 불러오기"를 재실행하면 무토큰 `tools/list`가 401을 받아 8개가 0개로 덮어써지는 위험을 실측 확인**(직접 재실행→0개). 근본 해결 = 항목 5(ADR-031 익명 discovery 게이트) — 수동 붙여넣기는 게이트 배포 전까지의 임시 조치였을 뿐, 재배포 후엔 "정보 불러오기" 자체가 재현 가능하게 8개를 돌려줌.
+      2. **warm p99 실측(A-4)** — KC+auth+Supabase 라이브 구성. plan_route_schedule N=6(현 PASS는 로컬 익명 경로).
+      3. **MCP Inspector 8도구 auth 빌드 재점검(A-8)** — 공개 엔드포인트로(기록이 5도구 시절).
+      4. **unlink(연결해제) 삭제 검증** ✅ 완료(2026-07-09): 콘솔 연결해제 웹훅 **POST** 등록(`{base}/kakao/unlink`) → 스모크(없는 user_id→200·warm ~0.1s·GET 405) → **본인 계정 실 언링크 → Supabase `userstore.kakao_tokens` 해당 subject row 삭제(tokens=0) 확인**. 삭제 happy-path는 현 배포본으로 라이브 검증. ⭐ **어드민 키 진위 검증 구현·라이브 검증 완료**(2026-07-09, `1281859`): 카카오 웹훅 `Authorization: KakaoAK <대표 어드민 키>`를 상수시간 비교(hmac.compare_digest) — **위조/누락 헤더→401**(curl 확인)·**진짜 카카오 언링크→게이트 통과 후 삭제(1→0 확인)**; 진짜 삭제 성공이 KC `KAKAO_ADMIN_KEY`=콘솔 어드민 키 일치도 함께 증명. `KAKAO_ADMIN_KEY`는 auth 빌드 필수 env(fail-fast, 미설정 시 부팅 실패)·env 주입(secret 슬롯 5 소진). 하드닝(`24eb995` 실패 시 200 유지·warning/info/exception 로깅)도 재배포로 라이브 반영. → **보안 점검 완료. 남은 것 = 심사 요청**(비가역, 통상 1~2일·최대 7일). 심사 리드타임 마감 대비 역산(사용자 지시).
+      5. ✅ **익명 discovery 게이트 구현 완료(ADR-031), 재배포 대기**(2026-07-09): 항목 1의 위험을 코드로 근본 해결 — `/mcp` JSON-RPC `method`가 `initialize`·`notifications/initialized`·`ping`·`tools/list`일 때만 무인증 통과(`AnonymousDiscoveryGate`, `app/auth/middleware.py`), `tools/call`은 기존 `RequireAuthMiddleware`(Bearer 게이트) 그대로 — OAuth provider/token 검증 재구현 없음, SDK가 만든 게이트된 raw app을 그대로 재사용. batch(배열 body)·malformed JSON·method 누락/비문자열·non-POST는 전부 게이트 폴백(스머글링 차단). `app/server.py`의 `build_http_app()`이 `/mcp` Route를 감싸 적용, 익명 빌드(auth=None)는 no-op(회귀 0). TDD로 신규 테스트 10건 + 기존 계약 테스트 1건 flip(`tests/test_server_auth.py`, 401→200), 523 green·ruff clean. 로컬 실측(SQLite+더미 OAuth env, 라이브 API 무접촉): 무토큰 `initialize`·`tools/list`(8개 확인) → 200, 무토큰 `tools/call` → 401. **KC 재배포 후 PlayMCP "정보 불러오기" 재실행으로 8개 유지 확인 필요**(다음 세션 재개 지점).
+    - **후속(제출 후/선택)**: create 확인 프롬프트 UX(title vs confirm, 사용자 "나중에 확인" 보류) · keep-alive `SUPABASE_KEEPALIVE_DSN` secret 등록(cron main에 있음) · ODsay 429 degrade(발견 8 v1.2).
+- **각 subphase: TDD → gate(pytest·ruff·읽기5도구 계약 diff 0·익명 회귀 0) → conventional commit.** 세부 계획서 = `~/.claude/plans/progress-adr-027-architecture-claude-md-radiant-rabin.md`.
+
+### Phase E1 — `plan_route_schedule` (착수·read-only 추천, ADR-030) `feat/route-planning`(D 위 스택) — 상세 `docs/ideas/route-planning.md`
+- **정체성**: 방문 후보 장소만 받아 **동선 최적 하루 순서 + 타임라인을 추천**(일정 *생성 제안*). 최종 사용자용 tool 1개, E1(장소 read-only)·E2(calendar-aware)·E3+(write-after-approval)는 내부 확장 단계. calendar write 금지 — 승인 시 기존 `create_calendar_event`/`sync_travel_blocks`로 이어지는 **접점(calendar_suggestions)만** 설계.
+- **핵심 결정(ADR-030)**: 2단계 하이브리드 매트릭스(하버사인 top-K→간선 합집합만 ODsay 실측)·콜 예산 `MAX_MATRIX_CALLS=16`(N=6+s+e 최악 21콜 SLA 위협 차단)·raw 경로 캐시(planner)·전방 체이닝(`도착=출발+여유+이동`)·unresolved 전량 되묻기(D3 name-only와 구분)·상한 6·**익명+auth 양쪽 노출**(읽기 6/auth 8).
+- **방향 B 연계(ADR-027 ⓖ)**: 추천 계획을 사용자 승인 시 **등록 창구(`create_calendar_event`)로 등록**해 read/정리/알림 흐름에 진입 — E3+가 방향 B에서 더 중심적 경로.
+- **Subphase(각: TDD → gate[pytest 무수정+ruff+계약 diff 0+익명 회귀 0] → conventional commit)**:
+  - [x] **E1-0 docs**: ADR-030 + PROGRESS + route-planning.md. `docs(adr):`(cdeed4a)
+  - [x] **E1-1 `engine/routing.py`**: haversine·candidate_orders(top-K)·edge_union(예산)·rank_orders(실측 재평가)·chain_schedule(전방 체이닝). `feat(engine):`(25cba08) — +20 tests.
+  - [x] **E1-2 planner 매트릭스**: 좌표쌍 raw 캐시 + matrix_leg/matrix_legs 병렬. `feat(planner):`(a125b5d) — +5 tests.
+  - [x] **E1-3 models+service+briefing/display**: RouteVisit·RoutePlan·RouteAlternative + plan_route_schedule 오케스트레이션. `feat(service):`(6c6b828) — +17 tests.
+  - [x] **E1-4 server 배선**: 도구 노출(EXPECTED_TOOL_NAMES 6)·계약 테스트 3건 갱신(len 5→6·7→8). `feat(server):`(35179d0) + N=6 콜 예산 증명(7bd64bd) — +3 tests. **480 green·ruff clean·기존 5+2 도구 계약 diff 0·익명 회귀 0.**
+  - [x] **E1-5 라이브 스모크**(2026-07-08): **N=3·N=6 둘 다 PASS**. N=6(15콜)이 ODsay 무료 Basic rate limit 429를 유발 → **burst 축소(wave pacing, 호출 수 축소보다 우선·사용자 지시)로 해소** — 세마포어 위 `matrix_legs`에 웨이브 분할+간격, `matrix_wave_size=4`(8은 첫웨이브 초과라 실패)로 N=6 PASS. timeline 추가 호출 0·콜 예산 트리밍(≤16) 라이브 재확인. **부수 버그 2건 수정**: ① 첫 leg 거짓 '과거'(실 클럭 이중 read→now 단일 read) ② wave_size 튜닝. **483 green·ruff clean.** 상세 DEVLOG·ADR-030 ⓒⓓ. **관찰 이월 → 해소(E1-6)**: N=6 latency ~9.4s(pace+cold-start). `feat/fix/docs:`
+  - [x] **E1-6 warm latency 재튜닝**(2026-07-08, D6 Track2 게이트 대비): 배포 전 tool contract/UX audit + 게이트 확인 중 plan_route_schedule **warm N=6이 p99 3s 초과**(mean 5.47s·max 7.83s) 발견 — 원인 wave pacing(예산 16→15콜→4웨이브→4.5s 바닥). **재튜닝 = `MAX_MATRIX_CALLS` 16→8**(pace 1.5s·wave 4 불변 — 좁히면 429 재발), 웨이브 4→2로 pacing 1.5s. **주입 파라미터화**(`TripService(route_max_matrix_calls=8)`·하드코딩 금지). warm 재측정 **mean 2.36s·max 2.55s·콜 5/run·4/4 ≤3s → PASS**. **tradeoff**: N=6는 top-1(5간선)만 실측(top-2/3 재랭킹 생략)·top-1 보존, 8이 6을 지배. **492 green·ruff clean·계약 drift 0**(inputSchema/description/annotations 불변). 상세 DEVLOG·ADR-030 ⓒ. `feat(service):`
+- **E2(미착수)**: E1 엔진 유지 + CalendarSource 연결(우리 등록분·구독분 read 범위, ADR-027) — seam만 E1에 남김.
+
+### 확정 결정 (2026-07-06 사용자 확정 · 2026-07-07 γ 반영)
+- **방향 B '등록 창구' 확정(ADR-027, 2026-07-07)** — kapi read 정책 반증(사용자 본인 일정 read 불가) 후 사용자 확정. 자동 read 폐기·등록 창구화, `create_calendar_event`가 핵심 진입점, write(Phase D)가 핵심 경로. Option A(manual 티어0 유지·자동 read 폐기)·C(재조사)는 기각(C2 반증이 확정 사실이라 재조사로 안 되살아남).
+- **`review_schedule` 병합 정책 확정(ADR-027 ⓓ, 2026-07-07)** — calendar mode = 읽을 수 있는 이벤트(등록분+구독분)+manual `events` **병합**(배타→MERGE 동작 변경). 중복 제거 = **제목+시작시각 완전 일치만**(유사도 판정 없음·결정론). 기존 events-only 테스트 기대값 갱신은 Phase D 착수 시 TDD로.
+- **인증 구조 = γ(ADR-026, 2026-07-07)** — 우리 서버가 OAuth AS 겸임·카카오는 upstream IdP. **UserStore 토큰 저장 필수 + at-rest 암호화(Fernet) 필수**(β "PlayMCP가 매 요청 전달 시 저장 불필요" 가정 폐기).
+- **UserStore 백엔드 = Protocol + SQLite(aiosqlite) 우선(2026-07-07)** — 목적은 로컬/터널 OAuth E2E 검증까지. **개발용 adapter — 이 상태로 프로덕션 배포 금지.** 프로덕션 백엔드는 DEPLOY gate의 KC 실측(persistent volume·managed DB·runtime env/secret 주입·KMS) 후 확정. **→ 프로덕션 백엔드 = Supabase Postgres 서울 확정(ADR-029, 2026-07-08, A1)** — `PostgresUserStore`(asyncpg)·`USERSTORE_DB_URL` 토글로 SqliteUserStore와 병존, ciphertext-only(Fernet 암호문만 저장·DB 평문 미도달), 프로덕션 사용은 egress 실측(V2/V3/V5) 뒤.
+- **JWT = HS256 대칭 + env 주입, `kid` 포함(회전 여지만 확보)** — 발급자=검증자=우리 서버라 대칭 충분, RS256/JWKS는 외부 verifier 부재로 과잉. **인가 단기 상태(state·auth code·PKCE 관련)도 동일 SQLite(인메모리 불용)** — state=CSPRNG·code TTL 5분·1회 사용·**원자적 consume(delete+return)**·재사용 시 invalid_grant.
+- **refresh token 암호화 키 = C1은 env 주입** — build-arg로 이미지에 굽기는 **임시 검증용만 허용(프로덕션 확정 아님)**. 프로덕션 배포 전 필수 실측: KC Secret Manager(유사 기능)/runtime env injection/KMS.
+- **삭제 경로 = 카카오 unlink 콜백**(연결 해제 시 해당 사용자 데이터 자동 삭제, 도구 수 7개 불변 — 콜백 수신 지원 여부는 스모크 확인 항목).
+- **Travel block 식별 = 전용 서브캘린더 + description 태그 병행**(서브캘린더 소속=1차 식별, 태그=보조 — 일괄 조회·삭제 용이, `fetch_events` 되먹임 방지도 캘린더 id로 자연 해결). 서브캘린더 생성 API·scope는 Phase C 스모크에서 실측 후 최종 확정.
+- **출발지(집) 처리** = UserStore 프로필 home location 있으면 `start_from` 기본값, 없으면 기존 넛지(ADR-021) 유지.
+
+### 미결 이월
+- ~~`sync_travel_blocks`의 update vs skip 멱등 세부 기준~~ **→ 확정(ADR-028 ④, 2026-07-07)**: 키=대상 일정 identity+내용 비교, 동일=skip·다름=**delete+create 보장 경로**(update-in-place는 D6 실측 후 플래그). 미결 해소.
+- ~~**[D6 미실측] `update/event/host` 런타임 동작**~~ **→ 해소(2026-07-08)**: D6 Track1 라이브 실측 **PASS**(event_id 보존·reminders 생존) → update-in-place 플래그 **on**(sig-diff 주경로), delete+create 폴백(`KakaoTalkCalendarError`만). DEVLOG 2026-07-08.
+- ~~**[DEPLOY gate] 프로덕션 UserStore 백엔드·암호화 키 관리** — 후보 = Supabase vs KC 관리형 DB 비교 후 확정~~ **→ 확정(ADR-029, 2026-07-08, A1)**: **Supabase Postgres 서울·Supavisor 세션 풀러(IPv4)**, `PostgresUserStore`(asyncpg) 어댑터·`USERSTORE_DB_URL` 토글+fail-fast·전용 `userstore` 스키마/롤·timestamptz. **KC 실측 결과** — "KC 볼륨 없음·런타임 env 주입 불가"는 **PlayMCP in KC 무상 채널** 한정 관찰(KakaoCloud 본체 K8s Engine은 PVC·env·Secrets Manager/KMS 지원). **PII 기준 = '누가 평문에 도달하는가'**(현재 저장 = subject 회원번호 + Fernet 암호문 토큰; 집주소는 future opt-in 미저장 — Supabase는 암호문만 보관·평문 미도달). **Fernet·unlink 삭제는 백엔드 무관 유지.** 잔여 = ~~V1 콘솔 재실측·V2 egress 실측~~ **→ V1·V2 완료(2026-07-08, throwaway probe): V2 PASS(6543/5432/443 도달·주경로 5432 세션·Plan B 불필요·cold-start egress 갭)·V1(무상 채널에 런타임 env/시크릿/볼륨/로그 뷰 없음 → ⓕ 굽기 유지)** · V3(프로젝트 설정)·V5(계약 테스트)·`SELECT 1` 인증 RTT·Free→Pro 전환 시점.
+- **[D6] PlayMCP 재등록 심사 리드타임** — D6 진입 전 심사 소요 시간 확인해 마감 대비 역산(사용자 지시).
+
+**future consideration (이번 범위 밖)**: 내부 시간 규약을 naive KST에서 tz-aware(Asia/Seoul)로 전환하는 마이그레이션. 현재는 톡캘린더 UTC ISO timestamp를 `KakaoTalkCalendarSource` 경계에서 기존 naive KST 규약으로 변환하는 방식을 유지한다(ADR-025 ⓖ).
 
 ## 핵심 컨텍스트 (잊으면 안 됨)
 - **API 키 3종**: `.env`의 `ODSAY_API_KEY`·`KMA_SERVICE_KEY`·`KAKAO_REST_KEY`(gitignore). 하드코딩 금지. KC 배포 시 이미지에 build-arg로 굽기(private 레지스트리).
-- **무상태**: 출발지·목적지·도착시각은 매 호출 인자. 자연어 추출은 호스트 LLM.
-- **store 없음**: 경로·날씨 라이브. 지오코딩만 인메모리 메모이즈(ADR-003).
-- **좌표/시간 규약**: x=경도·y=위도, KST. swap·시간대 버그 주의.
-- **ODsay 한계(실측 정정)**: totalTime은 도보(access·환승·egress) **포함**하나 시간 파라미터 없어 미래 배차/막차/급행 미반영(평균) → 심야/저빈도 후처리(ADR-008) + 디스클레이머. `subwayPathSchedule`로 v1.1 시간 인지.
-- **버퍼·날씨 정책**: 버퍼=base(발권·승강장·현실오차)+배차대기(headway, ODsay intervalTime 기반 — 첫차 전체·환승 절반·임계값10·상한15; **plan_departure 한정**, B2). 도보는 totalTime 포함이라 제외, 날씨는 가산 아닌 **안내**만(ADR-007).
+- **무상태(계산 경로)**: 출발지·목적지·도착시각은 매 호출 인자. 자연어 추출은 호스트 LLM. Persistent state는 목표 아키텍처에서 **UserStore**(OAuth 토큰 + opt-in 프로필)에 한정(ADR-025 ⓒ).
+- **store 없음**: 경로·날씨·캘린더 일정 내용은 라이브. 지오코딩만 인메모리 메모이즈(ADR-003).
+- **좌표/시간 규약**: x=경도·y=위도, 내부는 naive KST(변경 없음). swap·시간대 버그 주의. 톡캘린더 UTC는 client 경계에서 변환(위 future consideration 참고).
+- **ODsay 한계(실측 정정)**: totalTime은 도보(access·환승·egress) **포함**하나 시간 파라미터 없어 미래 배차/막차/급행 미반영(평균) → 심야/저빈도 후처리(ADR-008) + 디스클레이머.
+- **버퍼·날씨 정책**: 버퍼=base(발권·승강장·현실오차)+배차대기(headway, ODsay intervalTime 기반 — 첫차 전체·환승 절반·임계값10·상한15; **plan_departure 한정**, ADR-014). 도보는 totalTime 포함이라 제외, 날씨는 가산 아닌 **안내**만(ADR-007).
 - **경로 큐레이션**: 최소시간(=추천)·최소환승·최소도보 + mode 라벨, 선호 선택은 LLM(ADR-008).
 - **안전 원칙**: 좌표 특정 못 하면 unresolved, 예보 지평 밖이면 None, 항상 디스클레이머.
+- **plan_departure의 위상**: legacy 아님 — Calendar-backed 구조에서도 핵심 이동 계산 엔진(ADR-024 ⓖ).
 
-## 잔여 사용자 액션 (대부분 완료 — 참고 기록)
-- [x] **ODsay** API 키 발급(lab.odsay.com, 무료 Basic — 개인/5인이하). ✅ 발급·반영
-- [x] **카카오 로컬** REST 키 발급(developers.kakao.com). ✅
-- [x] **기상청 단기예보** 활용신청(공공데이터포털 15084084). ✅
-- [x] 3종을 `.env`에 작성(`.env.example` 참고). ✅ (배포 이미지엔 build-arg로 baked)
-- [x] **ODsay 허용 IP** — KC egress 고정 IP `210.109.82.101` 등록 → 라이브 인증 통과. ⏳ `210.109.54.0/24` 추가 등록 ODsay 재문의 중. ⚠️ 로컬 개발은 현재 공인 IP 등록 필요(장소 이동 시 갱신).
-- [x] (배포 단계) ghcr PAT(`write:packages`)·KC 콘솔 등록 — ghcr push·KC Endpoint 발급 완료.
+## 잔여 운영 항목
+- [x] ODsay 허용 IP — **추가 등록 불필요**(ODsay 회신 확인). 현재 `210.109.82.101` 등록·인증 통과 상태로 충분.
+- [x] API 키 3종 발급·`.env` 반영(ODsay·카카오 로컬·기상청 단기예보).
+- [x] ghcr PAT(`write:packages`)·KC 콘솔 등록.
+- [ ] **Supabase keep-alive** — `.github/workflows/supabase-keepalive.yml`(2일 주기 `SELECT 1`). 필요: ① repo secret `SUPABASE_KEEPALIVE_DSN`(최소권한 롤·`?sslmode=require`) 등록 ② **schedule은 기본 브랜치(main)에서만 발화** → 배포 전 이 워크플로를 main에 올리거나 `workflow_dispatch` 수동 실행. cron이 **단일 실패점**이므로 ⇒
+- [ ] **[운영 메모] 심사·데모 직전 Supabase 생존 수동 확인**(Free pause 방지 이중화) — 대시보드 active 확인 또는 keep-alive 워크플로 `workflow_dispatch` 1회 실행. 공개 "전체 공개" 전환 시 **Pro 승격**(no-pause)로 이 리스크 소멸.
 
 ## 명령어
 - 테스트: `.venv/bin/pytest -q`
@@ -147,4 +203,4 @@
 - 실 API 픽스처 수집: `set -a; source .env; set +a; <스크립트>`
 
 ---
-*규칙: 큰 단계가 끝날 때마다 이 파일의 체크박스·"다음 작업"을 갱신한다.*
+*규칙: 큰 단계가 끝날 때마다 이 파일의 체크박스·"확장 로드맵"을 갱신한다. 문제 해결 서사는 `docs/DEVLOG.md`에 기록.*

@@ -1,16 +1,35 @@
 # ARCHITECTURE — 언제나가(Eonjenaga)
 
-## 구조 (4계층, 약손 미러링)
+> 언제나가는 **Calendar-backed Schedule Assistant**로 확장 중이다(ADR-024/025). 이 문서는 현재 코드 상태와 목표 아키텍처를 함께 기술한다 — 각 항목에 **(구현됨)** / **(목표 — 미구현)**을 표기한다.
+
+## 구조 (5계층)
 ```
-server.py (FastMCP 글루)        도구 5개 등록·annotations·transport 분기
-  └─ service.py (TripService)   오케스트레이션: 지오코딩→경로→날씨→역산 (FastMCP 무의존)
-       ├─ services/*_client.py  외부 API 격리 (httpx, 재시도, 매핑)
-       ├─ matching.py           장소명 단일특정 (순수)
-       └─ engine/*.py           역산·격자·예보·버퍼 (순수, 외부 의존 0)
-  └─ models.py                  Pydantic 응답(전부 disclaimer)
+server.py (FastMCP 글루)             도구 7개 등록·annotations·transport 분기 (구현됨: 5개 / 목표: +2개 쓰기)
+  └─ DeparturePlanner (구현됨)       이동 계산 공통 레이어 app/planner.py — plan_departure·review_schedule·
+       │                             find_available_slot이 공유(MCP tool끼리 직접 호출 금지, ADR-025 ⓗ).
+       │                             TripService가 router·시계를 주입해 위임(plan_routes·leg_route·
+       │                             gap_travels·leg_option). 날씨 병렬·격리는 TripService에 잔존.
+       ├─ services/*_client.py       외부 API 격리 (httpx, 재시도, 매핑)
+       │    └─ CalendarSource / CalendarWriter (목표, ADR-025 ⓑ)
+       │         읽기 Protocol: fetch_events(day) -> list[ScheduleEvent]
+       │         쓰기 Protocol: create_event(...) / upsert_travel_blocks(day, blocks)
+       │         구현체: ManualCalendarSource(CalendarSource만) /
+       │                 KakaoTalkCalendarSource(CalendarSource + CalendarWriter, 톡캘린더 REST)
+       │         UTC ISO timestamp → 내부 시간 규약(naive KST) 변환은 이 경계에서 수행(ADR-025 ⓖ)
+       ├─ matching.py                장소명 단일특정 (순수)
+       └─ engine/*.py                역산·격자·예보·버퍼 (순수, 외부 의존 0)
+  └─ models.py                       Pydantic 응답(전부 disclaimer) + TimelineItem[] (목표, ADR-025 ⓕ)
+  └─ OAuth AS (목표, ADR-026 γ)      우리 서버가 Authorization Server 겸임 — /.well-known/oauth-authorization-server
+                                     · /authorize(RFC 8707 resource·PKCE 수신 → 카카오 로그인 redirect)
+                                     · /kakao/callback(카카오=upstream IdP — code 교환·회원번호 획득·우리 auth code 발급)
+                                     · /token(PKCE 검증 → JWT 발급, client 인증은 HTTP Basic+body 둘 다).
+                                     MCP access token = JWT(aud=우리 MCP 서버, sub=카카오 회원번호)
+  └─ UserStore (목표, ADR-025 ⓒ/026) 유일한 persistent state: ① 카카오 access/refresh 토큰(kapi 호출용,
+                                     at-rest 암호화 필수 — 저장은 필수, ADR-026 ⓔ) ② 인가 단기 상태(state·auth code)
+                                     ③ opt-in 프로필(home location·기본 buffer·선호 교통수단 — 명시 동의로만 저장)
 ```
-- **핫패스 = 라이브 외부 API** (약손은 로컬 SQLite였음 — ADR-003). 독립 호출은 `asyncio.gather` 병렬, 콜별 timeout, 지오코딩 메모이즈로 SLA 방어.
-- **store/sync 없음.** 경로·날씨는 캐시 불가, 좌표만 인메모리 메모이즈.
+- **핫패스 = 라이브 외부 API.** 독립 호출은 `asyncio.gather` 병렬, 콜별 timeout, 지오코딩 메모이즈로 SLA 방어.
+- **계산 경로엔 store/sync 없음.** 경로·날씨·캘린더 일정 내용은 캐시 불가, 좌표만 인메모리 메모이즈. Persistent state는 **UserStore**(OAuth 토큰 + opt-in 프로필)에 한정된다 — 계산 자체는 계속 무상태(ADR-003 갱신·ADR-025 ⓒ).
 
 ## 확정 API/필드
 
@@ -49,21 +68,36 @@ server.py (FastMCP 글루)        도구 5개 등록·annotations·transport 분
 - **좌표**: `PlaceRef.x`=경도, `PlaceRef.y`=위도. ODsay(X=경도,Y=위도)는 그대로, 카카오(x=경도,y=위도)도 그대로, 기상청은 (lat,lon) 받으므로 변환 시 주의. **모든 swap은 클라이언트 경계 한 곳에서.**
 - **시간**: KST(Asia/Seoul). `arrive_by`·`now` naive면 KST 간주. 자정 넘김 처리. 한국 DST 없음.
 
-## 도구 I/O 요약
-> 각 tool `description`엔 **"언제 호출 / 언제 비호출"**을 명시(LLM 툴 선택 유도). 최종 응답은 **정제된 구조/텍스트**로 — 외부 API(ODsay/KMA/카카오) raw JSON 그대로 반환 금지, result 크기 최소화.
+## 도구 I/O 요약 — 읽기 5 + 쓰기 2
+> 각 tool `description`엔 **"언제 호출 / 언제 비호출"**을 명시(LLM 툴 선택 유도). 최종 응답은 **정제된 구조/텍스트**로 — 외부 API(ODsay/KMA/카카오) raw JSON 그대로 반환 금지, result 크기 최소화. PlayMCP 권장 3~10개 범위 내.
+
+### 읽기 (구현됨, 응답 확장은 목표)
 - `search_place(query) -> PlaceResult{query, resolved?, candidates[], disclaimer}`
-- `plan_departure(origin, destination, arrive_by, buffer_minutes?) -> DeparturePlan{origin?, destination?, arrive_by, recommended?, alternatives[], weather?, unresolved[], disclaimer}`
+- `plan_departure(origin, destination, arrive_by, buffer_minutes?) -> DeparturePlan{origin?, destination?, arrive_by, recommended?, alternatives[], weather?, unresolved[], disclaimer}` — **단일 이동 계산 core**. legacy 아님: `review_schedule`·`find_available_slot`이 동일 계산 코어를 재사용(DeparturePlanner, 구현됨: app/planner.py).
   - `RouteOption{mode(subway|bus|mixed), total_time_min, walk_min, recommended_departure?, buffer_min, buffer_breakdown, transfer_count, payment?, first_station?, last_station?, feasible, note?(심야·저빈도 경고)}`
   - `WeatherInfo{fcst_time, precip_prob?, precip_type?, sky?, temp?, source}`
 - `get_weather(place, at_time) -> WeatherResult{place?, candidates[], weather?, disclaimer}`
-- `review_schedule(events?, start_from?, buffer_minutes?) -> Itinerary{items[], unresolved[], status(ok|need_events), message?, disclaimer}` — 일정 매니저(이동 끼운 타임라인). `ItineraryItem{title?, place?, arrive_by, depart_from_prev_at?, leg(RouteOption)?, feasible, note?}`
-- `find_available_slot(place, duration_minutes, events?, buffer_minutes?) -> SlotResult{place?, slots[AvailableSlot{start,end}], unresolved[], status, message?, disclaimer}`
-- **이벤트 소스/엔진 분리(ADR-012)**: `ScheduleEvent{title?, place?, start, end?}`는 호스트가 채움(익명/캘린더MCP/본선 OAuth). 순수 계산은 `engine/itinerary.py`(build_itinerary 체이닝·find_slots 빈틈, reverse_departure·compute_buffer 재사용). 다구간 지오코딩·경로는 service가 병렬 + 지오코딩 메모이즈.
+- `review_schedule(events?, start_from?, buffer_minutes?) -> Itinerary{items[], unresolved[], status(ok|need_events), message?, disclaimer}` — 메인 일정 비서 tool. **읽기 전용 — 분석·이동 후보 생성만, 쓰기 실행 안 함**(ADR-025 ⓐ). **calendar mode = 병합**(목표, 아래 Calendar integration + ADR-027 ⓓ): 읽을 수 있는 이벤트(우리 등록분+구독분)와 manual `events`를 **시간순 병합**(제목+시작시각 완전중복만 제거·배타 아님 — events 계약 동작 변경). 익명(무인증)은 events-only 그대로. location 없는 일정은 search_place 폴백 또는 되묻기.
+- `find_available_slot(place, duration_minutes, events?, buffer_minutes?) -> SlotResult{place?, slots[AvailableSlot{start,end}], unresolved[], status, message?, disclaimer}` — review_schedule과 동일 dual source(목표).
 
-## 약손 재활용 (템플릿 원본, 절대경로)
-- `/Users/kje/00_Workspace/01_Coding/kakao_mcp/app/services/mfds_client.py` → 신규 클라이언트 `_get`(쿼리·결과코드·지수백오프 재시도)·응답 매핑 패턴
-- `.../app/service.py` → `TripService` 오케스트레이션·Protocol 주입·unresolved 규율
-- `.../app/server.py` → FastMCP 글루·annotations 5종·MCP_TRANSPORT 분기·"kakao" 부재 테스트
-- `.../app/matching.py` → 장소 단일특정(정규화 exact 유일) 거의 그대로
-- `.../Dockerfile` → 키 ARG 굽기(단 **DB COPY·yakson.db 제거**). 배포 폴백: Docker 빌드가 막히면 **KC에 Git 소스 직접 등록**도 가능.
-- `.../tests/` → httpx.MockTransport 목킹 + 실응답 픽스처 + 가짜 client(Protocol) 패턴
+### 쓰기 (목표 — 미구현, 필드 계약 확정 ADR-028)
+- `create_calendar_event(title, start, end?, place?, reminders?)` — 사용자가 명시 요청한 **일반 user event** 생성("내일 10시 신도림 미팅 등록해줘"). **필수 `title`·`start`**, `end` 미제공 시 **+1h 기본**. `place`는 **선택** 문자열 → 서버 지오코딩(스모크 4 경로) → `location{name·address·latitude·longitude}` 등록, 단일특정 실패 시 **name-only 등록 + 응답에 후보·안내**(② name-only round-trip 라이브 정상). 좌표는 tool 입력 아님. **기본 캘린더**에 쓴다(travel block metadata 없음). place 필수 아님(무장소 일정도 등록 창구가 수용 = 방향 B).
+- `sync_travel_blocks(events?, start_from?, buffer_minutes?, date?)` — review_schedule이 계산한 **이동 일정(travel block)만** 처리. **전용 서브캘린더**(get-or-create — 이름 매칭 또는 UserStore 저장)에 넣어 `fetch_events` 되먹임을 calendar_id로 자연 제외(①). 멱등(④): 대상 일정 키(우리 등록분 `event_id` / manual `title+start`)+내용 비교 → 동일=skip, 다름=**delete+create(보장 경로, B-결정)**. update-in-place는 D6 실측 후 플래그(기본 off). reminders(`Integer[]`, 분단위 최대 2) 명시 설정. metadata `created_by:eonjenaga-mcp`·`type:travel_block`(태그는 calendar_id 보조). writable source(KakaoTalkCalendarSource) 전용.
+- **User confirmation(ADR-025 ⓐ)**: 두 도구 모두 **사용자 명시 요청 후에만** 실행 — 서버 instructions·description으로 못박는다("일정 정리해줘" 단독 호출로는 캘린더 변경 없음).
+
+### 이벤트 소스/엔진 분리 (구현됨: `events` 인자 / 목표: CalendarSource)
+- **(구현됨, ADR-012)** `ScheduleEvent{title?, place?, start, end?}`는 호스트가 채움(익명 입력 또는 호스트 캘린더MCP가 `events` 인자로 전달). 순수 계산은 `engine/itinerary.py`(build_itinerary 체이닝·find_slots 빈틈, reverse_departure·compute_buffer 재사용). 다구간 지오코딩·경로는 service가 병렬 + 지오코딩 메모이즈. `events` 없으면 `status=need_events`.
+- **(목표, ADR-024/025/027)** `CalendarSource`(읽기 포트)가 `events` 미제공 시 `need_events` 대신 톡캘린더에서 채운다 — 엔진·모델·기존 계약 불변, `events` 옵션은 익명 모드로 그대로 존속. ⚠️ **read 범위(C2 정정, ADR-027)**: kapi는 **우리 앱 생성분 + 구독 공개 캘린더만** read 허용(사용자 본인 일정은 `time`만 → read 불가) → 자동 read 폐기·**등록 창구화**(방향 B). `events` 있으면 배타가 아니라 **병합**(ADR-027 ⓓ). `CalendarWriter`(쓰기 포트)는 `KakaoTalkCalendarSource`만 구현(위 Protocol 분리 참고).
+
+## Calendar integration (목표 아키텍처, ADR-024/025, 방향 B 피벗 ADR-027)
+
+> ⚠️ **[2026-07-07] 방향 B '등록 창구'(ADR-027)**: C2 라이브 반증 — kapi는 **우리 앱 생성분 + 구독 공개 캘린더만** read 허용(사용자 본인 일정 `time`만 → read 불가, 문서+스태프 3중 확정). ⇒ 사용자 캘린더 자동 read 폐기, **일반 일정까지 `create_calendar_event`로 등록 → 우리 거라 read → 등록·정리·동선·알림 한 흐름.** write(아래 쓰기 절)가 **핵심 경로.** `review_schedule`은 읽을 수 있는 이벤트+manual `events`를 **병합**(ADR-027 ⓓ).
+
+- **읽기/쓰기 Protocol 분리**: `CalendarSource`(읽기: `fetch_events(day) -> list[ScheduleEvent]`) / `CalendarWriter`(쓰기: `create_event(...)`·`upsert_travel_blocks(day, blocks)`) — 별도 Protocol 2개(기존 Geocoder/Router/WeatherSource 주입 패턴과 동일). `ManualCalendarSource`는 `CalendarSource`만, `KakaoTalkCalendarSource`는 둘 다 구현. talk_calendar는 **단일 스코프**(조회·생성·수정·삭제 포함) — 도구별 차이는 스코프가 아니라 수행 동작이다.
+- **Event 분류**: **User event**(사용자가 만든 실제 일정 — 수정·삭제 대상 아님) vs **Travel block**(MCP가 만든 이동 일정 — `created_by:eonjenaga-mcp`·`type:travel_block` metadata, 재계산 가능, sync 대상). `fetch_events`는 **travel block을 기본 제외**하고 반환(되먹임 방지). ⚠️ **read 실측(C2)**: `fetch_events`가 실제로 읽는 것 = ① 우리 앱 생성분(travel block·`create_calendar_event` 등록분) ② 구독 공개 캘린더뿐 — 사용자 본인 등록 일정은 kapi가 `time`만 줘서 애초에 안 들어온다(ADR-027).
+- **Fallback**: OAuth 없음 → manual mode 유지 또는 연결 요청 / talk_calendar 권한 없음 → 권한 요청(scope 승인은 진행 중인 외부 블로커) / location 없음 → search_place 폴백 → 실패 시 사용자 clarification.
+- **인증(γ, ADR-026)**: 우리 서버가 OAuth AS 겸임, 카카오는 upstream IdP. 플로우 = PlayMCP → 우리 `/authorize`(RFC 8707 `resource`·PKCE) → 카카오 로그인 → `/kakao/callback`(code 교환·회원번호·카카오 토큰 획득 → 우리 auth code) → `/token`(PKCE 검증 → JWT: `aud`=우리 서버·`sub`=회원번호). 매 tool 호출: JWT 검증 → `sub`로 UserStore에서 카카오 토큰 조회(만료 시 refresh) → kapi 호출. PlayMCP 등록 폼 = 우리 endpoint(카카오 endpoint 아님), 카카오 콘솔 Redirect URI = 우리 `/kakao/callback`. 삭제 경로 = unlink 웹훅(`user_id`=회원번호).
+- **UserStore**: 유일한 persistent state = ① 카카오 access/refresh 토큰(**저장 필수·at-rest 암호화 필수**, ADR-026 ⓔ — β "미저장 가능" 폐기) ② 인가 단기 상태(state·auth code — 인메모리 불용) ③ opt-in 프로필(home location·기본 buffer·선호 교통수단, PII 포함 → 명시 동의로만 저장, 조회·삭제 수단 제공). 백엔드 = Protocol + SQLite(aiosqlite, **개발용 adapter — 프로덕션 배포 금지**; 프로덕션은 DEPLOY gate의 KC 실측 후 확정, ADR-026 ⓕ). 프로필의 home location이 있으면 `start_from` 기본값, 없으면 매 요청 입력(ADR-021 넛지 불변).
+- **응답 구조화 — TimelineItem**: `review_schedule`의 구조화 응답에 schedule item과 travel item을 시간순 병합한 `TimelineItem[]`을 추가한다. 파이프라인: `TimelineItem[] → itinerary_display(renderer) → LLM/user response` — **`itinerary_display`는 렌더러로 존속**(ADR-019/020/023 display 포맷은 supersede 안 됨), `TimelineItem[]`은 그 입력 데이터 모델로 추가된다.
+- **시간대 변환**: 톡캘린더 UTC ISO timestamp → `KakaoTalkCalendarSource`(client 경계)에서 변환 → 기존 내부 시간 규약(naive KST, 아래 "좌표·시간 규약" 및 ADR-006)에 진입. **내부 규약 자체는 바뀌지 않는다** — 클라이언트 경계 변환 원칙을 톡캘린더 UTC에도 그대로 적용. tz-aware 내부 마이그레이션은 이번 범위 밖(`docs/PROGRESS.md` future consideration).
+- **이동 계산 공통 레이어**: `plan_departure`·`review_schedule`·`find_available_slot`이 `DeparturePlanner`(구현됨, `app/planner.py` — 명명된 서비스 레이어)를 공유 — MCP tool끼리 서로 호출하지 않는다.

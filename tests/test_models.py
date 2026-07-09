@@ -16,6 +16,8 @@ from app.models import (
     RouteMode,
     RouteOption,
     SlotResult,
+    TimelineItem,
+    TimelineKind,
     WeatherResult,
 )
 
@@ -113,6 +115,24 @@ def test_itinerary_datetimes_serialized_with_kst_offset():
     d = it.model_dump(mode="json")
     _assert_kst_aware(d["items"][0]["arrive_by"])
     _assert_kst_aware(d["items"][0]["depart_from_prev_at"])
+
+
+def test_timeline_item_datetimes_serialized_with_kst_offset():
+    # TimelineItem의 start/end도 RFC 3339 KST 오프셋이어야 한다(ItineraryItem과 동일 계약).
+    ti = TimelineItem(
+        kind=TimelineKind.TRAVEL,
+        start=datetime(2026, 7, 2, 13, 20),
+        end=datetime(2026, 7, 2, 14, 0),
+        place=PlaceRef(name="강남역", x=127.0, y=37.5),
+    )
+    d = ti.model_dump(mode="json")
+    _assert_kst_aware(d["start"])
+    _assert_kst_aware(d["end"])
+
+
+def test_itinerary_timeline_defaults_empty():
+    # timeline은 추가 필드 — 기본 빈 리스트라 need_events·기존 계약을 깨지 않는다(ADR-025 ⓕ).
+    assert Itinerary().timeline == []
 
 
 def test_slot_result_datetimes_serialized_with_kst_offset():

@@ -64,12 +64,10 @@ class PlaceResult(BaseModel):
     disclaimer: str = DISCLAIMER
 
 
+# weather=None의 사유를 응답상 구분해 호스트 LLM이 재시도/안내를 판단하게 한다(ADR-010/011).
 class WeatherStatus(str, Enum):
-    """날씨 조회 결과 사유 — weather=None일 때 '왜 없는지'를 구분한다(ADR-010/011).
-
-    지평 밖(확실히 예보 없음)과 일시 조회 실패(재시도하면 나올 수 있음)를
-    응답상 구분해, 호스트 LLM이 재시도/안내를 판단할 수 있게 한다.
-    """
+    """Why weather is None: distinguishes 'no forecast exists' (out of horizon) from a
+    transient lookup failure (retryable), so the host can decide whether to retry or explain."""
 
     AVAILABLE = "available"  # 예보 슬롯 있음(weather 값 존재)
     OUT_OF_HORIZON = "out_of_horizon"  # 예보 지평 밖·슬롯 없음(확실히 없음, 날조 금지)
@@ -77,8 +75,9 @@ class WeatherStatus(str, Enum):
     UNREMARKABLE = "unremarkable"  # 조회 성공했으나 특이사항 없어 생략(ADR-016, plan_departure 한정)
 
 
+# 안내용 — 추천 출발시각에 가산하지 않는다(ADR-007).
 class WeatherInfo(BaseModel):
-    """단기예보 한 슬롯 (안내용, 가산 아님 — ADR-007)."""
+    """One short-term forecast slot (informational)."""
 
     fcst_time: str  # YYYYMMDD HHMM (예보 슬롯)
     precip_prob: int | None = None  # POP %
@@ -123,12 +122,10 @@ class RouteOption(BaseModel):
     transit_intervals: tuple[int, ...] = ()
 
 
+# 서버는 직접 등록하지 않는다(읽기전용) — 등록은 호스트·캘린더 도구의 몫(ADR-012/017 소스/엔진 분리).
 class CalendarSuggestion(BaseModel):
-    """호스트가 세션에 있는 캘린더 도구로 일정/알림 등록을 제안할 수 있는 재료.
-
-    서버가 직접 등록하지 않는다(무상태·읽기전용) — 캘린더 등록은 호스트와 캘린더 도구의
-    몫이다(ADR-012 소스/엔진 분리의 연장, ADR-017). 필드는 캘린더 이벤트에 매핑되게 명명.
-    """
+    """Material a host can use to offer registering an event or reminder via its own
+    calendar tool. The server does not register anything itself."""
 
     title: str
     start: KstDateTime
@@ -156,18 +153,75 @@ class DeparturePlan(BaseModel):
     disclaimer: str = ROUTE_DISCLAIMER
 
 
+# 호스트가 캘린더/대화에서 추출한 일정 1건(입력). 이벤트 소스(익명·호스트 캘린더·서버 OAuth)는
+# 이 형태로 통일 — 엔진은 소스를 모른다(ADR-012). ⚠️ docstring은 inputSchema description으로
+# 공개 노출된다 — 내부 참조·구현 노트 금지(그런 내용은 이 주석에).
 class ScheduleEvent(BaseModel):
-    """호스트가 캘린더/대화에서 추출한 일정 1건(입력). 구글 캘린더 이벤트에 매핑.
-
-    title=summary, place=location(역명/주소 문자열, 없으면 장소 없는 시간 블록),
-    start/end=start.dateTime/end.dateTime(KST). 이벤트 소스(익명·호스트 캘린더·본선 OAuth)는
-    이 형태로 통일 — 엔진은 소스를 모른다(ADR-012).
-    """
+    """One schedule event: title, place (station/place name or address; omit for a
+    placeless time block), start and optional end (KST)."""
 
     title: str | None = None
     place: str | None = None
     start: datetime
     end: datetime | None = None
+
+
+class TravelBlockDraft(BaseModel):
+    """sync_travel_blocks 입력 1건 — 계산된 이동 leg(멱등 대상·내용·좌표, ADR-028 ④).
+
+    writer(KakaoTalkCalendarSource)가 이 draft로 전용 서브캘린더에 travel block을 멱등 upsert한다.
+    멱등 키 = target(대상 일정 identity: `target_event_id` 있으면 evt, 없으면 title+start hash),
+    내용 서명 sig = depart·arrive·route_summary. 태그·sig 심기는 writer의 몫(경계 준수).
+    place는 목적지 좌표(route 계산에서 이미 지오코딩됨) — writer가 EventLocation으로 변환.
+    """
+
+    title: str
+    depart: datetime  # 이동 시작(출발시각) — event start
+    arrive: datetime  # 이동 종료(도착시각) — event end
+    route_summary: str  # sig 산정용 경로 요약(mode·역)
+    mode: RouteMode | None = None  # 대표 수단(memo 경로 이모지용) — 없으면 🧭
+    target_event_id: str | None = None  # 우리 등록분이면 kapi event_id → target=evt:<id>
+    target_title: str | None = None  # manual 대상 일정 제목(+start로 target 해시)
+    target_start: datetime | None = None
+    place: PlaceRef | None = None  # 목적지 좌표(name-only 불가 — travel block은 지오코딩됨)
+    reminders: list[int] | None = None  # 분단위 알림(예 [0]=출발 알림), 최대 2
+
+
+# 멱등 카운트: sig 동일=skip / 다름=delete+create(updated). count는 source가, status·message·
+# briefing은 service가 채운다.
+class TravelSyncResult(BaseModel):
+    """sync_travel_blocks summary — idempotent upsert counts.
+
+    status: synced | not_linked (calendar not connected) | need_events (nothing to sync).
+    """
+
+    status: str = "synced"
+    created: int = 0
+    updated: int = 0  # sig 변경 → delete+create로 교체된 수
+    skipped: int = 0  # sig 동일 → write 0(알림 보존)
+    deleted: int = 0  # 이번 sync 범위 내 잔존 travel block 정리(범위 밖은 보존)
+    message: str | None = None
+    briefing: str = ""
+    disclaimer: str = DISCLAIMER
+
+
+class CreateEventResult(BaseModel):
+    """create_calendar_event response — registration confirmation plus place resolution.
+
+    status: created | not_linked (calendar not connected). If the place is ambiguous the
+    event is still registered by name (name_only=True) with candidates for the user to confirm.
+    """
+
+    status: str = "created"
+    event_id: str | None = None
+    title: str | None = None
+    start: KstDateTime | None = None
+    end: KstDateTime | None = None
+    place: PlaceRef | None = None  # 좌표까지 해소돼 등록된 장소(단일특정 성공 시)
+    name_only: bool = False  # 단일특정 실패 → 이름만으로 등록(좌표 없음)
+    candidates: list[PlaceRef] = Field(default_factory=list)  # name_only일 때 사용자 확인용 후보
+    briefing: str = ""
+    disclaimer: str = DISCLAIMER
 
 
 class ItineraryItem(BaseModel):
@@ -182,10 +236,80 @@ class ItineraryItem(BaseModel):
     note: str | None = None  # 과거·일정 겹침 경고
 
 
+class TimelineKind(str, Enum):
+    """TimelineItem 종류 — 일정(약속) vs 이동(구간)."""
+
+    SCHEDULE = "schedule"
+    TRAVEL = "travel"
+
+
+# ItineraryItem이 '일정+직전 이동'을 한 칸에 묶는 반면, 이 평면 표현은 이동·일정을 시간순으로
+# 펼친다(ADR-025 ⓕ). display 렌더러 존속 — 대체가 아닌 추가 데이터 계층.
+class TimelineItem(BaseModel):
+    """One row of a schedule timeline — either a schedule (appointment) or a travel leg,
+    merged in time order, so it can be consumed without parsing display strings."""
+
+    kind: TimelineKind
+    start: KstDateTime  # travel=출발시각 / schedule=일정 시작(도착 목표)
+    end: KstDateTime | None = None  # travel=도착시각 / schedule=일정 종료(있으면)
+    title: str | None = None  # schedule 제목(없으면 None). travel은 origin·place로 표현
+    origin: PlaceRef | None = None  # travel 출발지 (schedule=None)
+    place: PlaceRef | None = None  # travel 도착지 / schedule 장소
+    leg: RouteOption | None = None  # travel 경로 상세(mode·시간·여유·note). schedule=None
+    feasible: bool = True  # travel: 제때 출발 가능 여부
+    note: str | None = None  # 과거·겹침·경로 경고
+
+
+# plan_route_schedule 입력 1건 — place는 서버가 지오코딩·단일특정하고, stay_minutes 가정은
+# 응답 briefing/display에 공개한다(ADR-030 ⓕ). ⚠️ docstring은 inputSchema description으로
+# 공개 노출된다 — 내부 참조·구현 노트 금지(그런 내용은 이 주석에).
+class RouteVisit(BaseModel):
+    """A place to visit: place is a name or address; stay_minutes defaults to 60."""
+
+    place: str
+    stay_minutes: int = Field(default=60, ge=1)
+
+
+class RouteAlternative(BaseModel):
+    """검토했으나 채택되지 않은 방문 순서 후보(추천 근거 비교용)."""
+
+    visit_order: list[str] = Field(default_factory=list)
+    total_travel_min: int | None = None  # 모든 구간 실측 시 합, 미상 leg 있으면 None
+
+
+class RoutePlan(BaseModel):
+    """plan_route_schedule response — a low-travel visit order plus a timeline (read-only).
+
+    status: ok | need_places (fewer than 2 places) | too_many_places (more than 6) |
+    unresolved (a place could not be pinned down — asks again instead of a partial plan).
+    The server does not register anything; calendar_suggestions are material for the host to
+    register via create_calendar_event after the user approves.
+    """
+
+    status: str = "ok"
+    visit_order: list[str] = Field(default_factory=list)  # 확정 방문 순서(사용자 입력 이름)
+    timeline: list[TimelineItem] = Field(default_factory=list)  # 방문(schedule)·이동(travel) 시간순
+    total_travel_min: int | None = None  # 확정 순서의 이동 합(버퍼 제외) — 비교 지표
+    feasible: bool = True
+    rationale: str | None = None  # 왜 이 순서인지(검토 후보 대비 총 이동 차이)
+    alternatives: list[RouteAlternative] = Field(default_factory=list)
+    depart_at: KstDateTime | None = None
+    unresolved: list[str] = Field(default_factory=list)  # 좌표 특정 못 한 장소 query
+    candidates: dict[str, list[PlaceRef]] = Field(default_factory=dict)  # 실패 장소별 후보(되묻기)
+    message: str | None = None
+    briefing: str | None = None
+    display: str | None = None
+    # 방문마다 1건 — 승인 시 호스트가 create_calendar_event로 등록(방향 B 접점, ADR-027 ⓖ).
+    calendar_suggestions: list[CalendarSuggestion] = Field(default_factory=list)
+    disclaimer: str = ROUTE_DISCLAIMER
+
+
 class Itinerary(BaseModel):
     """review_schedule 응답. status=need_events면 호스트가 일정을 채워 재호출."""
 
     items: list[ItineraryItem] = Field(default_factory=list)
+    # 이동·일정을 시간순으로 펼친 평면 표현(ADR-025 ⓕ). items 파생 뷰 — display 렌더러는 존속.
+    timeline: list[TimelineItem] = Field(default_factory=list)
     unresolved: list[str] = Field(default_factory=list)
     status: str = "ok"  # ok | need_events
     message: str | None = None

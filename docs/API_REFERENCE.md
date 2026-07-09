@@ -204,9 +204,9 @@ response.body.items.item[] = 예보 슬롯들
 
 ---
 
-## 4. 우리 도구 5개 (`server.py` + `service.py`)
+## 4. 우리 도구 — 구현 5개 + 목표 2개 (`server.py` + `service.py`)
 
-공통: **전부 읽기전용**(annotations `readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=true`). 모든 응답에 `disclaimer`(경로계열은 "powered by ODsay" 병기). 시각 입력은 KST.
+공통(구현 5개): **전부 읽기전용**(annotations `readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=true`). 모든 응답에 `disclaimer`(경로계열은 "powered by ODsay" 병기). 시각 입력은 KST. 목표 쓰기 2개(§4-6·4-7)는 별도 annotations(읽기전용 아님)로 사용자 명시 요청 후에만 호출된다(ADR-025 ⓐ).
 
 ### 4-1. `search_place(query: str) → PlaceResult`
 장소·역명 → 좌표. **유일 특정일 때만** `resolved`, 아니면 `candidates`로 되묻기(임의 선택 금지).
@@ -263,6 +263,18 @@ SlotResult { place: PlaceRef|null, slots: AvailableSlot[], unresolved: string[],
 - 같은 좌표면 이동 0분(`_STAY`)으로 단락(경로탐색 빈결과로 슬롯 증발 방지).
 - 종료시각 없는 일정·장소 없는 일정이 있으면 `message`로 사유 안내(조용한 빈 배열 금지).
 
+### 4-6. `create_calendar_event(...)` → (목표, 미구현)
+사용자가 명시 요청한 **일반 user event** 생성. travel block metadata 없음. `CalendarWriter.create_event(...)` 호출(구현체: `KakaoTalkCalendarSource`). 사용자 명시 요청 후에만 실행(ADR-025 ⓐ).
+```
+CreateCalendarEventResult { event: CalendarEventRef, disclaimer }  // 초안 — 최종 스키마는 구현 단계에서 확정
+```
+
+### 4-7. `sync_travel_blocks(...)` → (목표, 미구현)
+`review_schedule`이 계산한 **이동 일정(travel block)만** 처리. 그날 기존 travel block을 조회한 뒤 **upsert**(중복 방지·멱등), reminders 명시 설정. `CalendarWriter.upsert_travel_blocks(day, blocks)` 호출. metadata `created_by:eonjenaga-mcp`·`type:travel_block`로 식별(§5 TravelBlock 참고, 되먹임 방지 — `fetch_events`가 이 metadata를 가진 이벤트를 기본 제외). 사용자 명시 요청 후에만 실행.
+```
+SyncTravelBlocksResult { synced: TravelBlockRef[], skipped_existing: int, disclaimer }  // 초안
+```
+
 ---
 
 ## 5. 응답 모델 필드 사전 (`models.py`)
@@ -312,14 +324,22 @@ SlotResult { place: PlaceRef|null, slots: AvailableSlot[], unresolved: string[],
 | `unremarkable` | 조회됐으나 특이사항 없어 생략(plan_departure 한정) | 언급 생략 |
 > `weather_status` 자체가 `null`인 경우 = 장소 미특정이라 **조회를 아예 안 함**.
 
-### `ScheduleEvent` — 입력(호스트가 채움)
-`{ title?, place?(역명/주소 문자열), start(필수), end? }` — 전부 KST. 구글 캘린더 이벤트에 매핑되는 통일 형태(ADR-012).
+### `ScheduleEvent` — 입력(호스트 또는 CalendarSource가 채움)
+`{ title?, place?(역명/주소 문자열), start(필수), end? }` — 전부 KST. 표준 캘린더 필드(summary/location/start/end)에 매핑되는 provider 독립 통일 형태(ADR-012, ADR-025 ⓑ). 목표: `CalendarSource.fetch_events`가 호스트의 `events` 인자 대신 이 형태로 채운다(익명 모드는 `events` 인자로 계속 존속).
 
 ### `ItineraryItem`
 `{ title?, place: PlaceRef?, arrive_by, depart_from_prev_at?, leg: RouteOption?, feasible, note? }`
 
 ### `AvailableSlot`
 `{ start, end }` — 새 장소에 머물 수 있는 시간창.
+
+### `TimelineItem` — (목표, 미구현) review_schedule 구조화 응답
+`{ kind: "travel"|"schedule", time, ... }` — schedule item과 travel item을 시간순 병합한 구조화 배열(ADR-025 ⓕ). LLM이 직접 렌더링 가능한 데이터 모델로, 문자열 생성에 의존하지 않는다. 파이프라인: `TimelineItem[] → itinerary_display(렌더러, 기존 유지) → LLM/user response`. 정확한 필드 구성은 구현 단계에서 확정.
+
+### `TravelBlock` / `CalendarEventRef` — (목표, 미구현) Calendar event 분류
+- **User event**: 사용자가 만든 실제 일정 — 수정·삭제 대상 아님.
+- **Travel block**: MCP가 만든 이동 일정 — metadata `created_by:eonjenaga-mcp`·`type:travel_block`로 식별, 재계산 가능, `sync_travel_blocks` 대상. `CalendarSource.fetch_events`는 이 metadata를 가진 이벤트를 **기본 제외**하고 반환(되먹임 방지, ADR-025 ⓓ).
+- **시간대**: 톡캘린더는 UTC ISO timestamp로 옴 → `KakaoTalkCalendarSource`(client 경계)에서 기존 내부 규약(naive KST)으로 변환 후 진입. 내부 규약 자체는 naive KST로 불변(ADR-025 ⓖ, tz-aware 마이그레이션은 범위 밖).
 
 ### 상수
 - `DISCLAIMER` = "시간표 기반 참고치이며 실시간 교통·연착·막차에 따라 다를 수 있으니 여유를 두세요."

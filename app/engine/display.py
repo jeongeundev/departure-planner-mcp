@@ -5,7 +5,7 @@ review_schedule 응답의 구조화 필드를 호스트 LLM이 재조립하다 �
 (ADR-017 연장). briefing.py는 '이모지 없는 문장' 계약이라 이모지를 쓰는 display는 별도 모듈로
 분리한다(리드 문장만 briefing.itinerary_briefing을 재사용 — 엔진→엔진 import).
 
-타임라인 계약: 각 구간은 '출발 행(🚶) → (경로 상세) → 이벤트 행(📍)' 순의 단일 섹션으로
+타임라인 계약: 각 구간은 '출발 행(⏰) → (경로 상세) → 이벤트 행(📍)' 순의 단일 섹션으로
 이어지고, 이벤트 행의 시각이 도착 목표를 담당한다(별도 '예상 도착' 행 없음). 출발 행은
 '출발지 → 도착지'를 항상 표기하고(첫 구간은 start_from, 중간 구간은 직전 도착지), 경로 상세가
 있으면 '  - 경로: …' 하위 줄로 붙인다. 요약은 '⏰ 출발 시각' 섹션으로 구간별 출발 시각을 낸다
@@ -25,7 +25,7 @@ from app.engine.briefing import _item_name, itinerary_briefing
 from app.engine.buffer import BufferPolicy
 
 if TYPE_CHECKING:  # 타입 힌트만 — 엔진은 Pydantic 모델을 런타임 의존하지 않는다(덕타이핑).
-    from app.models import ItineraryItem
+    from app.models import ItineraryItem, TimelineItem
 
 _MODE_LABELS = {"subway": "지하철", "bus": "버스", "mixed": "대중교통"}
 # 수도권 출근/퇴근 첨두 시간대 — 정보성 판정(분 가산 없음).
@@ -50,7 +50,7 @@ def _header_label(item: ItineraryItem) -> str:
         return item.title
     if item.place is not None and item.place.name:
         return item.place.name
-    return "일정"
+    return "(제목 미상) 일정"  # time-only busy(제목·장소 없음) — 등록 유도(결정 ③)
 
 
 def _mode_label(mode) -> str:
@@ -95,8 +95,9 @@ def _leg_origin(items: list[ItineraryItem], i: int, start_from_name: str | None)
 
 
 def _departure_row(items: list[ItineraryItem], i: int, start_from_name: str | None) -> str:
-    """출발 행 — '- HH:MM 🚶 출발지 → 도착지 (수단 N분 · 여유 M분)'. 출발지는 항상 표기.
+    """출발 행 — '- ⏰ HH:MM 출발 · 출발지 → 도착지 (수단 N분 · 여유 M분)'. 출발지는 항상 표기.
 
+    ⏰·'출발'로 '나가야 하는 시각'을 일정 행(📍)과 시각적으로 구분한다(핵심 가치=언제 출발).
     구분자는 정확히 ' · '(공백+가운뎃점+공백), 괄호 앞 공백 1개.
     """
     item = items[i]
@@ -104,7 +105,7 @@ def _departure_row(items: list[ItineraryItem], i: int, start_from_name: str | No
     dep = _hhmm(item.depart_from_prev_at, item.arrive_by)
     origin = _leg_origin(items, i, start_from_name)
     return (
-        f"- {dep} 🚶 {origin} → {_item_name(item)} "
+        f"- ⏰ {dep} 출발 · {origin} → {_item_name(item)} "
         f"({_mode_label(leg.mode)} {leg.total_time_min}분 · 여유 {leg.buffer_min}분)"
     )
 
@@ -158,6 +159,113 @@ def _departure_summary(
             " — 정확한 역명·주소를 알려주시면 다시 계산해요."
         )
     return bullets
+
+
+def _route_travel_rows(it: TimelineItem, *, anchored: bool = True) -> list[str]:
+    """이동(travel) 행 — anchored면 '- ⏰ HH:MM 출발 · 출발지 → 도착지 (수단 N분 · 여유 M분)',
+    unanchored면 '- 🚶 출발지 → 도착지 (수단 약 N분)' + 경로·경고 하위 줄.
+
+    leg가 없으면(경로 미상) '(경로 미상)'으로 표기하고 시간을 날조하지 않는다(ADR-030 ⓓ).
+    anchored=False면 절대 출발시각(HH:MM)·여유(도착 제약 없으면 무의미)를 빼고 구간 소요만 낸다.
+    marker는 review(_departure_row)와 통일 — 시각이 있으면 '⏰ HH:MM 출발 ·'로 나가야 하는 순간을
+    강조하고, 시각이 없으면(unanchored) '🚶'만(출발 시각을 날조하지 않음).
+    """
+    origin = it.origin.name if it.origin is not None and it.origin.name else "출발지"
+    dest = it.place.name if it.place is not None and it.place.name else "다음 장소"
+    marker = f"⏰ {it.start:%H:%M} 출발 · " if anchored else "🚶 "
+    leg = it.leg
+    if leg is not None:
+        detail = (
+            f"({_mode_label(leg.mode)} {leg.total_time_min}분 · 여유 {leg.buffer_min}분)"
+            if anchored
+            else f"({_mode_label(leg.mode)} 약 {leg.total_time_min}분)"
+        )
+        head = f"- {marker}{origin} → {dest} {detail}"
+    else:
+        head = f"- {marker}{origin} → {dest} (경로 미상)"
+    rows = [head]
+    path_summary = getattr(leg, "path_summary", None) if leg is not None else None
+    if path_summary:
+        rows.append(f"  - 경로: {path_summary}")
+    if it.note:
+        rows.append(f"  - ⚠️ {it.note}")
+    return rows
+
+
+def _route_visit_row(it: TimelineItem, *, anchored: bool = True) -> str:
+    """방문(schedule) 행 — '- HH:MM 📍 이름 (체류 ~HH:MM)'. end 없으면 체류 표기 생략.
+
+    anchored=False면 절대 시각·체류창을 빼고 방문 이름만 낸다(시각 근거 없음).
+    """
+    name = it.title or (it.place.name if it.place is not None and it.place.name else "방문")
+    if not anchored:
+        return f"- 📍 {name}"
+    row = f"- {it.start:%H:%M} 📍 {name}"
+    if it.end is not None:
+        row += f" (체류 ~{it.end:%H:%M})"
+    return row
+
+
+def route_display(
+    timeline: list[TimelineItem],
+    *,
+    lead: str | None,
+    rationale: str | None,
+    alternatives: list[tuple[list[str], int | None]],
+    default_stay_used: bool,
+    show_start_nudge: bool = False,
+    anchored: bool = True,
+    disclaimer: str,
+    attribution: str | None = None,
+) -> str | None:
+    """동선 추천을 호스트가 그대로 출력할 완제품 블록으로(ADR-030). timeline이 비면 None.
+
+    방문(📍)·이동(⏰ 출발·시각 없으면 🚶)을 시간순으로 낸 뒤 '🧭 방문 순서 근거'와 '⚠️ 참고'를 붙인다.
+    마지막 항목이 이동이면(=종료지로 향하는 leg) 그 뒤에 '📍 {종료지} 도착' 행을 덧붙인다. 출발지가
+    없으면(show_start_nudge) 첫 장소까지 이동 계산을 유도하는 💡 넛지를 넣는다(비차단, ADR-021 정신).
+    anchored=False(depart_at·finish_by 미지정)면 절대 시각·체류창을 빼고 순서+구간 소요만 내며, 시각을
+    알려달라는 안내를 붙인다 — 시각은 시각 앵커가 있을 때만(근거 없는 now 날조 회피).
+    모든 수치는 호출부가 넘긴 값 그대로다(재계산 금지). disclaimer·attribution은 인자로 받는다.
+    """
+    if not timeline:
+        return None
+    sections = ["📅 동선 추천"]
+    if lead:
+        sections.append(lead)
+
+    rows: list[str] = []
+    for i, it in enumerate(timeline):
+        if getattr(it.kind, "value", it.kind) == "travel":
+            rows.extend(_route_travel_rows(it, anchored=anchored))
+            if i == len(timeline) - 1:  # 마지막이 이동 = 종료지행 → 도착 표시(end_place)
+                dest = it.place.name if it.place is not None and it.place.name else "도착지"
+                arrive = f"{it.end:%H:%M} " if anchored and it.end is not None else ""
+                rows.append(f"- {arrive}📍 {dest} 도착")
+        else:
+            rows.append(_route_visit_row(it, anchored=anchored))
+    sections.append("\n".join(rows))
+
+    if not anchored:  # 시각 앵커 없음 — 도착·여유 계산은 출발시각이 있어야 성립
+        sections.append("※ 출발 시각을 알려주시면 도착·여유까지 계산해 드려요.")
+
+    if rationale:
+        block = ["🧭 방문 순서 근거", rationale]
+        for names, total in alternatives:
+            suffix = f" · 총 이동 {total}분" if total is not None else ""
+            block.append(f"- 대안: {' → '.join(names)}{suffix}")
+        sections.append("\n".join(block))
+
+    if show_start_nudge:  # 출발지 미제공 — 첫 장소까지 이동 계산 유도(비차단)
+        sections.append("💡 출발지를 알려주시면 첫 장소까지 이동도 계산해요.")
+
+    notes: list[str] = []
+    if default_stay_used and anchored:  # unanchored면 체류창 미표시 → 가정 문구도 생략
+        notes.append("체류 시간을 지정하지 않은 방문은 기본 60분으로 가정했어요.")
+    notes.append(disclaimer)
+    if attribution:  # ODsay ToS 출처 표기 — 마지막 불릿 끝 괄호로 축약
+        notes[-1] = f"{notes[-1]} ({attribution})"
+    sections.append("⚠️ 참고\n" + "\n".join(f"- {b}" for b in notes))
+    return "\n\n".join(sections)
 
 
 def itinerary_display(

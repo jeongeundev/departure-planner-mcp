@@ -188,14 +188,14 @@ lane 레벨은 항상 None. ⓒ 경의중앙 15분 배차가 `checkIntervalTimeO
 절충. 자주 오는 환승은 이제 base만(기존 8→5분)이라 추천이 3분 늦어지지만, 2호선 환승 대기 기댓값
 2.5분은 base가 흡수하므로 근거 있음.
 
-**스키마 불변 → 마감 안전.** 새 필드 없이 기존 `note`(str)와 `buffer_breakdown`(dict[str,int]에
+**스키마 불변 → 재등록 없이 반영.** 새 필드 없이 기존 `note`(str)와 `buffer_breakdown`(dict[str,int]에
 `"headway"` 키 추가)만 재활용 → PlayMCP 출력 스키마 그대로 → 재등록 리스크 없음(발견 8 세마포어와
-함께 KC 재배포만). 덕분에 심사 제출을 막지 않고 fast-follow 가능.
+함께 KC 재배포만).
 
 **스코프.** `plan_departure`만 배차대기 적용. `itinerary`(review_schedule/find_slot)는
 LegInput/GapInput이 배차 데이터를 안 실어 기존 환승 폴백 유지 — 그 도구엔 배차 note도 끄고(버퍼에
 안 넣은 위험만 경고하는 불일치 방지) low_frequency 백업만. 지하철 확정 시간표(B3
-`subwayPathSchedule`)는 실시간 아닌 결정론적 시각이라 별개 — 심사 후 저빈도 지하철에 얹기.
+`subwayPathSchedule`)는 실시간 아닌 결정론적 시각이라 별개 — 후속 과제로 저빈도 지하철에 얹기.
 
 ## 2026-07-03 — PlayMCP AI 채팅 테스트: 발견 11
 
@@ -302,7 +302,7 @@ timing_summary)을 plan_departure에 실어, 세션에 캘린더 도구가 있�
 기록·판정 기준은 `docs/RESEARCH-talkcalendar.md`). **발견 15**: GetEvent 응답은 렌더된 마크다운
 텍스트(제목·기간·반복·AllDay)뿐 — location을 넣어 등록한 일정조차 **장소가 응답에 없다**(REST
 API엔 있음, MCP 래퍼가 축약). 호스트는 대신 **일정 제목에서 place를 추출**해 review_schedule에
-넘긴다("강남역 미팅"→"강남역"). 본선 직접 API 연동의 실증 근거. **발견 16**: 새 채팅에서 "일정
+넘긴다("강남역 미팅"→"강남역"). 직접 API 연동(Calendar-backed 확장)의 실증 근거. **발견 16**: 새 채팅에서 "일정
 정리/브리핑" 발화는 캘린더 도구가 선점하고 우리 도구에 도달하지 않는다 — "언제 출발" 계열
 후속 발화에서만 체이닝 성립(도달 시 시각·end 매핑은 정확, 숫자 왜곡 없음). **발견 17**: 장소
 없는 일정("친구 약속")에 호스트가 **place를 날조**("친구 약속 장소"·"친구")하고, 우리는
@@ -316,7 +316,7 @@ end=도착)의 가치를 실증.
 폴백**(ADR-018) — 제목 추출 place("신도림")가 SW8 후보 단일 군집이면 "신도림역"으로 승격.
 ⓒ description/instructions — 한국어 트리거(일정 정리·브리핑) 병기, 캘린더→events 체이닝 유도,
 place 날조 금지("omit place when unknown — never invent one"). ⓓ **자기완결 display 블록**
-(ADR-019) — 예선 기준을 "단독 사용 완결 브리핑"으로 재설정하며 서버가 📅 브리핑 블록 전체를
+(ADR-019) — 기준을 "단독 사용 완결 브리핑"으로 재설정하며 서버가 📅 브리핑 블록 전체를
 만들어 verbatim 출력 유도. briefing/calendar_suggestion(ADR-017, main 기머지)은 재배포에 동반
 탑재된다. R2 재실측은 단독 시나리오(자연어 일정 나열) 중심으로 진행 예정.
 
@@ -423,3 +423,385 @@ verbatim 출력됐다. 남은 건 표현 문제 3건.
 그 외: 중간 구간 출발 행에 출발지 표기 추가("신도림역 → 강남역" — 기존엔 "출발 → 강남역"),
 "powered by ODsay"는 단독 푸터 대신 참고 마지막 불릿 끝 괄호 축약(ToS 원문 유지). 232 tests
 green, 실 API 스모크에서 목표 포맷 exact 일치 확인.
+
+## 2026-07-07 — C1-4 라이브 스모크: PlayMCP OAuth 인증 완주 (β→γ 실증)
+
+C1-1~C1-3에서 로컬 구현·테스트(319)를 마친 OAuth AS를 `server.py`에 optional 배선하고
+(`feat(server):` 4b86506), cloudflared 터널 + 카카오 콘솔 Redirect URI + PlayMCP OAuth 폼으로
+**라이브 인증 완주**를 실증했다. 로컬 프리체크(익명 회귀 0·무토큰 401·`/.well-known` 200)는
+바로 통과했으나, 라이브에선 두 번 막혔고 서버 로그·진단 미들웨어로 정확한 지점을 잡아 뚫었다.
+
+### 실패 1 — `/authorize` invalid_scope (client에 scope 미등록)
+
+카카오 로그인 화면 전에 우리 `/authorize`가 PlayMCP를 error=invalid_scope로 되돌려보냈다
+("Client was not registered with scope calendar"). 원인: PlayMCP 폼의 Scope=`calendar`가
+`/authorize`에 실려 오는데, SDK `OAuthClientInformationFull.validate_scope`가 **요청 scope ⊆
+client.scope**를 강제한다. 우리 정적 client에 scope를 등록하지 않아(=`None`) 어떤 scope 요청도
+거부됐다. → `KakaoOAuthProvider(client_scopes=…)` 추가로 client에 `calendar`를 등록(`fix(auth):`
+1ccff42). **등록≠강제** — `/mcp`는 여전히 `required_scopes=[]`로 scope를 강제하지 않는다(결정3).
+
+### 실패 2 — `/token` 401 "Invalid client_secret" → 발견 A·B로 규명
+
+카카오 로그인·동의·`/kakao/callback`(카카오 code 교환 200·우리 auth code 발급)까지 통과한 뒤
+`/token`에서 401. TokenHandler의 정상 에러는 400인데 401이라 **client 인증 실패**로 좁혔고,
+값을 로그하지 않는 진단 미들웨어(scratch)로 `/token` 요청/응답을 캡처해 확정했다.
+
+### 발견 A — [교훈] PlayMCP는 client 자격을 Basic 헤더에만 싣는다 → BasicAuthFormMiddleware 필수 실증
+
+진단 캡처: `auth-scheme=Basic`, body-fields=`[grant_type, code, redirect_uri, code_verifier,
+resource]` — **client_id·client_secret이 body엔 없고 Basic 헤더에만** 있었다. SDK 1.28.1
+`ClientAuthenticator`는 (a) `client_id`를 **form body에서** 무조건 읽고(없으면 "Missing
+client_id"), (b) `client_secret_post` client는 secret도 body에서 읽는다. 즉 PlayMCP의 Basic-only
+전송은 SDK가 그대로는 절대 통과시키지 못한다 — `BasicAuthFormMiddleware`가 Basic을 form으로
+투영해야만 client_id가 body에 생겨 인증이 성립한다. **ADR-026 ⓓ의 설계가 라이브에서 필수임이
+실증**됐다(미들웨어 없으면 "Missing client_id"로 즉사). 참고로 SDK엔 `client_secret_basic`
+경로도 있으나, 그 경로조차 `client_id`는 body에서 요구하므로 미들웨어는 어느 방식이든 필요하다.
+
+### 발견 B — [주의] 세 주체·두 client_secret 혼동 (γ 구조의 실사용 함정)
+
+401의 실제 값 불일치를 값 미로그 비교(길이·매치 booleans)로 확정: PlayMCP 폼에 입력된 secret이
+**32자**인데 서버 등록값(`MCP_OAUTH_CLIENT_SECRET`)은 **43자**였다 — 사용자가 `.env`에서
+**`KAKAO_CLIENT_SECRET`(32자)을 잘못 복사**해 넣은 것. γ 구조엔 client_secret이 **둘**이고 역할이
+다르다: ⓐ **우리 서버↔카카오**(우리가 카카오의 client) = `KAKAO_CLIENT_SECRET` — 서버가 내부에서
+카카오 code 교환에 씀(로그의 `POST kauth.kakao.com/oauth/token 200`). ⓑ **PlayMCP↔우리 서버**
+(우리가 PlayMCP에게 AS) = `MCP_OAUTH_CLIENT_SECRET` — **PlayMCP 폼에 넣을 값**. 카카오를 폼에
+직접 넣던 β와 달리 γ는 "PlayMCP가 우리를 상대로 인증"하므로 폼엔 **우리 secret**이 들어가야 한다.
+이름이 둘 다 "client secret"이라 실사용에서 헷갈리기 쉬운 지점 — 문서·안내에서 명시할 것.
+
+### 완주 검증 + teardown
+
+올바른 `MCP_OAUTH_CLIENT_SECRET` 입력 후: `/token` **200**(진단: `sec_match=True`, body redacted) →
+PlayMCP "인증 완료". 서버측 재확인 — 무토큰 `/mcp` 401 / 자체 발급 유효 Bearer `/mcp` 200(initialize
+통과 = `load_access_token` 검증) · UserStore `kakao_tokens` 1행(10자리 회원번호=subject) · access/
+refresh 둘 다 **Fernet 암호문**(`gAAAAA…`, 복호 왕복 OK, 평문 부재)·scopes=`talk_calendar`. teardown
+완료: PlayMCP 임시 등록 제거 · 카카오 콘솔 임시 Redirect URI 제거 · 테스트계정 앱 연결 해제(카카오
+토큰 원본 무효화) · 터널/서버 종료 · 개발용 SQLite DB 삭제 · `.env` 터널 종속 OAuth 키 정리(실키 4종
+보존, 다음 실행 익명). 진단 스크립트·터널 로그는 비커밋(scratch). **B→γ 전환의 라이브 종결.**
+
+## 2026-07-07 — C2 라이브 스모크: 톡캘린더 read — **kapi는 "서비스가 만든 일정"만 상세 공개** (읽기 전제 붕괴)
+
+**목표**: OAuth 인증(C1-4 완주 재현) 후 `review_schedule`(events 없이)로 톡캘린더 이벤트 자동 공급 → 타임라인. 검증 A(date 없이 오늘)/B(date=지정일)/C(좌표 유무). 인증·토큰 저장은 재확인 PASS(회원번호 `4977944420`·access/refresh Fernet 암호문·평문 부재·scopes=`talk_calendar`).
+
+**발견 C2 — [치명] kapi 목록(list)은 "우리 앱이 만든 일정 + 구독 공개 캘린더"에만 풀 필드(id·title·location)를 주고, 그 외(사용자·타 서비스 생성)는 `time` 필드만 준다(id조차 없음).** 카카오 공식 문서 verbatim(목록 조회 EventBrief 응답): *"서비스에서 만든 일정이 아닌 경우 `time` 필드만 응답에 포함."* 생성주체 기준이라 **scope로 못 바꾼다.**
+
+**정밀 교정(재검증 2026-07-07)**: 이 제약은 **목록(list)에 문서 명시**돼 있고, **상세(get_event)엔 소유권 제약이 문서에 없다**(초기 서술의 "상세도 제한"은 추정 오류 — 정정). 단 **무의미**하다: 목록이 non-service 이벤트의 **id를 안 주므로 get_event(event_id 필수)를 호출할 방법 자체가 없다**. 라이브 재확인 — 7/8 사용자 이벤트 4건 모두 list raw = `{"time":{…}}`(id 없음) → get_event 불가; 구독 `G2:T1`(id 있음)은 get_event 200이나 location=null. **문제는 "좌표 미등록"이 아니라 "내용 자체 은닉"이다** — 텍스트 장소('신도림')를 등록해도 우리 앱엔 안 온다(데이터 미등록 아님). **반례로 메커니즘 자체는 정상 확인**: 우리 앱이 좌표 없이 `location:{name:"신도림"}`만으로 생성한 이벤트는 get_event가 `{"name":"신도림"}`을 문자열로 돌려준다(→ 지오코딩 가능). 즉 **텍스트→지오코딩 경로는 읽을 수 있는(우리 생성/구독) 이벤트엔 성립, 사용자 본인 이벤트는 읽기 자체가 불가**.
+
+**출처 3중 확정(문구·위치·권한 여부, 2026-07-07)**: ⓐ **문서 verbatim** — 목록 조회 EventBrief 응답 표 앞 note: *"서비스에서 만든 일정이 아닌 경우 `time` 필드만 응답에 포함"*(`developers.kakao.com/docs/ko/talkcalendar/rest-api`). ⓑ **스코프/권한으로 안 풀림** — 문서에 이 제약을 푸는 권한·동의항목·비즈앱·상위 스코프 언급 **없음**. ⓒ **카카오 스태프 공식 확답**(devtalk `id-title/131156`, 동일 증상 질문에 tim.l): **의도된 설계(프라이버시)** — *"개인정보 보호관점에서 API로 자체 등록한 정보가 아닌 UI에서 등록한 정보를 조회하는 것은 문제가 있다고 판단되어"*, **우회 없음·영구** — *"아쉽지만, API를 통해서만 처리하고 API를 통해서 조회하도록 사용 부탁드립니다."* ⇒ 초기 추정이 아니라 **문서+웹검색+카카오 스태프 3중 일치의 확정 사실**이며, **카카오 권장 패턴("API로 만들고 API로 읽어라")이 곧 Option B**다.
+
+실측(라이브 원 JSON):
+- **검증 A(7/7, date 없이)** → `need_events`. 원 kapi 3건 = travel block 2(우리 API 생성 `created_by:…-mcp`·`type:travel_block`, 풀 필드 → 소스가 되먹임 방지로 제외) + **bare-time 1**(`{"time":{…}}`, id·title 없음 → 상세 조회·식별 불가라 client가 skip). → 오늘 실 일정 0.
+- **검증 B(date=2026-07-08)** → `ok` **1건**, 근데 그건 구독 캘린더 **"G2 : T1"(type `SUBSCRIBE`, T1 esports)** — location 없어 일정만 표시. **date=2026-07-09** → `need_events`. ⇒ **date 파라미터는 정상 라우팅**(그 날짜 창 조회), 다만 사용자 본인 일정은 time-only라 안 읽힘.
+- **검증 C(좌표)** → 읽을 수 있었던 어떤 이벤트에도 좌표 없음: 사용자 일정=내용 자체 부재(time만), 우리 생성 travel block=`location.name`만(lat/lon 없음), 구독분=location 없음.
+- **폴백 증명(엔진 정상)** → 명시 `events`(신림역·판교역, **좌표 없이 장소명만**)+`start_from` → 라이브 지오코딩→ODsay 경로→이동 타임라인 성공: *"16:15 🚶 신림역 → 판교역 (지하철 37분 · 여유 8분) / 경로: 신림-[2호선]-강남-[신분당선]-판교"*. **엔진·지오코딩·이동계산은 정상, 캘린더-읽기 공급만 막힘.**
+
+**MCP 등록분 명시(측정 조건)**: 이번 테스트 일정은 **손으로 앱에서 장소를 찍은 게 아니라 별개 톡캘린더 MCP(다른 카카오 앱)로 등록**한 것이다. 우리 앱 기준 "타 서비스 생성"이라 time-only가 되는 것이며, **실사용자가 앱에서 장소를 검색·선택한 경우도 문서상 동일**(우리 서비스 생성이 아니므로 time만) — 즉 두 경우 모두 우리 앱은 사용자 일정 상세를 못 읽는다. 검증 C의 "좌표 X"는 그래서 좌표 유무 이전에 **일정 내용 접근 자체가 불가**한 문제다.
+
+**함의(설계 분기)**: ADR-024/025의 티어1("톡캘린더 REST 읽어 하루 정리") 전제가 kapi 정책으로 막힌다. `RESEARCH-talkcalendar.md §6`의 "톡캘린더 REST = 장소·좌표 포함"은 **앱 생성 일정 기준의 오판**(→ 정정 필요). C2 코드(client/source/wiring, **366 green**·계약대로 동작)는 겨냥한 use case(사용자 캘린더 자동 읽기)엔 무력하나, **우리가 만든 travel block 되읽기(Phase D sync)·구독 캘린더 읽기**엔 그대로 유효. 방향(A: manual 티어0 유지·자동 read 폐기 / B: write 중심 피벗 — 우리가 만든 일정은 우리가 읽을 수 있음 / C: 재조사) 결정은 사용자 몫으로 보류. **읽기 자동화의 라이브 반증.**
+
+**후속 원샷(비대화형, 저장 토큰으로 `KakaoTalkCalendarClient` 직접 — 터널·PlayMCP 불요, OAuth는 C1-4 증명)**: ⓐ **read 파싱 확인** — client가 실 kapi를 정확히 파싱(7/7: 우리 생성 travel block 2건 `place=신도림역·coords=None`, 7/8: 구독 `G2:T1·place=None`, 7/9: 0건 — 사용자 MCP 등록분은 time-only라 전부 skip). ⓑ **write 검증 PASS(Option B 실현성 실증)** — 우리 앱으로 `POST /v2/api/calendar/create/event`(location{name·address·lat/lon} 명시) → **200·event_id** → 되읽기 시 **좌표 round-trip 성공**(`lat=37.4979·lon=127.0276`, client도 동일 파싱) → `DELETE` 200 정리(테스트 이벤트 잔존 없음). **우리가 만든 일정은 좌표까지 완전 read/write 가능**(talk_calendar 단일 스코프가 조회·생성·삭제 모두 커버). ⓒ **MCP 등록분 caveat(사용자 명시 요청)**: 이번 사용자 테스트 일정은 손으로 앱에서 장소를 찍은 게 아니라 **톡캘린더 MCP(타 앱)로 등록**한 것 → 우리 앱엔 time-only. 위 좌표 round-trip은 **우리 앱이 명시 좌표로 만든 일정** 기준이며, **실사용자가 앱에서 장소를 검색·선택한 일정은 우리가 아예 못 읽는다**(문서: 서비스 생성 아니면 time만) — 실사용자 앱 등록분과 결과가 다를 수 있음을 명시한다. **결론: 읽기=우리 생성분·구독분만 / 쓰기=우리 생성분 좌표까지 OK ⇒ Option B(write 중심) 기술 실현성 확인.**
+
+## 2026-07-07 — Phase D 착수 전 4결정 확정 + 문서조회로 라이브 범위 축소 (D0, 코드 0)
+
+방향 B(ADR-027)로 write가 핵심 경로가 된 뒤 Phase D 착수 승인 시점에, 열린 4결정(① 우리
+생성분 식별·배치 / ② `create_calendar_event` 필드 계약 / ③ time-only 미등록 일정 처리 /
+④ `sync_travel_blocks` 멱등)을 사용자와 확정했다(ADR-028). 관건은 ①·④가 **미실측 API에
+걸리는가**였다 — C2 교훈("미실측 API에 구현을 걸지 않는다")을 지키려면 실측이 선행돼야 했다.
+
+**라이브보다 문서를 먼저** 뒀다(부작용 0). kakao REST 공식 문서 조회로 미측정 4항목 중 3항목이
+바로 해소됐다: ⓐ **① 서브캘린더는 이미 OAuth 스모크 #6(7/6)에서 라이브 PASS**(create/calendar→
+event 귀속→calendar_id echo→delete round-trip) — 재측정 불요. get-or-create도 문서로 해결
+(Calendar `name`은 "생성 시 입력한 값만 응답 포함" → 이름 붙여 만들면 `GET /calendars`가 name
+echo → 이름 매칭 가능). ⓑ **③ time-only**: EventBrief `time`={start_at,end_at,time_zone?,
+all_day,lunar} → time-only도 start/end가 있어 busy block 구성 가능. ⓒ **reminders**=
+`Integer[]`(분단위·5분 간격·최대 2). ⓓ **④ update**: `POST /v2/api/calendar/update/event/host`
+(`event_id` 필수 = update-in-place 문서상 지원)는 **존재하나 런타임 동작(event_id 보존·reminders
+생존)은 문서가 보장 안 함** → 유일하게 남은 미실측.
+
+**결정 ④ = B(delete+create 보장, update는 D6 확정 최적화).** 남은 미실측(update 런타임)에
+D2~D5 구현을 걸지 않는다 — **스모크 #6에서 검증된 delete+create를 유일 보장 갱신 경로**로 두고
+D2~D5를 완결(update 가정 금지), update-in-place는 플래그(기본 off) 최적화로만 넣고 **D6 라이브
+E2E에서 round-trip 실측 후** 켠다. 이로써 **라이브를 D6 한 번으로 합쳐** D0 토큰 재확보 사이클
+(콘솔 임시 Redirect URI + 재로그인)을 생략하고 D1(로컬 TDD)부터 자율 진행한다. 브랜치는 마감
+임박으로 스택 전략 — C2(`feat/talk-calendar-read`) 위에 `feat/calendar-write-tools`(main 분기
+안 함, 머지는 대회 후). D0는 문서 커밋만(이 서사 + ADR-028 + PROGRESS/ARCHITECTURE + DEPLOY
+메모: 프로덕션 UserStore = Supabase vs KC 관리형 DB 비교 후 확정, Fernet·삭제 정책 유지).
+
+## 2026-07-08 — D6 Track1 라이브 스모크: kapi write E2E — **update round-trip PASS → 플래그 on**
+
+**목표**: Phase D(쓰기 2도구) 로컬 구현(D1~D5, 413 green) 후 남은 라이브 실측. **write 측정은
+저장 토큰만 있으면 되고 PlayMCP 루프 불요**(C2 후속 원샷 선례) → **Track1(kapi write, 코드 게이트)
+과 Track2(PlayMCP 재등록, 외부·심사 게이트)를 분리**해 심사 리드타임과 무관하게 지금 측정. 계정=
+본인(4977944420) + 전용 **[TEST] 서브캘린더** 격리. 토큰=**경량 direct-kakao 1회**(콘솔 Redirect URI
+1개 + 로그인, 터널·PlayMCP 없음). 실 `KakaoTalkCalendarClient/Source`를 라이브 토큰으로 구동
+(`_resolve_access`만 override — 멱등/get-or-create/delete+create 로직은 실코드 그대로). 스크립트는
+scratch(비커밋), 토큰·시크릿 원문 미기록.
+
+**측정 결과(5항목 전부 PASS)**:
+- ① **서브캘린더 get-or-create 멱등** — `_travel_calendar_id` 2회 동일 id(2번째는 이름 매칭 재사용, 생성 0).
+- ② **create round-trip** — 좌표(`lat=37.3948·lon=127.1112`) 왕복 정상 / name-only는 이름만·좌표 None(설계대로).
+- ③ **sync 멱등/갱신/제외** — run1 created=2 → run2 **skipped=2(write 0)** → run3(block1 sig 변경) **updated=1(delete+create)**·skipped=1 / `fetch_events` 되먹임 travel block **0건** 제외.
+- ④ **update 게이트(B-결정)** — `update/event/host` round-trip: 반환 event_id == 입력 id(**보존**), 갱신 후 `reminders=[10]` **생존**, title 갱신 확인 → **PASS**. ADR-028 ④의 유일한 미실측 항목 해소.
+- ⑤ **병합 dedup** — 등록분 되읽기 + manual 병합에서 제목+시작 완전중복 **1건으로 dedup**.
+- **teardown** — delete/event×3 + delete/calendar×1 → 서브캘린더·[TEST] 이벤트 잔존 **0**, 스크래치 토큰 파일 제거.
+
+**코드 반영(로컬 TDD, Track2와 별개)**: ④ PASS로 **update-in-place 플래그 on**. `KakaoTalkCalendarSource(update_in_place=…)`
+추가, `create_auth_wiring`에서 `True`(프로덕션 on). sig 변경 갱신은 **update-in-place 주경로**(event_id·
+reminders 보존·알림 리셋 회피), **delete+create는 폴백** — update가 **`KakaoTalkCalendarError`(kapi 4xx —
+event 없음·host 불일치 등)일 때만** 강등(일시·프로그래밍 예외는 전파 = 무차별 catch 회피, 폴백 delete는
+not-found 관용). 플래그 off는 기존 delete+create 보장 경로 존치. 신규 테스트 4종(update-in-place·kakao
+에러 폴백·not-found 관용·비도메인 예외 전파) → **417 green**·ruff clean. **Track2(PlayMCP 재등록)는 미진행.**
+
+---
+
+## 2026-07-08 — 프로덕션 UserStore 백엔드 확정 (A1, ADR-029): Supabase Postgres 서울
+
+**문제**: DEPLOY 게이트에 "프로덕션 UserStore 백엔드 = Supabase vs KC 관리형 DB 비교 후 확정"이 미결로
+이월돼 있었다(ADR-026 ⓕ·028). `SqliteUserStore`는 개발용(컨테이너 FS라 재배포마다 소실·replica 비공유)
+이라 실배포엔 못 쓴다. 3갈래 리서치(저장소 요구·KakaoCloud 문서·Supabase)로 결정을 좁혔다.
+
+**규명 1 — 배포 채널 혼동 해소.** "KC 볼륨 없음·런타임 env 주입 불가"는 확정 사실이 아니었다. KakaoCloud
+**퍼블릭 클라우드 본체**(K8s Engine)는 PVC·env 주입·Secrets Manager/KMS를 모두 지원한다(문서 확인). 다만
+실제 배포 채널은 **PlayMCP in KC(카카오 무상 MCP 호스팅)**로 본체와 별개이고, 그 콘솔에서 런타임 env·볼륨
+필드가 관측되지 않은 것이 제약의 실체다(V1로 재실측 예정). Cloud Run류 서버리스 컨테이너는 KakaoCloud에
+없다.
+
+**규명 2 — 후보 탈락.** Neon = 서울 리전 없음(즉시 탈락, R4). KC 관리형 PG = 최소 월 ~17.9만 원(5×+)·
+VPC 격리라 무상 채널에서 도달 가능한지 미검증·at-rest 암호화 문서 미확인. SQLite+Litestream = 볼륨·
+restore-on-boot 전제인데 채널에 볼륨이 없어 성립 불가. Supabase만 서울 리전·재배포 생존·공유 저장소·
+실측 가능 경로를 모두 만족.
+
+**규명 3 — Free 티어 함정 + 전제 정정.** Supabase Free는 ~1주 무활동 시 프로젝트를 일시정지한다. 그런데
+DB는 로그인 때만이 아니라 **인증된 매 tool 호출 경로**에 있다(subject→카카오 토큰 조회→kapi, ADR-026 ⓒ).
+즉 pause는 로그인 장애가 아니라 **authed 전면 장애** → 가용성이 백업보다 앞선다. 베타엔 Free+외부 keep-alive
+cron, 공개 시 Pro($25/mo·no-pause)로 확정.
+
+**핵심 재정의 — PII 위치 기준.** "카카오 안 vs 제3자"가 아니라 **"누가 평문에 도달 가능한가"**로 바꿨다.
+현재 저장 = 카카오 회원번호 subject + **Fernet 암호문** access/refresh 토큰(집주소 등은 future opt-in으로
+아직 미저장). 키가 이미지에 있는 한 평문 도달 집합 = {카카오, GitHub(ghcr)}로, **KC 관리형 DB를 골라도
+동일**하다. Supabase는 암호문만 보는 보관자 1곳 추가일 뿐 — **DB엔 평문이 도달하지 않는다**(ciphertext-only
+persistence). 저장 토큰은 카카오가 발급한 값이라 카카오엔 신규 노출도 아니다. Fernet 유지 + 처리위탁 공개로
+수용, 국외이전 분류는 법률 쟁점으로 기록만.
+
+**결정(ADR-029)**: Supabase Postgres 서울 + **Supavisor 세션 풀러(IPv4·asyncpg 무설정)** + 전용 `userstore`
+스키마/롤 + timestamptz. 어댑터 = `PostgresUserStore`(asyncpg), `USERSTORE_DB_URL` 토글로 SqliteUserStore
+병존 + fail-fast(OAuth on·URL 미설정 시 기동 거부). egress(5432/6543) 미검증이라 **어댑터 구현은 로컬
+Postgres로 선행하되 프로덕션 사용은 V2·V3·V5 게이트 뒤**로 한정하고, egress 차단 대비 **Plan B(PostgREST
+443 경유 `HttpUserStore`)**를 사전 확정했다. C2 교훈("미실측에 구현을 걸지 않는다")·ADR-028 ④ 패턴(결정+
+게이트+사전 폴백)의 계승이다. **이번 P0 = 문서 정렬만(코드·pyproject·CI 변경 0)** — 어댑터 구현(P1)은 별도
+계획 승인 후.
+
+---
+
+## 2026-07-08 — V2 egress 실측: KC 컨테이너 → Supabase 풀러/REST 도달성 (ADR-029 V2 PASS)
+
+ADR-029는 Supabase를 프로덕션 UserStore로 **지금 결정**하되 프로덕션 투입은 egress 실측 게이트(V2/V3/V5)
+뒤로 묶었다. 그 V2를 실측했다. **핵심 함정을 먼저 못박자면 — 로컬에서 풀러 5432/6543·443이 다 열린다는 건
+DSN이 유효하다는 증명일 뿐, KC 배포 컨테이너의 아웃바운드를 증명하지 못한다**(Track A ≠ Track B). 그래서
+"KC 안에서 재는" 프로브가 필요했다.
+
+**방식 — throwaway 프로브.** 최종 배포가 아니라 일회성 확인이라, 앱 이미지 파이프라인(amd64 buildx →
+sandbox-off로 ghcr push → private 자격증명 → `:latest` 캐시)을 통째로 우회했다. 표준 라이브러리만 쓰는
+`probe.py`(TCP connect + Postgres SSLRequest `S` 확인 / HTTPS GET)를 **시크릿 0**(공개값만 하드코딩: 풀러
+host·project ref·port)으로 짜고, public GitHub repo(`jeongeundev/kc-egress-probe`)에 텍스트 2파일만 올려
+**PlayMCP in KC Git 소스 빌드**로 배포했다. 결과는 콘솔에 로그 뷰가 없어 HTTP `GET`으로 회수하도록 설계
+(기동 즉시 바인딩 + 측정은 백그라운드 스레드 → Knative readiness 통과).
+
+**함정 실현 — cold-start egress 갭.** 첫 `GET`은 **3종 모두 실패**했다: 6543/5432 = `ConnectionRefusedError`,
+443 = `URLError`. 여기서 "egress 차단"으로 단정할 뻔했으나 앞뒤가 안 맞았다 — 프로덕션 앱은 KC에서 ODsay·
+Kakao·KMA를 **443으로 정상 호출**하므로 443 아웃바운드 자체는 열려 있다. 게다가 `ConnectionRefusedError`는
+타임아웃(방화벽 드롭)이 아니라 **DNS는 풀렸고 TCP가 능동 거부(RST)** 된 것. 컨테이너가 지금은 warm이니
+`/rerun`(동기 재측정)을 때렸더니 **3종 모두 reachable**로 뒤집혔다. 즉 첫 all-fail은 **기동 직후 KC egress
+네트워킹(NAT/메시)이 준비되기 전에 백그라운드 스레드가 측정한 아티팩트**였다. warm 5회 연속 재측정도 전부
+reachable(connect RTT p50 ≈ 6543:5ms / 5432:5ms / 443:23ms, 첫 connect만 130~450ms 웜업 스파이크) —
+서울↔서울 intra-region다운 수 ms.
+
+**판정 = V2 PASS.** 6543/5432 도달 → **1순위(Supavisor 세션 모드 5432 직결·asyncpg 무설정) 채택**, 6543
+transaction은 슬롯 소진 시 폴백(ADR-029 ⓑ·`store_postgres.py` 현행 그대로). 443도 도달하나 **Plan B(PostgREST
+443)는 불필요**. `SELECT 1` 인증 쿼리 RTT는 DSN·비번이 필요해 이 no-secret 프로브 범위 밖 → **V3/V5(자격증명
+단계)로 이월**. 겸사겸사 **V1 콘솔 재실측**도 확정: 무상 채널 등록 화면에 런타임 env 필드·시크릿 주입·볼륨·
+stdout 로그 뷰가 **모두 없음** → ⓕ는 키 **굽기·private 이미지** 현행 유지(런타임 주입 전환 불가).
+
+**앱에 남긴 실질 함의(신규).** cold-start egress 갭 → `PostgresUserStore` 풀을 **기동/import 시점에 eager
+connect하면 첫 요청이 깨질 수 있다.** asyncpg 지연 연결 + 재시도로 두거나 readiness 이후 첫 연결이 되게 해야
+안전하다. 무상태 읽기 앱(V1)엔 없던, DB 도입으로 새로 생긴 리스크다. 프로브 repo·KC 서비스는 측정 후 teardown.
+
+
+## 2026-07-08 — E1-5 라이브 스모크: plan_route_schedule 실 ODsay — N=3/N=6 PASS(wave pacing으로 429 해소)
+
+Phase E1(`plan_route_schedule`) 코드 완결(E1-0~E1-4, 480 green) 후 실 ODsay/Kakao로 라이브 검증.
+쿼터 보호: 시나리오당 정확히 1회(N=3 일반 1회 + N=6+start/end 최악 1회), 반복 튜닝 없음. throwaway
+계측 스크립트(비커밋)로 ODsay 호출 수·전체/matrix 단계 latency·순서·rationale을 측정했다.
+
+### N=3 일반 (성수역·여의도역·잠실역, 앵커 없음) — **PASS**
+
+- `status=ok`, `visit_order=['잠실역','성수역','여의도역']`, `total_travel_min=50`(feasible).
+- `rationale`: "검토한 순서 3개 중 총 이동 50분으로 가장 짧아요 (차선 51분)." — 차선과 1분 차이라
+  큐레이션이 촘촘함을 확인(alternatives 51·52분). display 블록 verbatim 정상.
+- **ODsay 호출 5콜**(고유 좌표쌍 5) · **matrix 종료 후 timeline 추가 호출 0**(설계 불변식 라이브 재확인).
+- 전체 latency **3724ms** / **matrix 단계 530ms** / geocode+체이닝 3194ms. ODsay 콜 latency p50 297·p95 528ms.
+- **관찰(cold-start).** 전체 3.7s 중 매트릭스는 530ms뿐이고 **geocoding이 ~3.2s를 먹었다** — fresh 프로세스의
+  cold TLS 핸드셰이크 + 역명별 SW8 재질의(ADR-022) 왕복이 겹친 값. warm(메모이즈·커넥션 재사용)이면 지오코딩
+  ~85ms(ADR-011 실측)이라 sub-1s로 떨어진다. 즉 3.7s는 **cold-start 아티팩트**지 정상 상태 지연이 아니다
+  (ADR-003/029 cold-start 리스크 계열). p99 3s 판정은 warm 실측이 필요.
+
+### N=6 + start + end 최악 (6방문+신도림역+서울역) — **ODsay 429로 하드 실패(재현적)**
+
+- 단일 `plan_route_schedule` 호출이 매트릭스에서 **최대 15콜(예산 16 이내)을 세마포어 4로 버스트** 발사 →
+  ODsay 무료 Basic이 **`ODsay API error 429: Too Many Requests`(응답 봉투 레벨)** 반환. 시나리오를 30s 격리해
+  단일 호출 worst case로 측정해도 **재현**됐다(연속 실행 아티팩트 아님).
+- **이건 발견 8(2026-07-02, "부하 시 ODsay 429로 하드 실패")의 증폭이다.** 발견 8 결론 = 세마포어(4)는 순간
+  버스트를 줄이나 무료 Basic의 **rate limit(시간당/짧은창 총량)** 은 안 푼다(KC 24콜 실측 라운드2·3 각 429=3).
+  `review_schedule`은 단일 호출 fan-out이 보통 ~3구간이라 여유 있었지만, **`plan_route_schedule` N=6은 단일
+  호출 15콜로 전 도구 중 fan-out 최대** → rate limit을 단발로 넘긴다. 게다가 이 429는 **HTTP 429가 아니라
+  응답 봉투 code=429**라 `_get`의 재시도(ADR-010, HTTP status 기준)를 타지 않고 즉시 전파된다.
+- **완화 옵션(미결정·설계 분기 → 사용자 판단):** ⓐ 매트릭스 예산 축소(K=2 또는 `MAX_MATRIX_CALLS`↓)로 N=6
+  콜 수를 rate limit 아래로 ⓑ 봉투-429 백오프 재시도 추가(ADR-010을 봉투 code로 확장) ⓒ 매트릭스 fan-out을
+  세마포어보다 강하게 스로틀(웨이브 간 간격) ⓓ 부분 실패 degrade(일부 leg 429 시 경고 후 진행, 발견 8 v1.2
+  예고). ⓐ가 가장 단순하나 순서 품질과 트레이드오프. **E1은 코드 완결·N=3 검증까지, N=6 rate-limit 대응은
+  별도 결정으로 이월**(ADR-030 트레이드오프 ⓒ 갱신).
+
+### 해결 — wave pacing(burst 축소)으로 N=6 429 제거 (사용자 지시: 호출 수 축소보다 burst 축소 우선)
+
+세마포어(OdsayClient 동시성 4) **위 레이어**인 `DeparturePlanner.matrix_legs`에 **wave pacing** 도입
+(`matrix_wave_size`·`matrix_pace_seconds`·주입 sleep) — 고유 좌표쌍을 wave_size 단위 웨이브로 나눠
+웨이브 안은 병렬, 웨이브 사이엔 간격(1.5s). matrix_legs는 `plan_route_schedule` 전용이라 review 등 기존
+도구 무영향. 라이브 2차 재실행으로 파라미터를 실측 보정:
+
+- **wave_size=8**(발견 8 KC "8콜 OK" 경험치) → **여전히 429.** 로컬에서는 **첫 웨이브 8콜 자체가 초과**
+  (N=3 5콜은 통과 → 임계 5~8 사이). pacing이 발동할 기회 전에 첫 버스트가 걸림.
+- **wave_size=4**(세마포어 폭 정렬 · 관측 안전버스트 5 아래) → **N=6 PASS.** 15콜을 4웨이브(4+4+4+3)·pace 3회로
+  분산 → 429 소멸. `visit_order` 6곳 정상, timeline 13·calendar_suggestions 6, **timeline 추가 호출 0**(15콜=15).
+  matrix 단계 6178ms(pace 3×1.5s 포함)·전체 9432ms — **burst 축소는 latency와 트레이드오프**(warm에서도 N=6은
+  p99 3s 초과). 호출 수 축소(`MAX_MATRIX_CALLS`↓)는 **아직 불필요**(burst 축소로 해소) — 필요 시 후속.
+
+### 부수 발견 — 첫 leg 거짓 '과거' (실 클럭 이중 read)
+
+N=6 라이브가 `feasible=False` + 첫 leg "추천 출발 시각이 이미 지났어요" 오탐을 냈다. 원인 = `depart_eff`(기본
+`_clock()`)와 `now`(`_clock()`)를 **각각 읽어** 실 클럭이 그 사이 수 µs 진행 → `depart_eff < now` → chain의
+과거 판정 발동. **고정 클럭 테스트엔 두 값이 같아 안 잡힘**(라이브서만 발현). `now`를 한 번 읽어 depart 기본값
+재사용으로 수정(`fix(service)`), advancing-clock 회귀 테스트 추가.
+
+### 종합
+
+- ODsay 총 소모 = **20콜**(N=3 5 + N=6 15, wave_size=4 재실행). 콜 latency p50 150·p95 508·max 566ms.
+- **N=3·N=6 둘 다 PASS**(wave_size=4). timeline 추가 호출 0·콜 예산 트리밍(≤16) 라이브 재확인. 483 green·ruff clean.
+- 스크립트는 스크래치패드 격리·비커밋(라이브 검증 안전 규칙). 토큰·키 미기록.
+- **미결(관찰 이월):** N=6 latency(~9.4s, pace+cold-start) — warm 실측 + pace/wave 재튜닝 or `MAX_MATRIX_CALLS`↓ 검토.
+
+## 2026-07-08 — D6 Track2 게이트: `plan_route_schedule` warm latency 재튜닝 (`MAX_MATRIX_CALLS` 16→8)
+
+배포(D6 Track2 PlayMCP 재등록) 전 tool contract/UX audit + 최종 게이트 확인. 정적 게이트(pytest 491·ruff
+clean·익명 6/auth 8 도구·계약 drift 0)는 통과했으나, **관찰 이월했던 N=6 latency가 게이트 블로커로 표면화**.
+
+### 실측 — cold-start 제외, warm process, 서로소 fresh 좌표쌍
+
+프로세스 예열(warm-up 1회 discard로 TLS/httpx 풀) 후, run마다 다른 좌표쌍(raw 캐시 마스킹 방지)으로 측정:
+- **N=3**: 5/5 ok, mean 2.38s·max 2.55s → **p99 3s 통과**.
+- **N=6**: 4/4 ok, **4.59·4.67·4.80·7.83s (mean 5.47·max 7.83)** → **p99 3s 실패**. 부수로 `용산역`·`교대역`은 전국
+  중복명이라 unresolved 되묻기(0.1s, 올바른 계약 동작).
+- avg 100ms는 전 도구 미달(라이브 4~15콜) = 기존 수용 리스크 → 결정 축은 하드 요건 p99 3s.
+
+### 근본 원인 = wave pacing 바닥값
+
+pacing = `(ceil(실측간선/wave_size=4) − 1) × 1.5s`. `edge_union`은 top-1을 예산 무관 항상 전량 포함
+(`routing.py` `if idx > 0`). 예산 16 → N=6 유향 간선 합집합 15 → 4웨이브 → **4.5s pacing 바닥** → 3s 초과 구조적.
+
+### 재튜닝 결정 = `MAX_MATRIX_CALLS` 16→8 (pace/wave 불변)
+
+**pace(1.5s)·wave_size(4)는 안 건드림** — 좁히면 429 재발(봉투 429는 ADR-010 재시도 안 타 즉시 하드 실패).
+대신 **예산 16→8**: 실측 간선을 top-1(5)~8로 줄여 **웨이브 4→2**(pacing 4.5s→1.5s). 콜 수도 15→5로 429 여유
+동반. **주입 파라미터화**(`TripService(route_max_matrix_calls=8)`·하드코딩 금지) — 값은 실측 확정.
+
+**설계 판단 — 8이 6을 지배**: N=6 top-1(앵커 시 최대 7간선)이 항상 포함돼 예산 5~8 모두 2웨이브(동일 pacing).
+6은 pacing 동일한데 top-2 예산만 없애 순서 최적성만 나빠짐 → 사용자 폴백 "8 안 되면 6"을 반증하고 8 확정.
+
+### 재측정 (repo 무변경 몽키패치) — 8 확정
+
+`app.service._ROUTE_MAX_MATRIX_CALLS = 8` 몽키패치(service가 호출 시점 모듈 전역 read) + `OdsayClient.search_routes`
+콜 카운트 래핑, warm N=6 × 4 fresh 세트:
+- **mean 2.36s·p95/max 2.55s·min 2.17s·콜 5/run·4/4 ≤3s → PASS**(기존 16=4.6~7.8s FAIL 대비 ~2.4s 개선, 예측한
+  2웨이브 제거와 일치).
+- **tradeoff(문서 명시)**: N=6 앵커 무 top-1이 5간선이라 예산 8은 사실상 **top-1만 실측**(top-2/3 재랭킹 생략).
+  top-1(하버사인 최적)은 항상 보존되나 N=6 실측 재랭킹은 haversine에 의존 = 수용된 "대안 평가만 축소"의 최대치.
+  실증: 동일 세트가 예산 16(travel 95분)·8(95분) 동일 순서 — 이 케이스는 top-1이 이미 최적이라 품질 손실 0.
+
+### 코드 반영 (TDD)
+
+`app/service.py:279` 상수 16→8 + `TripService.__init__(route_max_matrix_calls=…)` 배선 + edge_union 호출부
+`self._route_max_matrix_calls` 사용. 테스트: N=6 예산 증명 ≤16→≤8 갱신 + 주입 테스트(예산 16>8 실측 간선 증명)
+추가. **492 green·ruff clean·계약 drift 0**(inputSchema/description/annotations 불변 — 내부 상수). pace/wave 불변.
+측정 스크립트 3종은 스크래치패드 격리·비커밋(라이브 검증 안전 규칙).
+
+## 2026-07-08 — D6 Track2 재등록 직전 외부 관점 최종 리뷰 → A-1/A-2 즉시 수정
+
+재등록 제출 전, 프로젝트를 처음 보는 외부 리뷰어 관점(설계 의도 방어 금지·현재 결과물만)으로
+**A. 심사 통과 리스크 / B. 제품·UX 리스크** 최종 리뷰를 수행. 코드 정독 + **SDK `list_tools()`가
+실제 생성하는 스키마 덤프**를 근거로 판정. 결과 **Critical 0 · Major 10 · Minor 7 → GO**
+(단 A-1/A-2는 제출 전 수정 강력 권고 → 즉시 수정, 커밋 `bf5a70b`).
+
+### 발견 A-1 — pydantic 클래스 docstring이 inputSchema로 공개 유출 (신규)
+
+입력 모델 `ScheduleEvent`·`RouteVisit`의 docstring이 스키마 `$defs.description`으로 그대로 나가
+4개 도구(review/find_slot/sync/plan_route)의 공개 계약에 **"구글 캘린더 이벤트에 매핑"·API 필드
+매핑 설명·"(ADR-012)"·"(ADR-030 ⓕ)"** 가 노출되고 있었다. 카카오 제출물에 구글 캘린더 매핑
+문구는 오해·수정요청 소지. **맹점**: E1-6 audit의 "계약 drift 0"은 스키마 *불변성*만 검사했지
+노출되는 *내용* 자체는 본 적이 없었다. 조치 = docstring을 공개 안전한 영문 한 줄로 교체, 내부
+노트는 `#` 주석으로 이동 + "docstring은 inputSchema로 공개 노출 — 내부 참조 금지" 재발 방지
+경고를 주석에 명기. (출력 모델 docstring의 outputSchema 노출은 Minor로 미조치 — 필요 시 동일 방식.)
+
+### 발견 A-2 — description 1,024 한도: 문자 기준 통과·바이트 기준 3건 초과 (신규)
+
+`plan_departure`/`review_schedule`/`plan_route_schedule` = 1,020/1,019/1,022자로 문서상 단위
+("자")로는 통과지만 **UTF-8 바이트로는 1,030/1,061/1,066B로 초과**. 집행 단위는 미확인이고,
+결정적으로 **R2에서 1,019자로 압축한 이후 버전은 재등록 없이 KC 재배포만 해서 현재 길이가
+"정보 불러오기"를 통과한 실적이 없다**(2026-07-01 임시 등록본은 그 이전 짧은 설명). 조치 =
+군더더기만 걷어내 **1,013/993/1,014B**로 압축 — 계약 의미·언제 호출/비호출·한국어 트리거·
+테스트 검사 문구("briefing"·"calendar_suggestion"·"never invent"·"ask"·"first event"·
+"`display`"+"verbatim" 등) 전부 보존.
+
+### 검증 게이트
+
+SDK 덤프 전수 검증: 익명 6/auth 8 유지 · 전 도구 desc ≤1,024B · 이름·설명·스키마에 kakao 부재 ·
+스키마에 ADR·구글 문구 부재 · annotations 5종 불변 · inputSchema 구조 불변. **494 green·ruff clean.**
+`fix(server):` 커밋 후 푸시.
+
+### 리뷰 잔여 (미조치 — 우선순위 판단은 사용자)
+
+- **A-4** 등록 구성(auth+KC+Supabase+kapi) e2e warm p99 미실측 — 지금까지 PASS 수치는 로컬 익명 경로.
+- **A-8** MCP Inspector 점검 기록이 5도구 시절 — 8도구 auth 빌드로 재실행 필요.
+- **A-3** avg 100ms 구조적 미달(기존 수용 리스크) — 반려 대비 해명만 정리.
+- **A-5/A-6** cold-start 첫 호출 >3s·연속 테스트 시 ODsay 총량 429(발견 8) — 심사 채팅 테스트 시 유의.
+- **B-1** auth 빌드 단일 등록이면 읽기 도구까지 OAuth 벽 — 익명 빌드 병행 등록(KC 인당 2대)은 제품 결정.
+- **B-2** ODsay 장애·봉투 429가 raw 에러로 노출 — degrade는 발견 8 v1.2 예고 그대로 미구현.
+
+## 2026-07-09 — D6 Track2 auth 8도구 라이브 배포·검증 (KC Git 소스 + PlayMCP)
+
+**배포 방식 확정 = KC Git 소스 빌드(private repo).** 시크릿 주입 개통(ADR-029 2026-07-08b)으로
+"이미지에 키 굽기" 강제가 풀리며 이미지(ghcr) 대신 **Git 소스**를 선택(사용자 확정) — KC가 private
+repo `departure-planner-mcp`(Fine-grained PAT Contents:Read, 브랜치 `feat/route-planning`)의
+`Dockerfile`을 자체 빌드. 이미지=코드만.
+
+**KC env 실측 제약 → 분배.** 콘솔이 **시크릿 ≤5·환경변수 ≤10**만 허용 → 13키를 시크릿5(cipher·
+JWT secret·OAuth client secret·kakao secret·DSN)+환경변수8로 나눔. 둘 다 컨테이너 env로 주입돼 앱은
+동일하게 `os.environ` 읽음(차이는 콘솔 마스킹뿐). **포트 = KC가 "컨테이너 포트" 값을 `PORT` env로
+주입**(Knative) → 8000/8080 무엇이든 일치만 하면 동작(권장 8080, Dockerfile ENV와 정렬).
+
+**부트스트랩 순서(닭-달걀).** auth는 `PLAYMCP_REDIRECT_URI`(mcpId 종속) 없으면 부팅 거부 →
+① 익명(키3)으로 먼저 띄워 엔드포인트 URL 확보 → ② PlayMCP OAuth 폼 입력 시 **PlayMCP가 Redirect
+URI 발급**(`.../applied-mcps/65773741535198597/authorize/oauth:callback`) → ③ 13키 전부 넣고
+재생성(KC는 수정 불가라 삭제+동일이름 재생성, URL 유지). base=`https://eonjenaga.playmcp-endpoint.kakaocloud.io`.
+
+**라이브 E2E PASS.** OAuth 로그인 완주 · 무토큰 `/mcp` 401 · `/health` 200 · Supabase 토큰
+저장(Fernet 암호문) · **`create_calendar_event`가 실제 톡캘린더 이벤트 생성**(전체 스택 관통).
+sslmode=`require`로 부팅 시 Supabase 접속·스키마 생성 성공(DSN 검증 겸함).
+
+**title-optional UX 수정(`9fe50d1`).** "약속 등록해줘"에 제목 되묻는 마찰 → `create_calendar_event.title`
+inputSchema optional(required=[title,start]→[start])·서버 기본 제목("{place} 약속"). 재배포 후
+request에 title 부재로 반영 확인. (확인 프롬프트 "등록할까요?"는 호스트 LLM 재량·description 넛지
+발현이라 비결정적 — title 되묻기와 별개, 후속 판단.)
+
+**PlayMCP listTools = 수동 입력.** OAuth 게이트라 PlayMCP "정보 불러오기"가 8도구 자동 조회 불가
+(익명 캐시 6개에 머묾). 등록 화면이 **listTools JSON 직접 입력**을 요구(심사 리뷰어용). PlayMCP
+정규화 포맷(각 노드 {type,description,anyOf,enum}·중첩 items/$defs 버림·annotations 제외)을 스크린샷으로
+확인 → **`scripts/gen_playmcp_listtools.py`**로 코드에서 8도구 JSON 생성(배포 서버와 동일). 새 세션
+재개 지점·잔여(A-4 warm/A-8 Inspector/unlink/보안/제출)는 PROGRESS D6 Track2 참조.

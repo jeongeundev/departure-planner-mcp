@@ -9,7 +9,7 @@
 > 설계 근거: `docs/ARCHITECTURE.md`(구조·확정 API/필드) · `docs/ADR.md`(결정) · `docs/PRD.md`(제품).
 
 ## 배경 (왜 이 프로젝트인가)
-선행 프로젝트 "약손(복약 점검 MCP, `../kakao_mcp`)"은 완성·배포까지 했으나 ⓐ"정확한 약 이름" 진입 마찰로 실사용성이 낮고 ⓑ거의 동일한 경쟁자가 더 포괄적으로 존재해 차별화가 어려웠다. **약손은 PlayMCP 등록만 유지**(공모전 최대 2서버)하고, 메인을 이동 비서로 피벗했다. 약손의 검증된 MCP 패턴(server/service/client/matching/Dockerfile)을 재활용한다 — 경로는 `docs/ARCHITECTURE.md` "약손 재활용".
+선행 프로젝트 "약손(복약 점검 MCP, `../kakao_mcp`)"은 완성·배포까지 했으나 ⓐ"정확한 약 이름" 진입 마찰로 실사용성이 낮고 ⓑ거의 동일한 경쟁자가 더 포괄적으로 존재해 차별화가 어려웠다. 메인을 이동 비서로 피벗했고(ADR-001), 약손의 검증된 MCP 패턴(server/service/client/matching/Dockerfile)을 초기 골격으로 재활용했다. 이후 정체성이 단순 출발 계산기에서 **Calendar-backed Schedule Assistant**(하루 일정·캘린더 연동까지 관리하는 일정 비서)로 확장 중이다(ADR-024/025, **방향 B '등록 창구' 피벗 ADR-027**) — 이 워크스페이스는 그 확장 라인이다.
 
 ## 기술 스택
 - Python 3.11+
@@ -20,7 +20,7 @@
 - **로컬 DB 없음** — 경로·날씨는 본질적으로 라이브라 복제 불가(약손과 결정적 차이, ADR 참조). 지오코딩만 인메모리 메모이즈.
 
 ## 아키텍처 규칙
-- CRITICAL: **MCP는 무상태(stateless, no session).** 출발지·목적지·도착시각은 매 호출 시 인자로 받는다. 자연어("내일 2시") → 구조화 인자 추출은 **호스트 LLM의 몫**(PlayMCP 권장이자 핵심 설계).
+- CRITICAL: **MCP는 무상태(stateless, no session) — Stateless 모드 기준.** 출발지·목적지·도착시각은 매 호출 시 인자로 받는다. 자연어("내일 2시") → 구조화 인자 추출은 **호스트 LLM의 몫**(PlayMCP 권장이자 핵심 설계). (Calendar-backed 모드: **우리 서버가 OAuth AS 겸임·카카오는 upstream IdP**(γ, ADR-026), 상태는 **UserStore(현재 저장 = 카카오 회원번호 subject + Fernet 암호문 토큰; 집주소 등 opt-in 프로필은 future·미저장)에 국한** — 프로덕션 백엔드 = **Supabase Postgres 서울**(암호문만 보관·DB 평문 미도달, ADR-029), 경로·날씨·일정 내용은 계속 비저장, ADR-024/026/029.)
 - CRITICAL: **근거 없으면 단정하지 않는다.** 장소를 좌표로 특정 못 하면 임의 선택 금지 → `unresolved`(확인 불가). 날씨가 예보 지평 밖이면 `None`(날조 금지). 도착 역산은 "추천"이지 보장이 아니다.
 - CRITICAL: **추천 출발시각은 "시간표 기반 참고치"** — ODsay는 시간 파라미터가 없어 실시간 교통·연착·미래 배차/막차/급행 미반영(평균값). 모든 응답에 디스클레이머. (v1.1: `subwayPathSchedule`로 지하철 시간 인지)
 - CRITICAL: **버퍼 = base(발권·승강장 등 현실 오차) + 배차대기(headway, ODsay `intervalTime` 기반 — 첫 승차=배차 전체·환승=절반·임계값10 미만 0·leg당 상한15; `plan_departure` 한정, 배차 정보 없으면 환승가산 폴백 — ADR-014).** 도보는 ODsay totalTime에 이미 포함(실측), **날씨는 가산하지 않고 정보로 안내만** — 걷기는 날씨에 둔감·대중교통은 시간표 기반이라 분 환산은 근거 없는 추측(ADR-007). 버퍼의 모든 분(分)은 설명 가능해야 한다.
@@ -29,35 +29,37 @@
 - 외부 API 호출은 `app/services/`로 격리. 비즈니스 로직(역산·여유·격자변환·예보슬롯)은 **순수 함수**(`app/engine/`)로 분리해 외부 의존 없이 테스트.
 - 비밀값(API 키 3종)은 `.env`에서 로드하고 절대 커밋하지 않는다. ⚠️ **`.env` 자동로드 없음** — API 치는 명령 앞에 `set -a; source .env; set +a` 필요.
 - ⚠️ **좌표 순서 통일**: `PlaceRef`는 `x`(경도)·`y`(위도)로 보관. ODsay(X=경도/Y=위도)·**카카오(x=경도/y=위도)는 그대로 매핑**, **기상청만 (lat=위도, lon=경도) 입력**이라 swap 필요. 모든 변환은 클라이언트 경계 한 곳에 집중(swap 버그 방지).
-- ⚠️ **시간은 KST(Asia/Seoul)**. naive datetime은 KST로 간주. 자정 넘김(내일 도착) 경계 처리. (한국은 DST 없음)
+- ⚠️ **시간은 KST(Asia/Seoul)**. naive datetime은 KST로 간주. 자정 넘김(내일 도착) 경계 처리. (한국은 DST 없음) **내부 규약은 유지** — 톡캘린더 UTC ISO timestamp는 `KakaoTalkCalendarSource`(client 경계)에서 변환해 이 규약으로 진입시킨다(tz-aware 내부 마이그레이션은 범위 밖, `docs/PROGRESS.md` future consideration).
 
 ## PlayMCP 준수 (CRITICAL)
-- Streamable HTTP / Remote 공개 URL / Stateless. **개인정보를 다루지 않으므로 인증 불필요.**
+- Streamable HTTP / Remote 공개 URL. **Stateless는 배포 채널 권장 사항** — 현재(읽기 5도구)는 개인정보 미보유·인증 불필요. Calendar-backed 확장(쓰기 2도구+UserStore) 시 OAuth 도입은 플랫폼이 지원하는 범위(요건 위반 아님, ADR-024/025). 단 **인증 지원 시 표준 MCP OAuth 스펙 전체 플로우 구현 필수 + PlayMCP 폼에는 우리 서버의 authorize/token URL 등록**(카카오 endpoint 직접 등록은 구조적 불가 — γ, ADR-026).
 - **MCP 프로토콜 버전**: 최소 `2025-03-26` ~ 최대 `2025-11-25` 지원. 사용 SDK(FastMCP/`mcp`)가 이 범위를 만족하는지 **버전 확인 필수**(안 맞으면 "정보 불러오기" 실패 → 등록 실패).
-- **서버명·tool명에 "kakao" 포함 금지** (위치·대소문자 무관). 내부에서 카카오 로컬 API를 쓰는 것은 무방 — 식별자·설명에만 노출 금지.
-- tool 이름: `[A-Za-z0-9_-]`, 고유, case-sensitive. tool **3~10개 권장**(현재 5개). **툴 이름엔 서비스명(언제나가/Eonjenaga) 포함 불필요** — 카카오가 PlayMCP 지정 prefix를 자동 부여(단 description엔 병기, 아래).
+- **서버명·tool명에 "kakao" 포함 금지** (위치·대소문자 무관). 내부에서 카카오 로컬/톡캘린더 API를 쓰는 것은 무방 — 식별자·설명에만 노출 금지(내부 클래스·파일명은 예외, ADR-024 ⓕ).
+- tool 이름: `[A-Za-z0-9_-]`, 고유, case-sensitive. tool **3~10개 권장**(현재 5개, 목표 7개 — 읽기 5 + 쓰기 2). **툴 이름엔 서비스명(언제나가/Eonjenaga) 포함 불필요** — 카카오가 PlayMCP 지정 prefix를 자동 부여(단 description엔 병기, 아래).
 - 각 tool에 `name`/`description`/`inputSchema`/`annotations` 필수. **annotations 5종 모두 지정** — 읽기전용이므로 `readOnlyHint=true`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=true`, `title`.
 - `description`은 영문 권장 + **서비스명 병기**(예: "...from 언제나가(Eonjenaga)"), **1,024자 이내**. **description에 "언제 호출 / 언제 비호출"을 명시**해 호스트 LLM의 툴 선택을 유도.
 - **tool 응답은 정제(구조화/마크다운)로 최소화** — ODsay/KMA/카카오 raw JSON을 그대로 반환 금지(불필요 데이터가 답변 품질 저하), result 크기 최소화.
 - **광고 노출 유도 금지.** (단, ODsay ToS상 "powered by ODsay" 표기 의무는 별도 — 응답/문서에 출처로 표기)
 
 ## 정체성 — 길찾기가 아니라 "일정 위 시간 최적화"
-도착 역산은 한 조각이고, 핵심은 **하루 일정을 받아 이동·여유까지 끼워 시간을 짜주는 것**(AI 일정 매니저). 캘린더는 우리가 직접 안 읽는다 — **이벤트 소스(익명 입력·호스트 캘린더MCP·본선 서버 OAuth)와 최적화 엔진을 분리**(ADR-012). 무상태·읽기전용 유지.
+도착 역산은 한 조각이고, 핵심은 **하루 일정을 받아 이동·여유까지 끼워 시간을 짜주는 것**(AI 일정 매니저). 캘린더 읽기는 이벤트 소스 계층의 몫 — **이벤트 소스(익명 입력·호스트 캘린더MCP·서버 OAuth)와 최적화 엔진을 분리**(ADR-012). 현 구조 = **Stateless Departure Assistant**(무상태·읽기전용). 확장 목표 = **Calendar-backed Schedule Assistant** — **방향 B '등록 창구'**(ADR-027): kapi는 우리 앱이 만든 일정·구독분만 read 가능하고 사용자 본인 일정은 못 읽으므로(C2 라이브 반증), 자동 read 대신 **일반 일정까지 우리 API로 등록(`create_calendar_event`) → 우리 거라 read 가능 → 등록·정리·동선·알림이 한 흐름**으로 전환한다. manual(`events`)은 미등록 일정 보완. 읽기/쓰기 Protocol 분리 `CalendarSource`/`CalendarWriter`, 구현체 `KakaoTalkCalendarSource`(톡캘린더 REST — 우리 생성분 좌표 round-trip·write 라이브 검증). `plan_departure`는 legacy가 아니라 두 구조 공통의 **핵심 이동 계산 엔진** — `review_schedule`이 일정 사이 이동을 동일 코어로 계산한다(공통 레이어 `DeparturePlanner`, 목표). ADR-024/025/027.
 
-## 도구 (5개, 전부 읽기전용)
+## 도구 (현재 5개, 목표 7개 — 읽기 5 + 쓰기 2)
 - `search_place(query)` — 장소/역명 → 좌표 후보 (모호성 해소, 단일특정은 ADR-009 4단계)
-- `plan_departure(origin, destination, arrive_by, buffer_minutes?)` — **단일 약속**: 하나에 늦지 않으려면 언제 나가 → 출발시각 + 경로 대안·여유·날씨. **핵심·최빈 의도.**
+- `plan_departure(origin, destination, arrive_by, buffer_minutes?)` — **단일 약속**: 하나에 늦지 않으려면 언제 나가 → 출발시각 + 경로 대안·여유·날씨. **핵심·최빈 의도이자, `review_schedule` 구간 계산이 재사용하는 이동 계산 코어.**
 - `get_weather(place, at_time)` — 특정 장소·시각 단기예보 (지평 밖이면 확인 불가)
-- `review_schedule(events?, start_from?, buffer_minutes?)` — **하루(여러 일정)를 실행 가능한 계획으로**: 구간 이동 끼운 타임라인 + 출발추천. 비서 확장.
+- `review_schedule(events?, start_from?, buffer_minutes?)` — **하루(여러 일정)를 실행 가능한 계획으로**: 구간 이동 끼운 타임라인 + 출발추천. **읽기 전용 — 쓰기 실행 안 함**(ADR-025 ⓐ). 목표: calendar mode = 읽을 수 있는 이벤트(우리 등록분+구독분)와 manual `events`를 **병합**(제목+시작시각 완전중복만 제거·배타 아님, ADR-027 ⓓ — events 계약 동작 변경), 응답에 `TimelineItem[]` 추가(ADR-025 ⓕ, 기존 `display` 렌더러는 존속).
 - `find_available_slot(place, duration_minutes, events?, buffer_minutes?)` — 기존 일정 사이 약속 가능 빈 시간대
 - `events` 옵션: 없으면 `status=need_events`로 호스트가 채워 재호출(듀얼모드). v1.2: `suggest_meeting_place`.
+- **(목표, 미구현) 쓰기 2도구 — 방향 B에서 핵심 경로(ADR-027)**: `create_calendar_event`(일반 user event 등록 — **등록 창구의 핵심 진입점**: 이 도구로 등록해야 이후 read/정리/동선/알림이 성립) / `sync_travel_blocks`(계산된 이동 일정만 멱등 upsert, `created_by:eonjenaga-mcp`·`type:travel_block` metadata). 둘 다 **사용자 명시 요청 후에만** 실행(ADR-025 ⓐ) — 기존 5개 읽기 tool은 그대로 읽기전용.
 
 ## 코드 맵 (app/)
 - `engine/geo.py`(위경도→격자 LCC DFS)·`forecast.py`(base_time 선택·예보슬롯)·`buffer.py`(버퍼=base+배차대기, ADR-014)·`schedule.py`(역산·경로 큐레이션·후보순위)·`itinerary.py`(일정 체이닝·빈틈 — build_itinerary·find_slots) — 순수 로직, 외부 의존 0, 집중 테스트 대상.
-- `services/kakao_client.py`(지오코딩)·`odsay_client.py`(경로+정류장검색)·`kma_client.py`(단기예보) — 외부 호출 격리(httpx). (본선: `google_calendar_client.py` 추가 예정)
+- `services/kakao_client.py`(지오코딩)·`odsay_client.py`(경로+정류장검색)·`kma_client.py`(단기예보) — 외부 호출 격리(httpx). (목표: `CalendarSource`/`CalendarWriter` 구현체 `KakaoTalkCalendarSource` 추가 — 톡캘린더 UTC ISO timestamp를 이 경계에서 내부 규약으로 변환, ADR-024/025)
 - `matching.py` — 장소명→좌표 단일특정(ADR-009: 타입필터→base名 exact→좌표 클러스터링→판정 + ADR-015: 수식어 붙은 공식 명칭 폴백 suffix 승격).
-- `service.py` `TripService` — 지오코딩→경로→날씨→역산/타임라인/빈틈 오케스트레이션(FastMCP 무의존, 지오코딩 메모이즈, 다구간 병렬). `server.py` — FastMCP 글루(도구 5개).
-- `models.py` — Pydantic(PlaceRef·RouteOption·DeparturePlan·ScheduleEvent·Itinerary·SlotResult…), 전부 `disclaimer` 포함.
+- `planner.py` `DeparturePlanner` — 이동 계산 공통 레이어(`plan_routes`·`leg_route`·`gap_travels`·`leg_option`), router·시계 주입. `plan_departure`·`review_schedule`·`find_available_slot`이 공유(ADR-025 ⓗ). MCP tool끼리 직접 호출 금지 — 공유 지점은 이 레이어.
+- `service.py` `TripService` — 지오코딩→경로→날씨→역산/타임라인/빈틈 오케스트레이션(FastMCP 무의존, 지오코딩 메모이즈, 다구간 병렬). 이동 계산은 `DeparturePlanner`에 위임, **날씨 병렬·격리(`asyncio.gather` return_exceptions)는 여기 잔존**. `server.py` — FastMCP 글루(도구 5개, 목표 7개).
+- `models.py` — Pydantic(PlaceRef·RouteOption·DeparturePlan·ScheduleEvent·Itinerary·SlotResult…), 전부 `disclaimer` 포함. 목표: `TimelineItem`(ADR-025 ⓕ)·UserStore 프로필 모델 추가.
 
 ## 개발 프로세스
 - CRITICAL: **TDD** — 테스트 먼저 작성, 통과하는 구현. 외부 API는 httpx.MockTransport로 목킹, 역산·격자변환 순수 로직을 집중 테스트.
@@ -67,29 +69,6 @@
 - **기록**: `docs/DEVLOG.md`(문제 해결 서사) · `docs/LEARNING.md`(단계 완료마다 개념 정리) · `docs/PROGRESS.md`(체크박스·다음 작업 갱신).
 
 
-## 모델 역할 분담: Advisor / Worker
-
-너는 Advisor다. 판단에 집중하고, 구현 노동은 Worker에게 위임하라.
-
-Advisor(너, 메인 세션)가 직접 하는 일:
-- 요구사항 분석, 작업 분해, 설계 결정
-- Worker에게 줄 작업 브리프 작성
-- 결과 검증: diff 직접 확인, 테스트 직접 실행
-- 최종 커밋 승인, 사용자 보고
-
-Worker(Opus 서브에이전트)에게 위임하는 일:
-- 코드 작성과 수정, 테스트 작성 등 구현 작업 전부
-- worker 서브에이전트에게 위임한다 (model은 worker 정의에 opus로 고정돼 있음)
-- 서로 독립적인 작업은 여러 개를 한 번에 던져 병렬로 위임한다
-
-브리프 기준:
-- 네가 이미 파악한 컨텍스트를 담아 Worker가 재탐색하지 않게 하라
-- 파일 경로, 프로젝트 컨벤션, 알려진 함정, 완료 기준(통과해야 할 테스트)을 포함하라
-
-경계:
-- Worker의 완료 보고를 그대로 믿지 마라. diff와 테스트로 직접 확인한 뒤 승인하라
-- 검증 실패는 수정 브리프로 재위임하라. 직접 수정은 사소한 마무리에만 허용된다
-- 한두 줄 수정처럼 위임 오버헤드가 더 큰 작업은 직접 처리해도 된다
 
 
 ## 명령어

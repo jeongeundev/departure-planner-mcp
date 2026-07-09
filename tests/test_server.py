@@ -15,7 +15,10 @@ from app.models import (
     PlaceResult,
     RouteMode,
     RouteOption,
+    RoutePlan,
     SlotResult,
+    TimelineItem,
+    TimelineKind,
     WeatherResult,
 )
 from app.server import (
@@ -47,7 +50,7 @@ def _server():
 async def test_registers_expected_tools():
     tools = await _server().list_tools()
     assert {t.name for t in tools} == EXPECTED_TOOL_NAMES
-    assert len(tools) == 5
+    assert len(tools) == 6  # 읽기 5 + plan_route_schedule(E1, read-only)
 
 
 async def test_no_kakao_in_identifiers_or_descriptions():
@@ -93,6 +96,22 @@ def test_plan_description_leads_with_briefing_and_offers_calendar():
     from app.server import _PLAN_DESC
 
     assert "briefing" in _PLAN_DESC and "calendar_suggestion" in _PLAN_DESC
+
+
+def test_plan_description_asks_for_origin_and_forbids_placeholder():
+    # 출발지 미제공 시 되묻고 'home' 같은 대체어를 지어내지 말라는 유도(도착 역산 origin UX).
+    # 서버엔 집주소 저장이 없어(unresolved로만 되돌아옴) 호출 전 되묻는 게 정답.
+    from app.server import _PLAN_DESC
+
+    assert len(_PLAN_DESC) <= 1024  # PlayMCP 1,024자 한도 유지
+    assert "ask" in _PLAN_DESC.lower()  # 출발지 없으면 먼저 물어보라
+    assert "invent" in _PLAN_DESC.lower() and "'home'" in _PLAN_DESC  # 대체어 날조 금지
+
+
+def test_server_instructions_ask_for_origin_before_plan_departure():
+    # 서버 안내: plan_departure 호출 전 출발지 미확인이면 origin을 먼저 묻고 'home' 등 대체어 금지.
+    assert "origin" in SERVER_INSTRUCTIONS
+    assert "'home'" in SERVER_INSTRUCTIONS
 
 
 def test_review_description_guides_trigger_chaining_and_no_invented_place():
@@ -151,10 +170,46 @@ async def test_review_start_from_param_has_description():
     assert "first event" in desc  # 미제공 시 첫 구간 잠금 해제 안내
 
 
-def test_server_instructions_ask_start_from():
-    # 서버 안내: 하루 정리 시 출발지가 대화에 없으면 먼저 묻고 start_from으로 넘기라는 문장 추가.
-    assert "start_from" in SERVER_INSTRUCTIONS
-    assert "departure point" in SERVER_INSTRUCTIONS
+def test_server_instructions_review_no_ask_plan_departure_asks():
+    # 서버 안내: 하루 정리(review)는 출발지 없어도 진행 — 굳이 먼저 묻지 않는다. 단 plan_departure는
+    # origin을 먼저 묻는다(대비 정책 — review 묻지 않기 / 단일 이동은 출발지 필수).
+    assert "organize it even without a start point" in SERVER_INSTRUCTIONS
+    assert "do not ask just for that" in SERVER_INSTRUCTIONS
+    assert "ask for the origin first" in SERVER_INSTRUCTIONS
+
+
+async def test_review_date_param_optional_with_description():
+    # C2: review_schedule에 옵셔널 date 파라미터(CalendarSource 조회 날짜) — additive, 기본 today.
+    tools = await _server().list_tools()
+    review = next(t for t in tools if t.name == "review_schedule")
+    props = review.inputSchema["properties"]
+    assert "date" in props
+    assert "date" not in review.inputSchema.get("required", [])  # 옵셔널 — 기존 계약 불변
+    assert "today" in props["date"].get("description", "").lower()
+    assert any(s.get("format") == "date" for s in props["date"].get("anyOf", []))  # date 포맷
+
+
+async def test_find_slot_date_param_optional_with_description():
+    # C2 ④: find_available_slot도 review_schedule과 동일 규칙 — 옵셔널 date(additive).
+    tools = await _server().list_tools()
+    slot = next(t for t in tools if t.name == "find_available_slot")
+    props = slot.inputSchema["properties"]
+    assert "date" in props
+    assert "date" not in slot.inputSchema.get("required", [])  # 옵셔널
+    assert any(s.get("format") == "date" for s in props["date"].get("anyOf", []))
+
+
+async def test_bad_date_raises_explicit_error_no_silent_today():
+    # 잘못된 날짜 형식은 명시적 에러(ToolError) — 조용한 today 폴백 금지(두 도구 동일 규칙).
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    server = build_server(_EchoService())
+    with pytest.raises(ToolError):
+        await server.call_tool("review_schedule", {"date": "garbage"})
+    with pytest.raises(ToolError):
+        await server.call_tool(
+            "find_available_slot", {"place": "강남역", "duration_minutes": 60, "date": "13월"}
+        )
 
 
 class _EchoService:
@@ -169,11 +224,28 @@ class _EchoService:
     async def get_weather(self, place, at_time):
         return WeatherResult(place=PlaceRef(name=place, x=1.0, y=2.0))
 
-    async def review_schedule(self, events=None, start_from=None, buffer_minutes=None):
+    async def review_schedule(self, events=None, start_from=None, buffer_minutes=None, date=None):
+        # date는 C2에서 추가된 옵셔널 파라미터(인터페이스 미러링) — 계약·응답 불변.
         return Itinerary(status="need_events", message=start_from or "no-start")
 
-    async def find_available_slot(self, place, duration_minutes, events=None, buffer_minutes=None):
+    async def find_available_slot(
+        self, place, duration_minutes, events=None, buffer_minutes=None, date=None
+    ):
+        # date는 C2에서 추가된 옵셔널 파라미터(review_schedule과 동일 규칙, 인터페이스 미러링).
         return SlotResult(message=f"{place}:{duration_minutes}")
+
+    async def plan_route_schedule(
+        self, visits, start_from=None, end_place=None, depart_at=None,
+        finish_by=None, buffer_minutes=None
+    ):
+        dep = depart_at or datetime(2026, 7, 8, 10, 0)
+        return RoutePlan(
+            visit_order=[v.place for v in visits],
+            depart_at=dep,
+            timeline=[TimelineItem(kind=TimelineKind.SCHEDULE, start=dep, end=dep,
+                                   title=visits[0].place)],
+            message=start_from or "no-start",
+        )
 
 
 async def test_tools_invoke_service_and_pass_args():
@@ -188,6 +260,36 @@ async def test_tools_invoke_service_and_pass_args():
     assert "집" in str(await server.call_tool("review_schedule", {"start_from": "집"}))
     slot = await server.call_tool("find_available_slot", {"place": "신림역", "duration_minutes": 90})
     assert "신림역" in str(slot) and "90" in str(slot)
+    route = await server.call_tool(
+        "plan_route_schedule",
+        {"visits": [{"place": "성수 카페"}, {"place": "잠실", "stay_minutes": 30}],
+         "start_from": "집"},
+    )
+    assert "성수 카페" in str(route) and "잠실" in str(route) and "집" in str(route)
+
+
+async def test_route_visits_inputschema_nested_object():
+    # visits는 필수 배열(각 {place, stay_minutes?}). 앵커·시각 파라미터는 옵셔널(additive).
+    tools = await _server().list_tools()
+    route = next(t for t in tools if t.name == "plan_route_schedule")
+    props = route.inputSchema["properties"]
+    assert "visits" in props and "visits" in route.inputSchema.get("required", [])
+    for opt in ("start_from", "end_place", "depart_at", "finish_by", "buffer_minutes"):
+        assert opt in props and opt not in route.inputSchema.get("required", [])
+
+
+async def test_route_datetimes_have_kst_offset():
+    # RoutePlan의 datetime(depart_at·timeline)도 KST 오프셋을 가져야 outputSchema 검증 통과.
+    server = build_server(_EchoService())
+    _content, structured = await server.call_tool(
+        "plan_route_schedule",
+        {"visits": [{"place": "A"}, {"place": "B"}], "depart_at": "2026-07-08T10:00:00"},
+    )
+    assert datetime.fromisoformat(structured["depart_at"]).utcoffset() == timedelta(hours=9)
+    assert (
+        datetime.fromisoformat(structured["timeline"][0]["start"]).utcoffset()
+        == timedelta(hours=9)
+    )
 
 
 class _RouteService(_EchoService):
@@ -226,3 +328,12 @@ def test_create_service_with_keys(monkeypatch):
     for k in ("KAKAO_REST_KEY", "ODSAY_API_KEY", "KMA_SERVICE_KEY"):
         monkeypatch.setenv(k, "dummy")
     assert isinstance(create_service(), TripService)
+
+
+def test_create_service_injects_calendar_source(monkeypatch):
+    # C2 배선: calendar_source가 TripService로 전달된다. 인자 없으면 None(익명 모드 100% 보존).
+    for k in ("KAKAO_REST_KEY", "ODSAY_API_KEY", "KMA_SERVICE_KEY"):
+        monkeypatch.setenv(k, "dummy")
+    sentinel = object()
+    assert create_service(calendar_source=sentinel)._calendar_source is sentinel
+    assert create_service()._calendar_source is None  # 기본 = 익명(소스 없음)

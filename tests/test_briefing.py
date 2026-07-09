@@ -9,6 +9,7 @@ from datetime import datetime
 from app.engine.briefing import (
     departure_briefing,
     itinerary_briefing,
+    route_briefing,
     slot_briefing,
     weather_briefing,
 )
@@ -183,3 +184,44 @@ def test_weather_briefing_sky_missing_uses_reduced_form():
         WeatherInfo(fcst_time="20260701 1400", precip_prob=None, precip_type=None, sky=None, temp=33.0),
     )
     assert text == "여의도역 7/1 14시 기준 기온 33도예요. 무더위예요 — 수분을 충분히 챙기세요."
+
+
+# --- route_briefing (동선 추천, ADR-030) ---
+def test_route_briefing_full():
+    text = route_briefing(
+        ["성수 카페", "더현대서울", "잠실"],
+        first_depart=datetime(2026, 7, 8, 10, 0),
+        total_travel_min=50,
+        feasible=True,
+    )
+    assert text == "성수 카페 → 더현대서울 → 잠실 순서를 추천해요. 10:00에 나서면 좋아요. 이동은 총 약 50분이에요."
+
+
+def test_route_briefing_infeasible_adds_advice():
+    text = route_briefing(
+        ["A", "B"], first_depart=None, total_travel_min=None, feasible=False
+    )
+    assert text == "A → B 순서를 추천해요. 다만 일정이 빠듯하니 방문 수나 체류 시간을 조정해 보세요."
+
+
+def test_route_briefing_empty_is_none():
+    assert route_briefing([], first_depart=None, total_travel_min=None, feasible=True) is None
+
+
+def test_route_briefing_no_start_uses_first_visit_no_departure():
+    # start_from 없으면 '나서면'(거짓 출발) 대신 '가장 먼저 {A}부터 방문' — 시각 주장 안 함.
+    text = route_briefing(
+        ["성수역", "여의도역"], has_start=False,
+        first_depart=datetime(2026, 7, 8, 10, 0), total_travel_min=30, feasible=True,
+    )
+    assert text == "성수역 → 여의도역 순서를 추천해요. 가장 먼저 성수역부터 방문하는 순서가 좋아요. 이동은 총 약 30분이에요."
+    assert "나서면" not in text  # 출발 표현 제거
+
+
+def test_route_briefing_with_start_keeps_departure_phrase():
+    text = route_briefing(
+        ["성수역", "여의도역"], has_start=True,
+        first_depart=datetime(2026, 7, 8, 10, 0), total_travel_min=30, feasible=True,
+    )
+    assert "10:00에 나서면 좋아요." in text
+    assert "가장 먼저" not in text

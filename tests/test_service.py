@@ -6,15 +6,16 @@
 
 import asyncio
 import json
-from datetime import datetime, timezone
+import re
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
 import pytest
 
 from app.engine.schedule import RouteInput
-from app.models import ROUTE_DISCLAIMER, PlaceRef, ScheduleEvent, WeatherStatus
-from app.service import TripService
+from app.models import ROUTE_DISCLAIMER, PlaceRef, RouteVisit, ScheduleEvent, WeatherStatus
+from app.service import ManualCalendarSource, TripService, _merge_events
 from app.services.kma_client import KmaApiError, KmaClient
 from app.services.odsay_client import OdsayApiError
 
@@ -98,15 +99,65 @@ class FakeWeather:
         return self.items
 
 
-def _service(*, geocoder=None, router=None, weather=None, weather_budget_s=None):
+class FakeWriter:
+    """CalendarWriter 가짜 — create/upsert 인자 기록(또는 미연결 예외)."""
+
+    def __init__(self, *, not_linked=False):
+        self.not_linked = not_linked
+        self.created = []
+        self.upserted = []
+        self.upsert_day = None
+
+    async def create_event(
+        self, *, title, start, end, location=None, reminders=None, description=None,
+        is_travel=False,
+    ):
+        if self.not_linked:
+            from app.services.talk_calendar_source import CalendarNotLinkedError
+
+            raise CalendarNotLinkedError("not linked")
+        self.created.append(
+            {"title": title, "start": start, "end": end, "location": location,
+             "reminders": reminders, "description": description, "is_travel": is_travel}
+        )
+        return "EVID-1"
+
+    async def upsert_travel_blocks(self, day, blocks):
+        from app.models import TravelSyncResult
+
+        if self.not_linked:
+            from app.services.talk_calendar_source import CalendarNotLinkedError
+
+            raise CalendarNotLinkedError("not linked")
+        self.upserted = list(blocks)
+        self.upsert_day = day
+        return TravelSyncResult(created=len(blocks))
+
+
+def _service(
+    *,
+    geocoder=None,
+    router=None,
+    weather=None,
+    weather_budget_s=None,
+    calendar_source=None,
+    calendar_writer=None,
+    route_max_matrix_calls=None,
+):
     kwargs = {} if weather_budget_s is None else {"weather_budget_s": weather_budget_s}
-    return TripService(
+    if route_max_matrix_calls is not None:
+        kwargs["route_max_matrix_calls"] = route_max_matrix_calls
+    svc = TripService(
         geocoder=geocoder or FakeGeocoder({}),
         router=router or FakeRouter([]),
         weather=weather or FakeWeather(),
         clock=lambda: CLOCK,
+        calendar_source=calendar_source,
+        calendar_writer=calendar_writer,
         **kwargs,
     )
+    svc._planner._matrix_pace_seconds = 0  # 매트릭스 wave pacing 지연 제거(테스트 속도 — 로직은 유지)
+    return svc
 
 
 # --- search_place ---
@@ -181,6 +232,17 @@ CITYHALL_BUSAN = PlaceRef(name="시청역", x=129.0750, y=35.1800, category="SW8
 CITYHALL_DAEJEON = PlaceRef(name="시청역", x=127.3850, y=36.3500, category="SW8")
 CITYHALL_PLAZA = PlaceRef(name="시청플라자", x=126.978, y=37.566)  # 비역 원 질의 후보
 CITYHALL_STORE = PlaceRef(name="시청부동산", x=126.979, y=37.567)
+# "잠실" 버그(라이브 발견): 카카오 SW8 필터가 맨몸 "잠실"에 정작 잠실역을 누락하고 잠실새내역만
+# 반환 → 남은 유일 잠실*역이 2차 확장으로 오승격. "{query}역" 재질의를 합쳐 잠실역을 편입해 방어.
+JAMSIL_2 = PlaceRef(name="잠실역 2호선", x=127.1000, y=37.5133, category="SW8")
+JAMSIL_8 = PlaceRef(name="잠실역 8호선", x=127.1003, y=37.5136, category="SW8")
+JAMSILSAENAE = PlaceRef(name="잠실새내역 2호선", x=127.0863, y=37.5115, category="SW8")
+JAMSIL_STORE1 = PlaceRef(name="잠실나루", x=127.103, y=37.520)  # 비역 원 질의 후보
+JAMSIL_STORE2 = PlaceRef(name="잠실교회", x=127.095, y=37.510)
+# 홍대역은 실존 X → 1차 base-exact 무매치, 2차 확장(홍대입구역)이 여전히 성립해야 한다.
+HONGDAE_IPGU_2 = PlaceRef(name="홍대입구역 2호선", x=126.9238, y=37.5569, category="SW8")
+HONGDAE_IPGU_AREX = PlaceRef(name="홍대입구역 공항철도", x=126.9245, y=37.5573, category="SW8")
+HONGDAE_STORE = PlaceRef(name="홍대 클럽", x=126.922, y=37.556)
 
 
 async def test_match_promotes_area_to_station_via_sw8_requery():
@@ -205,6 +267,30 @@ async def test_match_keeps_asking_when_stations_scatter():
     res = await _service(geocoder=geo).search_place("시청")
     assert res.resolved is None
     assert {c.name for c in res.candidates} == {"시청플라자", "시청부동산"}
+
+
+async def test_match_jamsil_prefers_station_via_suffixed_requery():
+    # 라이브 버그: 카카오 SW8 필터가 맨몸 "잠실"에 잠실역을 누락(상류 quirk)하고 잠실새내역만
+    # 반환 → 남은 유일 잠실*역이 2차 확장으로 오승격. "{query}역" 재질의를 합쳐 잠실역을 후보에
+    # 편입하면 1차 base-exact("잠실역")가 이겨 잠실새내역 오승격을 막는다.
+    geo = FakeGeocoder(
+        {"잠실": [JAMSIL_STORE1, JAMSIL_STORE2]},
+        sw8_mapping={"잠실": [JAMSILSAENAE], "잠실역": [JAMSIL_2, JAMSIL_8]},
+    )
+    res = await _service(geocoder=geo).search_place("잠실")
+    assert res.resolved is not None and res.resolved.name == "잠실역"
+    assert geo.sw8_calls.get("잠실역") == 1  # 접미 재질의 발생
+
+
+async def test_match_hongdae_still_expands_when_no_bare_station():
+    # 홍대역 실존 X → 1차 base-exact 무매치, 2차 확장(홍대입구역)이 여전히 승격해야 한다.
+    # "{query}역"("홍대역") 재질의가 빈 결과여도 맨몸 재질의 후보로 확장이 성립(union 회귀).
+    geo = FakeGeocoder(
+        {"홍대": [HONGDAE_STORE]},
+        sw8_mapping={"홍대": [HONGDAE_IPGU_2, HONGDAE_IPGU_AREX]},  # "홍대역" 키 없음 → []
+    )
+    res = await _service(geocoder=geo).search_place("홍대")
+    assert res.resolved is not None and res.resolved.name == "홍대입구역"
 
 
 async def test_no_requery_when_confident():
@@ -603,6 +689,55 @@ async def test_review_schedule_builds_timeline():
     assert plan.items[0].leg.path_summary == "신정 -[수도권 2호선]- 신도림"
 
 
+async def test_review_schedule_timeline_flattens_travel_and_schedule():
+    # TimelineItem[]은 이동·일정을 시간순으로 펼친 평면 표현(ADR-025 ⓕ). items는 '일정+직전이동'을
+    # 한 칸에 묶지만 timeline은 [travel, schedule, travel, schedule]로 편다.
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
+    plan = await svc.review_schedule(events, start_from="집")
+    assert [t.kind.value for t in plan.timeline] == ["travel", "schedule", "travel", "schedule"]
+    # 첫 이동: 집(12:33 출발) → 신림역(13:00 도착), 경로 상세·실현가능성 포함
+    tv0 = plan.timeline[0]
+    assert tv0.start == datetime(2026, 6, 30, 12, 33) and tv0.end == datetime(2026, 6, 30, 13, 0)
+    assert tv0.origin is not None and tv0.origin.name == "집"
+    assert tv0.place is not None and tv0.place.name == "신림역"
+    assert tv0.leg is not None and tv0.leg.path_summary == "신정 -[수도권 2호선]- 신도림"
+    assert tv0.feasible is True
+    # 첫 일정: 13:00~14:00 신림 미팅, 이동 필드 없음
+    sc0 = plan.timeline[1]
+    assert sc0.title == "신림 미팅" and sc0.place.name == "신림역"
+    assert sc0.start == datetime(2026, 6, 30, 13, 0) and sc0.end == datetime(2026, 6, 30, 14, 0)
+    assert sc0.leg is None and sc0.origin is None
+    # 둘째 이동: 신림역 → 판교역, 16:33 출발
+    tv1 = plan.timeline[2]
+    assert tv1.origin.name == "신림역" and tv1.place.name == "판교역"
+    assert tv1.start == datetime(2026, 6, 30, 16, 33)
+    # 마지막 일정: 종료 미상 → end None
+    assert plan.timeline[3].title == "판교 미팅" and plan.timeline[3].end is None
+
+
+async def test_review_schedule_timeline_omits_travel_without_leg():
+    # start_from 미제공 → 첫 구간 이동이 없다 → 타임라인은 [schedule, travel, schedule].
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
+    plan = await svc.review_schedule(events)
+    assert [t.kind.value for t in plan.timeline] == ["schedule", "travel", "schedule"]
+
+
+async def test_review_schedule_need_events_empty_timeline():
+    # need_events면 타임라인도 비어 있다(기존 계약 보존).
+    plan = await _service().review_schedule(None)
+    assert plan.status == "need_events" and plan.timeline == []
+
+
 async def test_review_schedule_fills_briefing():
     events = [
         ScheduleEvent(title="신림 미팅", place="신림역",
@@ -883,3 +1018,716 @@ async def test_find_slot_when_place_equals_event_location():
     # in=강남→강남 0분(버퍼 base 5) → start 11:30+0+5 ; out=강남→판교 19분·환승1(버퍼 8) → end 17:00−19−8
     assert res.slots[0].start == datetime(2026, 6, 30, 11, 35)
     assert res.slots[0].end == datetime(2026, 6, 30, 16, 33)
+
+
+# --- CalendarSource seam (ADR-025 ⓑ) — events 인자 미제공 시 주입된 소스가 채운다 ---
+async def test_manual_calendar_source_returns_events():
+    events = [ScheduleEvent(title="A", place="신림역", start=datetime(2026, 6, 30, 13, 0))]
+    src = ManualCalendarSource(events)
+    assert await src.fetch_events() == events
+    assert await src.fetch_events(day=None) == events  # day는 무시하는 어댑터
+
+
+async def test_review_schedule_uses_calendar_source_when_no_events():
+    # events 미제공이어도 주입된 CalendarSource가 채우면 need_events 대신 타임라인을 낸다.
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(
+        geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]),
+        calendar_source=ManualCalendarSource(events),
+    )
+    plan = await svc.review_schedule(None, start_from="집")
+    assert plan.status == "ok" and len(plan.items) == 2
+    assert [t.kind.value for t in plan.timeline] == ["travel", "schedule", "travel", "schedule"]
+
+
+async def test_review_schedule_merges_events_with_source():
+    # ADR-027 ⓓ: events + 캘린더를 병합(배타 아님). 다른 일정이면 둘 다 시간순으로 나온다.
+    passed = [ScheduleEvent(title="신림 미팅", place="신림역", start=datetime(2026, 6, 30, 13, 0))]
+    src_events = [ScheduleEvent(title="딴 일정", place="강남역", start=datetime(2026, 6, 30, 15, 0))]
+    svc = _service(
+        geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]),
+        calendar_source=ManualCalendarSource(src_events),
+    )
+    plan = await svc.review_schedule(passed, start_from="집")
+    assert [it.title for it in plan.items] == ["신림 미팅", "딴 일정"]  # 13:00, 15:00 병합
+
+
+async def test_review_schedule_merge_dedups_title_and_start():
+    # 제목+시작 완전 일치는 중복 제거(manual 우선). 캘린더의 같은 일정은 한 번만.
+    passed = [ScheduleEvent(title="신림 미팅", place="신림역", start=datetime(2026, 6, 30, 13, 0))]
+    src = [ScheduleEvent(title="신림 미팅", place="신림역", start=datetime(2026, 6, 30, 13, 0))]
+    svc = _service(
+        geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]),
+        calendar_source=ManualCalendarSource(src),
+    )
+    plan = await svc.review_schedule(passed, start_from="집")
+    assert [it.title for it in plan.items] == ["신림 미팅"]  # 중복 1건만
+
+
+# --- _merge_events dedup 규칙 (순수) ---------------------------------------------
+
+
+def test_merge_drops_time_only_with_same_start_as_manual():
+    manual = [ScheduleEvent(title="회의", place="강남역", start=datetime(2026, 6, 30, 13, 0))]
+    calendar = [ScheduleEvent(title=None, place=None,
+                              start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0))]
+    merged = _merge_events(manual, calendar)
+    assert len(merged) == 1 and merged[0].title == "회의"  # time-only drop(manual 우선)
+
+
+def test_merge_augments_manual_place_from_calendar():
+    manual = [ScheduleEvent(title="회의", place=None, start=datetime(2026, 6, 30, 13, 0))]  # 장소 없음
+    calendar = [ScheduleEvent(title="회의", place="강남역", start=datetime(2026, 6, 30, 13, 0))]
+    merged = _merge_events(manual, calendar)
+    assert len(merged) == 1 and merged[0].place == "강남역"  # 같은 일정 → 캘린더 장소 보강
+
+
+def test_merge_keeps_time_only_at_distinct_start():
+    manual = [ScheduleEvent(title="회의", place="강남역", start=datetime(2026, 6, 30, 13, 0))]
+    calendar = [ScheduleEvent(title=None, place=None,
+                              start=datetime(2026, 6, 30, 15, 0), end=datetime(2026, 6, 30, 16, 0))]
+    merged = _merge_events(manual, calendar)
+    assert [e.title for e in merged] == ["회의", None]  # 다른 시각 time-only는 busy로 유지
+
+
+async def test_review_nudges_registration_for_titleless_events():
+    # time-only busy(제목·장소 없음)가 있으면 등록 넛지 메시지(결정 ③).
+    events = [ScheduleEvent(title=None, place=None,
+                            start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0))]
+    plan = await _service().review_schedule(events)
+    assert plan.status == "ok" and "등록" in (plan.message or "")
+
+
+async def test_find_slot_uses_calendar_source_when_no_events():
+    # find_available_slot도 동일 dual source — events 미제공 시 소스에서 채워 계산한다.
+    events = [
+        ScheduleEvent(title="신림", place="신림역",
+                      start=datetime(2026, 6, 30, 10, 0), end=datetime(2026, 6, 30, 11, 0)),
+        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(
+        geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]),
+        calendar_source=ManualCalendarSource(events),
+    )
+    res = await svc.find_available_slot("강남역", 60, events=None)
+    assert res.status == "ok"  # need_events가 아니라 실제 계산
+    assert res.place is not None and res.place.name == "강남역"
+
+
+# --- review_schedule date 파라미터 → CalendarSource 조회 날짜(C2 ③) -------------
+class _SpyCalendarSource:
+    """fetch_events에 넘어온 day를 기록하는 스파이(date 스레딩·events 우선 계약 검증용)."""
+
+    def __init__(self, events):
+        self._events = events
+        self.days = []
+
+    async def fetch_events(self, day=None):
+        self.days.append(day)
+        return self._events
+
+
+def _spy_svc(spy):
+    return _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]), calendar_source=spy)
+
+
+async def test_review_schedule_threads_date_to_calendar_source():
+    events = [ScheduleEvent(title="신림", place="신림역",
+                            start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0))]
+    spy = _SpyCalendarSource(events)
+    await _spy_svc(spy).review_schedule(None, start_from="집", date=date(2026, 7, 10))
+    assert spy.days == [date(2026, 7, 10)]  # 지정 날짜가 소스로 그대로 전달
+
+
+async def test_review_schedule_date_defaults_none_to_source():
+    events = [ScheduleEvent(title="신림", place="신림역",
+                            start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0))]
+    spy = _SpyCalendarSource(events)
+    await _spy_svc(spy).review_schedule(None, start_from="집")
+    assert spy.days == [None]  # 미지정 → 소스가 오늘로 기본 처리(day=None)
+
+
+async def test_review_schedule_merges_source_even_with_explicit_events():
+    # ADR-027 ⓓ: events가 있어도 소스를 조회해 병합한다(date 전달). 배타→병합 동작 변경.
+    passed = [ScheduleEvent(title="신림 미팅", place="신림역", start=datetime(2026, 6, 30, 13, 0))]
+    spy = _SpyCalendarSource(
+        [ScheduleEvent(title="딴 일정", place="강남역", start=datetime(2026, 6, 30, 15, 0))]
+    )
+    plan = await _spy_svc(spy).review_schedule(passed, date=date(2026, 7, 10))
+    assert spy.days == [date(2026, 7, 10)]  # 병합 위해 소스 조회(지정 날짜)
+    assert [it.title for it in plan.items] == ["신림 미팅", "딴 일정"]
+
+
+async def test_find_slot_threads_date_to_calendar_source():
+    # find_available_slot도 review_schedule과 동일 규칙 — date를 소스 조회 날짜로 전달.
+    events = [
+        ScheduleEvent(title="신림", place="신림역",
+                      start=datetime(2026, 6, 30, 10, 0), end=datetime(2026, 6, 30, 11, 0)),
+        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    spy = _SpyCalendarSource(events)
+    await _spy_svc(spy).find_available_slot("강남역", 60, events=None, date=date(2026, 7, 10))
+    assert spy.days == [date(2026, 7, 10)]
+
+
+async def test_find_slot_date_defaults_none_to_source():
+    events = [
+        ScheduleEvent(title="신림", place="신림역",
+                      start=datetime(2026, 6, 30, 10, 0), end=datetime(2026, 6, 30, 11, 0)),
+        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    spy = _SpyCalendarSource(events)
+    await _spy_svc(spy).find_available_slot("강남역", 60, events=None)
+    assert spy.days == [None]  # 미지정 → 오늘(소스 기본)
+
+
+async def test_find_slot_merges_source_even_with_explicit_events():
+    # ADR-027 ⓓ: find_available_slot도 events+소스 병합(소스 조회). 소스 일정은 창 밖(20:00)이라 무영향.
+    events = [
+        ScheduleEvent(title="신림", place="신림역",
+                      start=datetime(2026, 6, 30, 10, 0), end=datetime(2026, 6, 30, 11, 0)),
+        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    spy = _SpyCalendarSource([ScheduleEvent(title="딴거", place="강남역", start=datetime(2026, 6, 30, 20, 0))])
+    res = await _spy_svc(spy).find_available_slot("강남역", 60, events=events, date=date(2026, 7, 10))
+    assert spy.days == [date(2026, 7, 10)]  # 병합 위해 소스 조회
+    assert res.status == "ok"
+
+
+async def test_find_slot_placeless_busy_blocks_slot():
+    # placeless(제목·장소 없는) busy 일정이라도 start/end 있으면 슬롯을 막는다(결정 ③).
+    events = [
+        ScheduleEvent(title="신림", place="신림역",
+                      start=datetime(2026, 6, 30, 10, 0), end=datetime(2026, 6, 30, 11, 0)),
+        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+        # 12:00~16:00 통째로 막는 placeless busy(장소 없음) → 그 사이 60분 창이 사라져야 한다.
+        ScheduleEvent(title=None, place=None,
+                      start=datetime(2026, 6, 30, 12, 0), end=datetime(2026, 6, 30, 16, 0)),
+    ]
+    svc = _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]))
+    res = await svc.find_available_slot("강남역", 60, events=events)
+    # busy가 없었다면 11:00~17:00 큰 창이 있으나, 12~16 busy로 조각나 60분이 안 남는다.
+    for s in res.slots:
+        assert not (s.start < datetime(2026, 6, 30, 16, 0) and s.end > datetime(2026, 6, 30, 12, 0))
+
+
+# --- create_calendar_event (D3, ②) -------------------------------------------
+
+# 모호(단일특정 실패) 케이스용: 같은 이름 두 곳, 좌표가 멀어 클러스터 2개 → candidates.
+CITYHALL_A = PlaceRef(name="시청역", x=126.9784, y=37.5665)
+CITYHALL_B = PlaceRef(name="시청역", x=129.0756, y=35.1796)
+
+
+async def test_create_event_geocodes_place_and_attaches_coords():
+    writer = FakeWriter()
+    svc = _service(geocoder=FakeGeocoder({"강남역": [GANGNAM]}), calendar_writer=writer)
+    res = await svc.create_calendar_event(
+        "강남 미팅", datetime(2026, 7, 8, 14, 0), place="강남역"
+    )
+    assert res.status == "created" and res.event_id == "EVID-1"
+    assert res.name_only is False and res.place is not None and res.place.name == "강남역"
+    loc = writer.created[0]["location"]  # 좌표까지 붙여 등록(PlaceRef y=위도→lat)
+    assert loc.latitude == GANGNAM.y and loc.longitude == GANGNAM.x
+
+
+async def test_create_event_default_end_plus_one_hour():
+    writer = FakeWriter()
+    svc = _service(calendar_writer=writer)
+    await svc.create_calendar_event("약속", datetime(2026, 7, 8, 14, 0))  # end 미제공
+    c = writer.created[0]
+    assert c["end"] == datetime(2026, 7, 8, 15, 0)  # +1h
+
+
+async def test_create_event_placeless_accepted():
+    writer = FakeWriter()
+    svc = _service(calendar_writer=writer)
+    res = await svc.create_calendar_event("무장소 약속", datetime(2026, 7, 8, 14, 0))
+    assert res.status == "created"
+    assert writer.created[0]["location"] is None  # 무장소 수용
+
+
+async def test_create_event_defaults_title_from_place_when_omitted():
+    # 제목 미제공 시 되묻지 않고 장소 기반 기본 제목 사용(ADR-028 ② UX).
+    writer = FakeWriter()
+    svc = _service(geocoder=FakeGeocoder({"강남역": [GANGNAM]}), calendar_writer=writer)
+    res = await svc.create_calendar_event(None, datetime(2026, 7, 8, 14, 0), place="강남역")
+    assert res.status == "created"
+    assert res.title == "강남역 약속"
+    assert writer.created[0]["title"] == "강남역 약속"
+
+
+async def test_create_event_defaults_title_placeless_when_omitted():
+    # 장소도 없고 제목도 없으면(빈 문자열 포함) "약속".
+    writer = FakeWriter()
+    svc = _service(calendar_writer=writer)
+    res = await svc.create_calendar_event("", datetime(2026, 7, 8, 14, 0))
+    assert res.status == "created"
+    assert res.title == "약속"
+
+
+async def test_create_event_ambiguous_place_registers_name_only_with_candidates():
+    writer = FakeWriter()
+    svc = _service(
+        geocoder=FakeGeocoder({"시청역": [CITYHALL_A, CITYHALL_B]}), calendar_writer=writer
+    )
+    res = await svc.create_calendar_event("회의", datetime(2026, 7, 8, 14, 0), place="시청역")
+    assert res.status == "created"  # 등록은 성공(②)
+    assert res.name_only is True and len(res.candidates) >= 2  # 후보 안내
+    loc = writer.created[0]["location"]
+    assert loc.name == "시청역" and loc.latitude is None  # 이름만(좌표 없음)
+
+
+async def test_create_event_not_linked_returns_status():
+    svc = _service(calendar_writer=FakeWriter(not_linked=True))
+    res = await svc.create_calendar_event("약속", datetime(2026, 7, 8, 14, 0))
+    assert res.status == "not_linked" and res.event_id is None
+
+
+async def test_create_event_no_writer_returns_not_linked():
+    # 익명/미배선(writer 없음) — 방어적으로 not_linked(도구는 auth build에만 노출).
+    res = await _service().create_calendar_event("약속", datetime(2026, 7, 8, 14, 0))
+    assert res.status == "not_linked"
+
+
+async def test_create_event_passes_reminders_to_writer():
+    # 이동/출발 일정 등록 시 reminders=[0](출발 알림)이 writer까지 전달된다(알림 갭 보완).
+    writer = FakeWriter()
+    svc = _service(calendar_writer=writer)
+    await svc.create_calendar_event(
+        "이동: 양천도서관 → 잠실역", datetime(2026, 7, 10, 13, 55), reminders=[0]
+    )
+    assert writer.created[0]["reminders"] == [0]
+
+
+async def test_create_event_no_reminders_by_default():
+    # 일반 약속(reminders 미제공)은 알림 없음(None) — 기본 동작 유지.
+    writer = FakeWriter()
+    svc = _service(calendar_writer=writer)
+    await svc.create_calendar_event("약속", datetime(2026, 7, 8, 14, 0))
+    assert writer.created[0]["reminders"] is None
+
+
+async def test_create_event_passes_memo_to_writer():
+    # 이동 일정 경로를 memo로 넘기면 writer의 description으로 전달된다(상세 화면 노출용).
+    writer = FakeWriter()
+    svc = _service(calendar_writer=writer)
+    await svc.create_calendar_event(
+        "이동: 집 → 강남역", datetime(2026, 7, 8, 13, 0), memo="🚇 집 -[2호선]- 강남"
+    )
+    assert writer.created[0]["description"] == "🚇 집 -[2호선]- 강남"
+
+
+async def test_create_event_no_memo_leaves_description_none():
+    writer = FakeWriter()
+    svc = _service(calendar_writer=writer)
+    await svc.create_calendar_event("약속", datetime(2026, 7, 8, 14, 0))
+    assert writer.created[0]["description"] is None
+
+
+async def test_create_event_kind_travel_flags_writer():
+    # kind="travel" → writer에 is_travel=True 전달(태그 주입은 writer 몫). review가 이 태그로
+    # 이동 일정을 제외해 "이동의 이동" 계산을 막는다(ADR-028 ①, 사용자 합의).
+    writer = FakeWriter()
+    svc = _service(calendar_writer=writer)
+    await svc.create_calendar_event(
+        "이동: 집 → 강남역", datetime(2026, 7, 8, 13, 0), kind="travel"
+    )
+    assert writer.created[0]["is_travel"] is True
+
+
+async def test_create_event_default_kind_is_appointment():
+    # kind 미지정(기본 appointment) → is_travel=False(일반 약속은 review에 노출·기존 계약 불변).
+    writer = FakeWriter()
+    svc = _service(calendar_writer=writer)
+    await svc.create_calendar_event("약속", datetime(2026, 7, 8, 14, 0))
+    assert writer.created[0]["is_travel"] is False
+
+
+# --- sync_travel_blocks (D4) — review와 동일 leg 계산 → travel block upsert -------------
+
+
+async def test_sync_builds_travel_blocks_from_legs():
+    writer = FakeWriter()
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(
+        geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]), calendar_writer=writer
+    )
+    res = await svc.sync_travel_blocks(events, start_from="집")
+    assert res.status == "synced" and res.created == 2
+    assert len(writer.upserted) == 2  # 집→신림, 신림→판교
+    b0 = writer.upserted[0]
+    assert b0.title == "이동: 집 → 신림역"
+    assert b0.depart == datetime(2026, 6, 30, 12, 33)  # review와 동일 역산(19+8 버퍼)
+    assert b0.arrive == datetime(2026, 6, 30, 13, 0)
+    assert b0.target_title == "신림 미팅" and b0.target_start == datetime(2026, 6, 30, 13, 0)
+    assert b0.place.name == "신림역" and b0.reminders == [0]
+    assert b0.route_summary == "신정 -[수도권 2호선]- 신도림"
+    assert "동기화" in res.briefing
+
+
+async def test_sync_first_leg_skipped_without_start_from():
+    # start_from 없으면 첫 일정까지의 구간이 없다 → 그 travel block 미생성(신림→판교만).
+    writer = FakeWriter()
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역", start=datetime(2026, 6, 30, 13, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(
+        geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]), calendar_writer=writer
+    )
+    await svc.sync_travel_blocks(events)  # start_from 없음
+    assert [b.title for b in writer.upserted] == ["이동: 신림역 → 판교역"]
+
+
+async def test_sync_no_writer_not_linked():
+    events = [ScheduleEvent(title="x", place="신림역", start=datetime(2026, 6, 30, 13, 0))]
+    res = await _service().sync_travel_blocks(events)  # writer 없음
+    assert res.status == "not_linked"
+
+
+async def test_sync_no_events_need_events():
+    res = await _service(calendar_writer=FakeWriter()).sync_travel_blocks(None)
+    assert res.status == "need_events"
+
+
+async def test_sync_does_not_merge_events_exclusive():
+    # write 도구(D4) 계약 불변: sync는 병합 안 함 — events 명시 시 소스 미조회(merge=False).
+    spy = _SpyCalendarSource(
+        [ScheduleEvent(title="소스일정", place="강남역", start=datetime(2026, 6, 30, 15, 0))]
+    )
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    writer = FakeWriter()
+    svc = _service(
+        geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]),
+        calendar_source=spy, calendar_writer=writer,
+    )
+    await svc.sync_travel_blocks(events, start_from="집")
+    assert spy.days == []  # 소스 미조회(병합 안 함 — D4 pre-D5 계약)
+    assert all("강남" not in b.title for b in writer.upserted)  # 소스 일정은 블록에 없음
+
+
+async def test_sync_writer_not_linked_returns_status():
+    writer = FakeWriter(not_linked=True)
+    events = [
+        ScheduleEvent(title="신림 미팅", place="신림역",
+                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
+        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
+    ]
+    svc = _service(
+        geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]), calendar_writer=writer
+    )
+    res = await svc.sync_travel_blocks(events, start_from="집")
+    assert res.status == "not_linked"
+
+
+# --- plan_route_schedule (E1, ADR-030) ---
+# 콜리니어 A(127.00)-B(127.05)-C(127.10): 하버사인 top-1 = A→B→C(단조).
+RP_A = PlaceRef(name="A역", x=127.00, y=37.50)
+RP_B = PlaceRef(name="B역", x=127.05, y=37.50)
+RP_C = PlaceRef(name="C역", x=127.10, y=37.50)
+RP_HOME = PlaceRef(name="집출발", x=126.99, y=37.50)
+
+
+def _route_geocoder(mapping=None):
+    return FakeGeocoder(mapping or {"A역": [RP_A], "B역": [RP_B], "C역": [RP_C]})
+
+
+class CoordRouter:
+    """좌표쌍마다 다른 경로를 돌려주는 라우터 — 실측이 하버사인 순위를 뒤집는지 검증용."""
+
+    def __init__(self, by_pair=None, default=None):
+        self.by_pair = by_pair or {}  # (sx,sy,ex,ey) → routes
+        self.default = default if default is not None else [SUBWAY]
+        self.calls = []
+
+    async def search_routes(self, sx, sy, ex, ey, *, search_path_type=0):
+        self.calls.append((sx, sy, ex, ey))
+        return self.by_pair.get((sx, sy, ex, ey), self.default)
+
+
+def _leg(mins, mode="subway"):
+    return RouteInput(mode=mode, total_time_min=mins, walk_min=5, transfer_count=0,
+                      path_summary=f"경로 {mins}분")
+
+
+async def test_route_happy_path_orders_and_timeline():
+    visits = [RouteVisit(place="A역"), RouteVisit(place="B역"), RouteVisit(place="C역")]
+    svc = _service(geocoder=_route_geocoder(), router=CoordRouter(default=[_leg(19)]))
+    plan = await svc.plan_route_schedule(visits)
+    assert plan.status == "ok"
+    assert plan.visit_order == ["A역", "B역", "C역"]  # 하버사인 최단(콜리니어)
+    # 출발지 없음 → 첫 방문은 이동 없이 시작: [schedule, travel, schedule, travel, schedule]
+    assert [t.kind.value for t in plan.timeline] == [
+        "schedule", "travel", "schedule", "travel", "schedule"
+    ]
+    assert plan.total_travel_min == 38  # 19 + 19
+    assert len(plan.calendar_suggestions) == 3
+    assert plan.disclaimer == ROUTE_DISCLAIMER
+    # 이동 칸은 RouteOption 조립(path_summary 스레딩)
+    tv = plan.timeline[1]
+    assert tv.kind.value == "travel" and tv.leg is not None
+    assert tv.leg.path_summary == "경로 19분"
+
+
+async def test_route_measured_travel_overrides_heuristic_order():
+    # 하버사인 top-1은 A→B→C지만 실측상 A→C→B가 훨씬 짧으면 순서가 뒤집힌다(ADR-030 ⓐ).
+    by_pair = {
+        (RP_A.x, RP_A.y, RP_C.x, RP_C.y): [_leg(5)],   # A→C 5분
+        (RP_C.x, RP_C.y, RP_B.x, RP_B.y): [_leg(5)],   # C→B 5분
+        (RP_A.x, RP_A.y, RP_B.x, RP_B.y): [_leg(40)],  # A→B 40분
+        (RP_B.x, RP_B.y, RP_C.x, RP_C.y): [_leg(40)],  # B→C 40분
+        (RP_B.x, RP_B.y, RP_A.x, RP_A.y): [_leg(40)],  # B→A 40분
+    }
+    svc = _service(geocoder=_route_geocoder(), router=CoordRouter(by_pair, default=[_leg(99)]))
+    plan = await svc.plan_route_schedule(
+        [RouteVisit(place="A역"), RouteVisit(place="B역"), RouteVisit(place="C역")]
+    )
+    assert plan.visit_order == ["A역", "C역", "B역"]
+    assert plan.total_travel_min == 10  # 5 + 5
+
+
+async def test_route_need_places_no_external_calls():
+    geo = _route_geocoder()
+    router = CoordRouter()
+    svc = _service(geocoder=geo, router=router)
+    plan = await svc.plan_route_schedule([RouteVisit(place="A역")])
+    assert plan.status == "need_places"
+    assert geo.calls == {} and router.calls == []  # 개수 검증은 외부 콜 0
+
+
+async def test_route_too_many_places_no_external_calls():
+    geo = _route_geocoder()
+    router = CoordRouter()
+    svc = _service(geocoder=geo, router=router)
+    visits = [RouteVisit(place=f"장소{i}") for i in range(7)]
+    plan = await svc.plan_route_schedule(visits)
+    assert plan.status == "too_many_places"
+    assert geo.calls == {} and router.calls == []
+
+
+async def test_route_unresolved_returns_candidates_no_plan():
+    # 한 곳이라도 단일특정 실패 → 부분 계획 없이 되묻기(ADR-030 ⓔ).
+    geo = _route_geocoder({"A역": [RP_A], "시청역": [CITYHALL_SEOUL, CITYHALL_BUSAN]})
+    router = CoordRouter()
+    svc = _service(geocoder=geo, router=router)
+    plan = await svc.plan_route_schedule([RouteVisit(place="A역"), RouteVisit(place="시청역")])
+    assert plan.status == "unresolved"
+    assert "시청역" in plan.unresolved
+    assert plan.candidates["시청역"] and len(plan.candidates["시청역"]) <= 3
+    assert plan.timeline == []  # 부분 계획 없음
+    assert router.calls == []  # 순서 탐색·실측 진입 안 함
+
+
+async def test_route_unanchored_hides_depart_at():
+    # 시간 제약(depart_at·finish_by) 없으면 절대 출발시각을 노출하지 않는다 — 근거 없는 시각 단정 회피.
+    # (동선·소요시간만 물은 질문에 now를 날조해 자정 넘김 타임라인을 만들던 문제를 차단.)
+    svc = _service(geocoder=_route_geocoder(), router=CoordRouter(default=[_leg(19)]))
+    plan = await svc.plan_route_schedule([RouteVisit(place="A역"), RouteVisit(place="B역")])
+    assert plan.depart_at is None
+    assert "나서면" not in (plan.briefing or "")
+
+
+async def test_route_unanchored_display_omits_clock_and_stay():
+    # 시간 제약 없으면 display에 HH:MM 시각·체류·여유 없이 순서+구간 소요만 + 안내 문구.
+    svc = _service(geocoder=_route_geocoder(), router=CoordRouter(default=[_leg(19)]))
+    plan = await svc.plan_route_schedule([RouteVisit(place="A역"), RouteVisit(place="B역")])
+    assert re.search(r"\d\d:\d\d", plan.display or "") is None  # 절대 시각 없음
+    assert "· 여유" not in plan.display  # 이동 행 여유 표기 없음(안내 문구의 '도착·여유'와 구분)
+    assert "체류 ~" not in plan.display  # 방문 체류창 없음
+    assert "출발 시각을 알려주시면" in plan.display
+    assert "약 19분" in plan.display  # 구간 소요는 유지
+
+
+async def test_route_anchored_shows_clock_times():
+    # depart_at을 주면 절대 시각 타임라인 복원(기존 동작 — 시각 근거가 생김).
+    svc = _service(geocoder=_route_geocoder(), router=CoordRouter(default=[_leg(19)]))
+    plan = await svc.plan_route_schedule(
+        [RouteVisit(place="A역"), RouteVisit(place="B역")], depart_at=CLOCK
+    )
+    assert plan.depart_at == CLOCK
+    assert re.search(r"\d\d:\d\d", plan.display or "") is not None
+
+
+async def test_route_finish_by_exceeded_infeasible():
+    # 체류 큰 방문 + 짧은 finish_by → 종료가 목표를 넘겨 feasible False + 안내.
+    visits = [RouteVisit(place="A역", stay_minutes=120), RouteVisit(place="B역", stay_minutes=120)]
+    svc = _service(geocoder=_route_geocoder(), router=CoordRouter(default=[_leg(19)]))
+    plan = await svc.plan_route_schedule(
+        visits, depart_at=CLOCK, finish_by=datetime(2026, 6, 29, 21, 0)
+    )
+    assert plan.feasible is False
+    assert plan.message is not None
+
+
+async def test_route_calendar_suggestions_match_stay_windows():
+    visits = [RouteVisit(place="A역", stay_minutes=30), RouteVisit(place="B역", stay_minutes=45)]
+    svc = _service(geocoder=_route_geocoder(), router=CoordRouter(default=[_leg(19)]))
+    plan = await svc.plan_route_schedule(visits, depart_at=CLOCK)
+    # 각 방문 = schedule 타임라인의 체류창과 calendar_suggestion이 일치
+    schedules = [t for t in plan.timeline if t.kind.value == "schedule"]
+    assert len(plan.calendar_suggestions) == len(schedules) == 2
+    for cs, sc in zip(plan.calendar_suggestions, schedules):
+        assert cs.start == sc.start and cs.end == sc.end
+
+
+async def test_route_geocoding_deduped_across_start_from():
+    # start_from == 방문 장소면 지오코딩 1회(dedup + 메모이즈).
+    geo = _route_geocoder({"A역": [RP_A], "B역": [RP_B]})
+    svc = _service(geocoder=geo, router=CoordRouter(default=[_leg(19)]))
+    await svc.plan_route_schedule(
+        [RouteVisit(place="A역"), RouteVisit(place="B역")], start_from="A역"
+    )
+    assert geo.calls["A역"] == 1
+
+
+async def test_route_with_start_and_end_anchors():
+    # 출발지 있으면 첫 타임라인이 travel(출발지→첫 방문)로 시작.
+    geo = _route_geocoder({"A역": [RP_A], "B역": [RP_B], "집출발": [RP_HOME]})
+    svc = _service(geocoder=geo, router=CoordRouter(default=[_leg(19)]))
+    plan = await svc.plan_route_schedule(
+        [RouteVisit(place="A역"), RouteVisit(place="B역")], start_from="집출발"
+    )
+    assert plan.timeline[0].kind.value == "travel"
+    assert plan.timeline[0].origin.name == "집출발"
+
+
+async def test_route_no_start_nudges_and_briefing_no_departure_phrase():
+    # 출발지 없음: 비차단(status ok) 유지하되 briefing '나서면' 제거·'가장 먼저 …부터' + display 💡 넛지.
+    svc = _service(geocoder=_route_geocoder(), router=CoordRouter(default=[_leg(19)]))
+    plan = await svc.plan_route_schedule([RouteVisit(place="A역"), RouteVisit(place="B역")])
+    assert plan.status == "ok"  # 계획 중단 없음(비차단)
+    assert "나서면" not in plan.briefing
+    assert "가장 먼저 A역부터 방문하는 순서가 좋아요." in plan.briefing
+    assert "💡 출발지를 알려주시면 첫 장소까지 이동도 계산해요." in plan.display
+
+
+async def test_route_with_start_keeps_departure_phrase_no_nudge():
+    geo = _route_geocoder({"A역": [RP_A], "B역": [RP_B], "집출발": [RP_HOME]})
+    svc = _service(geocoder=geo, router=CoordRouter(default=[_leg(19)]))
+    plan = await svc.plan_route_schedule(
+        [RouteVisit(place="A역"), RouteVisit(place="B역")], start_from="집출발", depart_at=CLOCK
+    )
+    assert "나서면" in plan.briefing and "가장 먼저" not in plan.briefing
+    assert "💡" not in plan.display  # 출발지 있으면 넛지 없음
+
+
+async def test_route_end_place_arrival_row_not_in_suggestions():
+    # end_place 도착 행은 display에만 — calendar_suggestions는 방문 수만큼(도착지 제외), 산식 불변.
+    RP_END = PlaceRef(name="식당", x=127.10, y=37.50)  # query와 이름 일치(단일특정)
+    geo = _route_geocoder({"A역": [RP_A], "B역": [RP_B], "식당": [RP_END]})
+    svc = _service(geocoder=geo, router=CoordRouter(default=[_leg(19)]))
+    plan = await svc.plan_route_schedule(
+        [RouteVisit(place="A역"), RouteVisit(place="B역")], end_place="식당", depart_at=CLOCK
+    )
+    assert "📍 식당 도착" in plan.display  # 종료지 도착 행 표시
+    assert len(plan.calendar_suggestions) == 2  # 방문 2곳만(식당 도착은 등록 대상 아님)
+    assert all(cs.title in ("A역", "B역") for cs in plan.calendar_suggestions)
+    # 출발지 없음 → A는 이동-in 없음. 실제 leg = A→B(19) + B→식당(19) = 38(산식 불변, 도착행은 표시만).
+    assert plan.total_travel_min == 38
+
+
+async def test_route_default_depart_not_spuriously_past_with_advancing_clock():
+    # 실 클럭은 호출마다 진행 → depart_eff와 now를 각각 읽으면 depart_eff < now(µs)로 첫 leg가
+    # 거짓 '과거'가 된다(E1-5 라이브 발견). now를 한 번만 읽어 재사용하면 첫 leg가 정상 feasible.
+    class AdvancingClock:
+        def __init__(self, base):
+            self.t = base
+
+        def __call__(self):
+            v = self.t
+            self.t += timedelta(seconds=1)  # 매 호출 1초 진행
+            return v
+
+    geo = _route_geocoder({"A역": [RP_A], "B역": [RP_B], "집출발": [RP_HOME]})
+    svc = TripService(
+        geocoder=geo, router=CoordRouter(default=[_leg(19)]), weather=FakeWeather(),
+        clock=AdvancingClock(datetime(2026, 6, 29, 20, 0)),
+    )
+    svc._planner._matrix_pace_seconds = 0
+    plan = await svc.plan_route_schedule(
+        [RouteVisit(place="A역"), RouteVisit(place="B역")], start_from="집출발"
+    )
+    first_travel = plan.timeline[0]
+    assert first_travel.kind.value == "travel"
+    assert first_travel.feasible is True  # 거짓 '과거' 아님
+    assert first_travel.note is None
+    assert plan.feasible is True
+
+
+async def test_route_no_route_leg_shows_note_zero_advance():
+    # 어떤 순서든 특정 간선 경로가 없으면 그 이동은 0분 전진 + 안내(날조 금지).
+    from app.engine.routing import NO_ROUTE_NOTE
+    router = CoordRouter(default=[])  # 모든 경로 무경로
+    svc = _service(geocoder=_route_geocoder(), router=router)
+    plan = await svc.plan_route_schedule(
+        [RouteVisit(place="A역"), RouteVisit(place="B역")], depart_at=CLOCK
+    )
+    travel = [t for t in plan.timeline if t.kind.value == "travel"][0]
+    assert travel.leg is None and travel.note == NO_ROUTE_NOTE
+    assert travel.start == travel.end  # 0분 전진
+
+
+def _route_worst_case_points() -> dict[str, PlaceRef]:
+    """N=6 + start + end 최악 케이스 좌표(예산·주입 테스트 공용)."""
+    return {
+        "V0": PlaceRef(name="V0", x=127.00, y=37.50),
+        "V1": PlaceRef(name="V1", x=127.03, y=37.55),
+        "V2": PlaceRef(name="V2", x=127.08, y=37.52),
+        "V3": PlaceRef(name="V3", x=127.05, y=37.48),
+        "V4": PlaceRef(name="V4", x=127.10, y=37.58),
+        "V5": PlaceRef(name="V5", x=127.02, y=37.60),
+        "HOME": PlaceRef(name="HOME", x=126.98, y=37.51),
+        "END": PlaceRef(name="END", x=127.12, y=37.45),
+    }
+
+
+async def test_route_n6_worst_case_respects_call_budget():
+    # 콜 수 증명(ADR-030 ⓑ/ⓒ): N=6 + start + end 최악 케이스에서도 ODsay 콜 ≤ 기본 예산(8),
+    # 좌표쌍당 최대 1회(캐시·dedup) — 타임라인 조립은 캐시된 leg만 써 추가 콜 0.
+    pts = _route_worst_case_points()
+    geo = FakeGeocoder({name: [ref] for name, ref in pts.items()})
+    router = CoordRouter(default=[_leg(20)])
+    svc = _service(geocoder=geo, router=router)
+    plan = await svc.plan_route_schedule(
+        [RouteVisit(place=f"V{i}") for i in range(6)],
+        start_from="HOME",
+        end_place="END",
+    )
+    assert plan.status == "ok" and len(plan.visit_order) == 6
+    assert len(router.calls) <= 8  # 콜 예산 준수(warm 실측 후 16→8, 2웨이브 pacing으로 p99 3s)
+    assert len(router.calls) == len(set(router.calls))  # 좌표쌍당 1회 — 타임라인 조립은 추가 콜 0
+
+
+async def test_route_max_matrix_calls_injectable():
+    # ADR-030 ⓒ: 콜 예산은 주입 가능(하드코딩 금지). 기본=8(warm 실측 확정)이고, 주입값이
+    # edge_union max_edges로 전달돼 실측 간선 수를 좌우함을 증명(큰 예산 = 더 많은 간선 실측).
+    pts = _route_worst_case_points()
+    geo = FakeGeocoder({name: [ref] for name, ref in pts.items()})
+    visits = [RouteVisit(place=f"V{i}") for i in range(6)]
+
+    # 기본값 = 8(주입 없이).
+    assert _service(geocoder=geo, router=CoordRouter(default=[_leg(20)]))._route_max_matrix_calls == 8
+
+    r8 = CoordRouter(default=[_leg(20)])
+    await _service(geocoder=geo, router=r8, route_max_matrix_calls=8).plan_route_schedule(
+        visits, start_from="HOME", end_place="END"
+    )
+    r16 = CoordRouter(default=[_leg(20)])
+    await _service(geocoder=geo, router=r16, route_max_matrix_calls=16).plan_route_schedule(
+        visits, start_from="HOME", end_place="END"
+    )
+    assert len(r8.calls) <= 8  # 주입 8 = 기본 예산 준수
+    # 주입값이 실제로 흐른다 — 예산 16이 8보다 더 많은 유향 간선을 실측(top-1은 양쪽 보존).
+    assert len(r16.calls) > len(r8.calls)
