@@ -367,6 +367,27 @@ def build_server(service: TripService, *, auth: AuthWiring | None = None) -> Fas
     return server
 
 
+def build_http_app(server: FastMCP):
+    """`server.streamable_http_app()`에 익명 discovery 게이트를 적용해 반환(ADR-031).
+
+    auth 빌드의 `/mcp` Route는 SDK가 `RequireAuthMiddleware`로 감싸는데, PlayMCP "정보
+    불러오기"는 그 뒤에서 무토큰 `tools/list`를 쳐 401 → 도구 0개로 표시된다. 여기서 그 Route의
+    endpoint를 `AnonymousDiscoveryGate`로 한 번 더 감싸 `initialize`·`tools/list` 등 discovery만
+    pre-auth 허용하고 `tools/call`은 원래 게이트로 그대로 폴백시킨다(OAuth 검증 재구현 없음).
+    익명 빌드(auth=None)는 감쌀 `RequireAuthMiddleware` route가 없어 그대로 통과(no-op, 회귀 0).
+    """
+    from mcp.server.auth.middleware.bearer_auth import RequireAuthMiddleware
+    from starlette.routing import Route
+
+    from app.auth.middleware import AnonymousDiscoveryGate
+
+    app = server.streamable_http_app()
+    for route in app.routes:
+        if isinstance(route, Route) and isinstance(route.app, RequireAuthMiddleware):
+            route.app = AnonymousDiscoveryGate(route.app)
+    return app
+
+
 def _register_write_tools(server: FastMCP, service: TripService) -> None:
     """쓰기 도구를 **auth build에서만** 등록한다(ADR-028). 익명 모드엔 노출되지 않는다.
 
@@ -638,6 +659,7 @@ async def create_auth_wiring() -> AuthWiring | None:
 async def _run_http_with_auth() -> None:
     """OAuth AS를 무장한 HTTP 서버를 단일 이벤트 루프에서 조립·serve한다.
 
+    build_http_app이 `/mcp` Bearer 게이트에 익명 discovery 화이트리스트를 적용한다(ADR-031).
     BasicAuthFormMiddleware는 FastMCP `run()`에 주입 훅이 없어(streamable_http_app을 만들자마자
     uvicorn에 넘김) 반환 앱을 밖에서 감싼다 — `/token`·`/revoke` POST의 Basic 헤더를 SDK가 읽는
     form으로 투영(ADR-026 ⓓ). lifespan(세션매니저)은 미들웨어를 그대로 통과한다.
@@ -652,7 +674,7 @@ async def _run_http_with_auth() -> None:
         calendar_writer=auth.calendar_writer if auth else None,
     )
     server = build_server(service, auth=auth)
-    app = BasicAuthFormMiddleware(server.streamable_http_app())
+    app = BasicAuthFormMiddleware(build_http_app(server))
     config = uvicorn.Config(
         app,
         host=os.environ.get("HOST", "127.0.0.1"),

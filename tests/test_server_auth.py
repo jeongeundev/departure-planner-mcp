@@ -12,7 +12,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -25,6 +27,7 @@ from app.server import (
     EXPECTED_TOOL_NAMES,
     EXPECTED_WRITE_TOOL_NAMES,
     AuthWiring,
+    build_http_app,
     build_server,
 )
 from app.services.kakao_oauth_client import KakaoOAuthClient
@@ -34,6 +37,28 @@ from app.service import TripService
 ISSUER = "http://localhost"
 RESOURCE = "http://localhost/mcp"
 ADMIN_KEY = "test-primary-admin-key"  # unlink 웹훅 진위 검증용(카카오 대표 어드민 키 대역)
+# 무상태 SSE 모드(json_response=False) POST는 두 미디어타입 모두 accept해야 406을 피한다.
+_MCP_HEADERS = {"Accept": "application/json, text/event-stream"}
+# raw 세션매니저(discovery 화이트리스트 통과분)까지 도달하는 요청 전용 base_url — FastMCP 기본
+# DNS rebinding 보호가 "localhost:*"(포트 필수) 패턴만 허용해 무포트 host를 거부한다.
+_MCP_BASE_URL = "http://localhost:8000"
+
+
+def _sse_json(text: str) -> dict:
+    """EventSourceResponse 바디에서 첫 `data:` 라인의 JSON을 파싱(단일 이벤트 가정)."""
+    for line in text.splitlines():
+        if line.startswith("data:"):
+            return json.loads(line[len("data:") :].strip())
+    raise AssertionError(f"no SSE data line in response: {text!r}")
+
+
+@asynccontextmanager
+async def _running(app):
+    """Starlette lifespan(세션매니저 `.run()`)을 구동한 채 앱을 넘긴다 — discovery 화이트리스트를
+    통과해 raw 세션매니저까지 도달하는 요청(200 기대)엔 task group이 필요하다. 401로 즉시
+    거부되는 게이트 경로는 세션매니저에 닿지 않아 이 컨텍스트가 불필요(기존 401 테스트 무영향)."""
+    async with app.router.lifespan_context(app):
+        yield app
 
 
 class _Stub:
@@ -180,25 +205,43 @@ async def test_auth_on_mounts_metadata_and_gates_mcp(tmp_path: Path):
             _service(),
             auth=AuthWiring(provider=provider, issuer_url=ISSUER, resource_url=RESOURCE),
         )
-        transport = httpx.ASGITransport(app=server.streamable_http_app())
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
-            meta = await c.get("/.well-known/oauth-authorization-server")
-            assert meta.status_code == 200, meta.text
-            body = meta.json()
-            assert body["issuer"].rstrip("/") == ISSUER
-            assert body["authorization_endpoint"].endswith("/authorize")
-            assert body["token_endpoint"].endswith("/token")
-            assert body["code_challenge_methods_supported"] == ["S256"]
+        # build_http_app 경유(익명 discovery 게이트 적용, ADR-031) — 프로덕션과 동일 조립.
+        # 무토큰 tools/list가 raw 세션매니저까지 도달하므로 lifespan(task group) 구동 필요.
+        async with _running(build_http_app(server)) as app:
+            transport = httpx.ASGITransport(app=app)
+            # 포트 포함 — FastMCP 기본 DNS rebinding 보호(allowed_hosts=["localhost:*", ...])가
+            # 세션매니저까지 도달하는 요청의 Host 헤더를 검증한다(무포트 "localhost"는 불일치).
+            async with httpx.AsyncClient(transport=transport, base_url=_MCP_BASE_URL) as c:
+                meta = await c.get("/.well-known/oauth-authorization-server")
+                assert meta.status_code == 200, meta.text
+                body = meta.json()
+                assert body["issuer"].rstrip("/") == ISSUER
+                assert body["authorization_endpoint"].endswith("/authorize")
+                assert body["token_endpoint"].endswith("/token")
+                assert body["code_challenge_methods_supported"] == ["S256"]
 
-            # 무토큰 /mcp → 401 (Bearer 게이트가 세션 매니저 앞에서 거부).
-            gated = await c.post(
-                "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
-            )
-            assert gated.status_code == 401
+                # 무토큰 tools/list → 200 (discovery 화이트리스트, ADR-031) — PlayMCP "정보 불러오기".
+                listed = await c.post(
+                    "/mcp",
+                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                    headers=_MCP_HEADERS,
+                )
+                assert listed.status_code == 200, listed.text
 
-            # /kakao/callback 존재 — state 없으면 400(위조 콜백 open-redirector 방지).
-            cb = await c.get("/kakao/callback", params={"code": "x"})
-            assert cb.status_code == 400
+                # 무토큰 tools/call → 여전히 401 (Bearer 게이트 존속 — 실행은 인증 필요).
+                gated = await c.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                        "params": {"name": "search_place", "arguments": {"query": "x"}},
+                    },
+                    headers=_MCP_HEADERS,
+                )
+                assert gated.status_code == 401
+
+                # /kakao/callback 존재 — state 없으면 400(위조 콜백 open-redirector 방지).
+                cb = await c.get("/kakao/callback", params={"code": "x"})
+                assert cb.status_code == 400
     finally:
         await store.close()
 
@@ -426,3 +469,185 @@ async def test_unlink_route_wrong_admin_key_returns_401(tmp_path: Path):
         assert await store.get_kakao_tokens("112233") is not None  # 삭제 안 됨
     finally:
         await store.close()
+
+
+# --- 5. 익명 discovery 게이트 (ADR-031) ---------------------------------------
+# initialize·notifications/initialized·ping·tools/list만 무인증 통과, tools/call은 기존
+# Bearer 게이트 그대로. PlayMCP "정보 불러오기"가 무토큰 tools/list에서 401을 받아 도구
+# 0개로 덮어쓰는 문제의 대체(수동 listTools 붙여넣기 워크어라운드는 재요청 시 취약).
+
+
+def _gated_app(provider):
+    server = build_server(
+        _service(), auth=AuthWiring(provider=provider, issuer_url=ISSUER, resource_url=RESOURCE)
+    )
+    return build_http_app(server)
+
+
+async def test_anon_gate_allows_unauthenticated_initialize(tmp_path: Path):
+    store, provider = await _provider(tmp_path)
+    try:
+        async with _running(_gated_app(provider)) as app:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url=_MCP_BASE_URL) as c:
+                r = await c.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-06-18",
+                            "capabilities": {},
+                            "clientInfo": {"name": "test", "version": "1"},
+                        },
+                    },
+                    headers=_MCP_HEADERS,
+                )
+        assert r.status_code == 200, r.text
+        assert "result" in _sse_json(r.text)
+    finally:
+        await store.close()
+
+
+async def test_anon_gate_allows_unauthenticated_tools_list(tmp_path: Path):
+    store, provider = await _provider(tmp_path)
+    try:
+        async with _running(_gated_app(provider)) as app:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url=_MCP_BASE_URL) as c:
+                r = await c.post(
+                    "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                    headers=_MCP_HEADERS,
+                )
+        assert r.status_code == 200, r.text
+        names = {t["name"] for t in _sse_json(r.text)["result"]["tools"]}
+        assert names == EXPECTED_TOOL_NAMES | EXPECTED_WRITE_TOOL_NAMES
+    finally:
+        await store.close()
+
+
+async def test_anon_gate_blocks_tools_call_without_token(tmp_path: Path):
+    store, provider = await _provider(tmp_path)
+    try:
+        transport = httpx.ASGITransport(app=_gated_app(provider))
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
+            r = await c.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": "search_place", "arguments": {"query": "x"}},
+                },
+                headers=_MCP_HEADERS,
+            )
+        assert r.status_code == 401
+        assert "bearer" in r.headers.get("www-authenticate", "").lower()
+    finally:
+        await store.close()
+
+
+async def test_anon_gate_allows_tools_call_with_valid_token(tmp_path: Path):
+    issuer = _issuer()
+    store, provider = await _provider(tmp_path, issuer)
+    try:
+        token = issuer.mint("778899", scopes=("calendar",))
+        async with _running(_gated_app(provider)) as app:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url=_MCP_BASE_URL) as c:
+                r = await c.post(
+                    "/mcp",
+                    json={
+                        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {"name": "search_place", "arguments": {"query": "x"}},
+                    },
+                    headers={**_MCP_HEADERS, "Authorization": f"Bearer {token}"},
+                )
+        assert r.status_code == 200, r.text
+        assert "result" in _sse_json(r.text)
+    finally:
+        await store.close()
+
+
+async def test_anon_gate_blocks_batch_hiding_tools_call(tmp_path: Path):
+    # JSON-RPC batch(top-level array) — tools/list와 함께 섞인 tools/call도 게이트로(스머글링 차단).
+    store, provider = await _provider(tmp_path)
+    try:
+        transport = httpx.ASGITransport(app=_gated_app(provider))
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
+            r = await c.post(
+                "/mcp",
+                json=[
+                    {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                    {
+                        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                        "params": {"name": "search_place", "arguments": {"query": "x"}},
+                    },
+                ],
+                headers=_MCP_HEADERS,
+            )
+        assert r.status_code == 401
+    finally:
+        await store.close()
+
+
+async def test_anon_gate_blocks_malformed_json_body(tmp_path: Path):
+    store, provider = await _provider(tmp_path)
+    try:
+        transport = httpx.ASGITransport(app=_gated_app(provider))
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
+            r = await c.post(
+                "/mcp", content=b"{not valid json",
+                headers={**_MCP_HEADERS, "Content-Type": "application/json"},
+            )
+        assert r.status_code == 401
+    finally:
+        await store.close()
+
+
+async def test_anon_gate_blocks_missing_method(tmp_path: Path):
+    store, provider = await _provider(tmp_path)
+    try:
+        transport = httpx.ASGITransport(app=_gated_app(provider))
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
+            r = await c.post("/mcp", json={"jsonrpc": "2.0", "id": 1}, headers=_MCP_HEADERS)
+        assert r.status_code == 401
+    finally:
+        await store.close()
+
+
+async def test_anon_gate_blocks_non_string_method(tmp_path: Path):
+    store, provider = await _provider(tmp_path)
+    try:
+        transport = httpx.ASGITransport(app=_gated_app(provider))
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
+            r = await c.post(
+                "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": 123}, headers=_MCP_HEADERS
+            )
+        assert r.status_code == 401
+    finally:
+        await store.close()
+
+
+async def test_anon_gate_blocks_non_post_without_token(tmp_path: Path):
+    # GET /mcp — 화이트리스트는 POST body의 JSON-RPC method만 본다. non-POST는 그대로 게이트.
+    store, provider = await _provider(tmp_path)
+    try:
+        transport = httpx.ASGITransport(app=_gated_app(provider))
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
+            r = await c.get("/mcp", headers=_MCP_HEADERS)
+        assert r.status_code == 401
+    finally:
+        await store.close()
+
+
+async def test_anon_gate_noop_on_anonymous_build():
+    # auth=None 빌드 — 게이트 적용 대상 route가 없어 build_http_app은 그대로 통과(회귀 0).
+    server = build_server(_service())
+    async with _running(build_http_app(server)) as app:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url=_MCP_BASE_URL) as c:
+            r = await c.post(
+                "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                headers=_MCP_HEADERS,
+            )
+    assert r.status_code == 200, r.text
+    names = {t["name"] for t in _sse_json(r.text)["result"]["tools"]}
+    assert names == EXPECTED_TOOL_NAMES

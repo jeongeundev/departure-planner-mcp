@@ -17,12 +17,18 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 from urllib.parse import parse_qsl, urlencode
 
+import anyio
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 _FORM_CONTENT_TYPE = b"application/x-www-form-urlencoded"
 _DEFAULT_PATHS = ("/token", "/revoke")
+# tools/call은 미포함 — discovery(정보 조회)만 무인증, 실행은 여전히 Bearer 필수(ADR-031).
+_ANON_DISCOVERY_METHODS = frozenset(
+    {"initialize", "notifications/initialized", "ping", "tools/list"}
+)
 
 
 class BasicAuthFormMiddleware:
@@ -110,13 +116,19 @@ def _with_body(scope: Scope, body: bytes) -> Scope:
 
 
 def _replay(body: bytes) -> Receive:
-    """소비한 body를 downstream이 다시 read할 수 있도록 단일 http.request로 재생한다."""
+    """소비한 body를 downstream이 다시 read할 수 있도록 단일 http.request로 재생한다.
+
+    body 전달 뒤 재호출은 **대기**한다(즉시 disconnect 반환 금지) — SSE 등 응답 스트리밍 중
+    receive()를 병행 폴링해 클라이언트 종료를 감지하는 downstream(sse-starlette
+    `_listen_for_disconnect`)이 이를 실제 연결 종료로 오인해 스트리밍을 조기 취소하는 것을
+    방지한다. 실제 연결 종료 시점엔 그 downstream의 task group이 이 대기를 취소한다.
+    """
     done = False
 
     async def receive() -> dict:
         nonlocal done
         if done:
-            return {"type": "http.disconnect"}
+            await anyio.sleep_forever()
         done = True
         return {"type": "http.request", "body": body, "more_body": False}
 
@@ -133,3 +145,43 @@ async def _drain_body(receive: Receive) -> bytes:
         chunks.append(message.get("body", b""))
         more = message.get("more_body", False)
     return b"".join(chunks)
+
+
+class AnonymousDiscoveryGate:
+    """`/mcp` POST의 JSON-RPC method가 discovery 화이트리스트면 무인증 통과, 그 외는 기존
+    `RequireAuthMiddleware`(Bearer 게이트)로 폴백하는 라우팅 shim(ADR-031).
+
+    PlayMCP "정보 불러오기"는 OAuth 게이트 뒤 `/mcp`에서 무토큰 `tools/list`를 쳐 401을 받고
+    도구 목록을 0개로 표시한다(수동 listTools 붙여넣기 워크어라운드는 재조회 시 덮어써짐).
+    이 게이트는 **인증을 재구현하지 않는다** — discovery 메서드만 게이트된 원본 앱(raw
+    StreamableHTTPASGIApp, `gated.app`)으로 직접 보내고, `tools/call`을 포함한 나머지는 그대로
+    `gated`(RequireAuthMiddleware)에 위임해 기존 Bearer 검증·provider를 그대로 재사용한다.
+    method를 판별할 수 없는 모든 경우(JSON 파싱 실패·batch·method 누락·비문자열·non-POST)는
+    안전하게 게이트로 폴백한다(스머글링 방지).
+    """
+
+    def __init__(self, gated: ASGIApp) -> None:
+        self._gated = gated
+        self._raw: ASGIApp = getattr(gated, "app", gated)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope.get("method") != "POST":
+            await self._gated(scope, receive, send)
+            return
+
+        body = await _drain_body(receive)
+        target = self._raw if _jsonrpc_method(body) in _ANON_DISCOVERY_METHODS else self._gated
+        await target(scope, _replay(body), send)
+
+
+def _jsonrpc_method(body: bytes) -> str | None:
+    """단일 JSON-RPC 요청 객체의 `method`만 신뢰한다. batch(배열)·malformed·method 누락/비문자열은
+    전부 None(→ 게이트 폴백) — 화이트리스트 판정을 실행 대상과 다르게 속일 수 있는 형태를 차단."""
+    try:
+        parsed = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    method = parsed.get("method")
+    return method if isinstance(method, str) else None
