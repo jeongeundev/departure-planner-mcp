@@ -212,8 +212,8 @@ async def test_auth_on_mounts_metadata_and_gates_mcp(tmp_path: Path):
             _service(),
             auth=AuthWiring(provider=provider, issuer_url=ISSUER, resource_url=RESOURCE),
         )
-        # build_http_app 경유(익명 discovery 게이트 적용, ADR-031) — 프로덕션과 동일 조립.
-        # 무토큰 tools/list가 raw 세션매니저까지 도달하므로 lifespan(task group) 구동 필요.
+        # build_http_app 경유 — 프로덕션과 동일 조립. /mcp 전체가 Bearer 게이트라
+        # 무토큰 요청은 세션매니저에 닿지 않지만, lifespan 구동은 무해하므로 그대로 둔다.
         async with _running(build_http_app(server)) as app:
             transport = httpx.ASGITransport(app=app)
             # 포트 포함 — FastMCP 기본 DNS rebinding 보호(allowed_hosts=["localhost:*", ...])가
@@ -227,15 +227,15 @@ async def test_auth_on_mounts_metadata_and_gates_mcp(tmp_path: Path):
                 assert body["token_endpoint"].endswith("/token")
                 assert body["code_challenge_methods_supported"] == ["S256"]
 
-                # 무토큰 tools/list → 200 (discovery 화이트리스트, ADR-031) — PlayMCP "정보 불러오기".
+                # 무토큰 tools/list → 401 (표준 MCP OAuth — /mcp 전체 인증 보호).
                 listed = await c.post(
                     "/mcp",
                     json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
                     headers=_MCP_HEADERS,
                 )
-                assert listed.status_code == 200, listed.text
+                assert listed.status_code == 401
 
-                # 무토큰 tools/call → 여전히 401 (Bearer 게이트 존속 — 실행은 인증 필요).
+                # 무토큰 tools/call → 401 (실행도 인증 필요).
                 gated = await c.post(
                     "/mcp",
                     json={
@@ -478,10 +478,10 @@ async def test_unlink_route_wrong_admin_key_returns_401(tmp_path: Path):
         await store.close()
 
 
-# --- 5. 익명 discovery 게이트 (ADR-031) ---------------------------------------
-# initialize·notifications/initialized·ping·tools/list만 무인증 통과, tools/call은 기존
-# Bearer 게이트 그대로. PlayMCP "정보 불러오기"가 무토큰 tools/list에서 401을 받아 도구
-# 0개로 덮어쓰는 문제의 대체(수동 listTools 붙여넣기 워크어라운드는 재요청 시 취약).
+# --- 5. /mcp 전체 OAuth 게이트 (표준 MCP OAuth) --------------------------------
+# initialize·tools/list·tools/call 등 모든 JSON-RPC 요청은 Bearer 토큰 필수(무토큰 401).
+# 유효 토큰이면 정상. 익명 discovery 화이트리스트는 제거됨 — PlayMCP OAuth 등록은
+# 개발자가 실제 tools/list JSON을 직접 입력하는 공식 흐름을 따른다.
 
 
 def _gated_app(provider):
@@ -491,48 +491,45 @@ def _gated_app(provider):
     return build_http_app(server)
 
 
-async def test_anon_gate_allows_unauthenticated_initialize(tmp_path: Path):
+async def test_unauthenticated_initialize_is_gated(tmp_path: Path):
     store, provider = await _provider(tmp_path)
     try:
-        async with _running(_gated_app(provider)) as app:
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url=_MCP_BASE_URL) as c:
-                r = await c.post(
-                    "/mcp",
-                    json={
-                        "jsonrpc": "2.0", "id": 1, "method": "initialize",
-                        "params": {
-                            "protocolVersion": "2025-06-18",
-                            "capabilities": {},
-                            "clientInfo": {"name": "test", "version": "1"},
-                        },
+        transport = httpx.ASGITransport(app=_gated_app(provider))
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
+            r = await c.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {},
+                        "clientInfo": {"name": "test", "version": "1"},
                     },
-                    headers=_MCP_HEADERS,
-                )
-        assert r.status_code == 200, r.text
-        assert "result" in _sse_json(r.text)
+                },
+                headers=_MCP_HEADERS,
+            )
+        assert r.status_code == 401
+        assert "bearer" in r.headers.get("www-authenticate", "").lower()
     finally:
         await store.close()
 
 
-async def test_anon_gate_allows_unauthenticated_tools_list(tmp_path: Path):
+async def test_unauthenticated_tools_list_is_gated(tmp_path: Path):
     store, provider = await _provider(tmp_path)
     try:
-        async with _running(_gated_app(provider)) as app:
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url=_MCP_BASE_URL) as c:
-                r = await c.post(
-                    "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-                    headers=_MCP_HEADERS,
-                )
-        assert r.status_code == 200, r.text
-        names = {t["name"] for t in _sse_json(r.text)["result"]["tools"]}
-        assert names == EXPECTED_TOOL_NAMES | EXPECTED_WRITE_TOOL_NAMES
+        transport = httpx.ASGITransport(app=_gated_app(provider))
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
+            r = await c.post(
+                "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                headers=_MCP_HEADERS,
+            )
+        assert r.status_code == 401
+        assert "bearer" in r.headers.get("www-authenticate", "").lower()
     finally:
         await store.close()
 
 
-async def test_anon_gate_blocks_tools_call_without_token(tmp_path: Path):
+async def test_unauthenticated_tools_call_is_gated(tmp_path: Path):
     store, provider = await _provider(tmp_path)
     try:
         transport = httpx.ASGITransport(app=_gated_app(provider))
@@ -551,7 +548,26 @@ async def test_anon_gate_blocks_tools_call_without_token(tmp_path: Path):
         await store.close()
 
 
-async def test_anon_gate_allows_tools_call_with_valid_token(tmp_path: Path):
+async def test_valid_token_tools_list_succeeds(tmp_path: Path):
+    issuer = _issuer()
+    store, provider = await _provider(tmp_path, issuer)
+    try:
+        token = issuer.mint("778899", scopes=("calendar",))
+        async with _running(_gated_app(provider)) as app:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url=_MCP_BASE_URL) as c:
+                r = await c.post(
+                    "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                    headers={**_MCP_HEADERS, "Authorization": f"Bearer {token}"},
+                )
+        assert r.status_code == 200, r.text
+        names = {t["name"] for t in _sse_json(r.text)["result"]["tools"]}
+        assert names == EXPECTED_TOOL_NAMES | EXPECTED_WRITE_TOOL_NAMES
+    finally:
+        await store.close()
+
+
+async def test_valid_token_tools_call_succeeds(tmp_path: Path):
     issuer = _issuer()
     store, provider = await _provider(tmp_path, issuer)
     try:
@@ -573,80 +589,9 @@ async def test_anon_gate_allows_tools_call_with_valid_token(tmp_path: Path):
         await store.close()
 
 
-async def test_anon_gate_blocks_batch_hiding_tools_call(tmp_path: Path):
-    # JSON-RPC batch(top-level array) — tools/list와 함께 섞인 tools/call도 게이트로(스머글링 차단).
-    store, provider = await _provider(tmp_path)
-    try:
-        transport = httpx.ASGITransport(app=_gated_app(provider))
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
-            r = await c.post(
-                "/mcp",
-                json=[
-                    {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-                    {
-                        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                        "params": {"name": "search_place", "arguments": {"query": "x"}},
-                    },
-                ],
-                headers=_MCP_HEADERS,
-            )
-        assert r.status_code == 401
-    finally:
-        await store.close()
-
-
-async def test_anon_gate_blocks_malformed_json_body(tmp_path: Path):
-    store, provider = await _provider(tmp_path)
-    try:
-        transport = httpx.ASGITransport(app=_gated_app(provider))
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
-            r = await c.post(
-                "/mcp", content=b"{not valid json",
-                headers={**_MCP_HEADERS, "Content-Type": "application/json"},
-            )
-        assert r.status_code == 401
-    finally:
-        await store.close()
-
-
-async def test_anon_gate_blocks_missing_method(tmp_path: Path):
-    store, provider = await _provider(tmp_path)
-    try:
-        transport = httpx.ASGITransport(app=_gated_app(provider))
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
-            r = await c.post("/mcp", json={"jsonrpc": "2.0", "id": 1}, headers=_MCP_HEADERS)
-        assert r.status_code == 401
-    finally:
-        await store.close()
-
-
-async def test_anon_gate_blocks_non_string_method(tmp_path: Path):
-    store, provider = await _provider(tmp_path)
-    try:
-        transport = httpx.ASGITransport(app=_gated_app(provider))
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
-            r = await c.post(
-                "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": 123}, headers=_MCP_HEADERS
-            )
-        assert r.status_code == 401
-    finally:
-        await store.close()
-
-
-async def test_anon_gate_blocks_non_post_without_token(tmp_path: Path):
-    # GET /mcp — 화이트리스트는 POST body의 JSON-RPC method만 본다. non-POST는 그대로 게이트.
-    store, provider = await _provider(tmp_path)
-    try:
-        transport = httpx.ASGITransport(app=_gated_app(provider))
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
-            r = await c.get("/mcp", headers=_MCP_HEADERS)
-        assert r.status_code == 401
-    finally:
-        await store.close()
-
-
-async def test_anon_gate_noop_on_anonymous_build():
-    # auth=None 빌드 — 게이트 적용 대상 route가 없어 build_http_app은 그대로 통과(회귀 0).
+async def test_anonymous_build_serves_tools_list_unauthenticated():
+    # 익명 읽기전용 빌드(auth=None) — OAuth 게이트 자체가 없어 tools/list가 무토큰 200.
+    # 게이트 제거가 이 빌드에 회귀를 주지 않음을 보장한다.
     server = build_server(_service())
     async with _running(build_http_app(server)) as app:
         transport = httpx.ASGITransport(app=app)
