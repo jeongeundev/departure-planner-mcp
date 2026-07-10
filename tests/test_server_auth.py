@@ -183,7 +183,7 @@ async def test_write_tools_annotations_and_descriptions(tmp_path: Path):
             a = tool.annotations
             assert a.readOnlyHint is False and a.openWorldHint is True and a.title
             assert tool.description and len(tool.description) <= 1024
-            assert "Eonjenaga" in tool.description
+            assert "언제나가 - AI 일정 비서" in tool.description  # PlayMCP 심사 요구
             assert "kakao" not in tool.description.lower() and "kakao" not in name.lower()
         # create_calendar_event = 비멱등·비파괴(순수 추가)
         assert tools["create_calendar_event"].annotations.destructiveHint is False
