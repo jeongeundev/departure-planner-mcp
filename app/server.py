@@ -88,14 +88,14 @@ EXPECTED_WRITE_TOOL_NAMES = {
 # 설명은 영문 + 서비스명 병기(PlayMCP 권장), 1,024자 이내, "언제 호출/비호출" 명시.
 _SEARCH_DESC = (
     "Resolve a Korean place or station name to coordinate candidates using "
-    "언제나가(Eonjenaga). Returns a single confident match only when the name maps to "
+    "언제나가 - AI 일정 비서. Returns a single confident match only when the name maps to "
     "exactly one place, otherwise a ranked candidate list to disambiguate with the "
     "user. Call this when a place name is ambiguous before plan_departure, or when "
     "the user just wants a place's location. Do NOT call for departure timing (use "
     "plan_departure) or weather (use get_weather). Never guesses a location."
 )
 _PLAN_DESC = (
-    "Answer 'when do I leave so I am NOT late for ONE appointment?' using 언제나가(Eonjenaga). "
+    "Answer 'when do I leave so I am NOT late for ONE appointment?' using 언제나가 - AI 일정 비서. "
     "From origin, destination, and arrival time it reverse-calculates the recommended departure "
     "plus alternatives. If the user did not say where they leave from, ASK for the origin first — "
     "never invent 'home' or a current location. Lead with the `briefing` sentence, then details: "
@@ -109,7 +109,7 @@ _PLAN_DESC = (
     "Routing powered by ODsay."
 )
 _WEATHER_DESC = (
-    "Get the short-term forecast for a place at a specific time using 언제나가(Eonjenaga): "
+    "Get the short-term forecast for a place at a specific time using 언제나가 - AI 일정 비서: "
     "precipitation probability/type, sky, and temperature. Lead with the briefing sentence, "
     "then details. Resolves the place name first; if ambiguous, returns candidates instead of "
     "guessing. Returns no weather when the time is outside the ~3-day forecast horizon (no "
@@ -118,7 +118,7 @@ _WEATHER_DESC = (
     "or place lookup (search_place). Source: Korea Meteorological Administration."
 )
 _REVIEW_DESC = (
-    "Turn a whole DAY of multiple events into an executable plan using 언제나가(Eonjenaga). Use "
+    "Turn a whole DAY of multiple events into an executable plan using 언제나가 - AI 일정 비서. Use "
     "this when the user asks to organize or brief their day (일정 정리·일정 브리핑·하루 계획). "
     "Do NOT ask for a start point first — organize the day even without start_from (only the "
     "leg to the first event is skipped); pass start_from (e.g. home) only if the user states it. "
@@ -134,7 +134,7 @@ _REVIEW_DESC = (
 )
 _SLOT_DESC = (
     "Find open time windows to fit a new appointment at a place, accounting for travel between "
-    "existing events, using 언제나가(Eonjenaga). Given existing events ({title, place, start, end?}) plus "
+    "existing events, using 언제나가 - AI 일정 비서. Given existing events ({title, place, start, end?}) plus "
     "a new place and duration_minutes, it returns the time ranges where you could be at that place "
     "— arriving after the previous event (plus travel and buffer) and leaving in time for the next. "
     "Lead with the briefing sentence, then the windows. "
@@ -144,7 +144,7 @@ _SLOT_DESC = (
     "Timetable-based estimates. Routing powered by ODsay."
 )
 _ROUTE_DESC = (
-    "Plan the best visit ORDER for several places, using 언제나가(Eonjenaga). "
+    "Plan the best visit ORDER for several places, using 언제나가 - AI 일정 비서. "
     "Call this when the user lists multiple places and asks how to route between them (동선 추천·"
     "순서 짜줘·어떻게 돌면 좋아) but has NOT fixed the times yet. Give 2–6 places (each {place, "
     "stay_minutes?}); optional start_from, end_place, depart_at (KST, defaults to now), finish_by, "
@@ -158,7 +158,7 @@ _ROUTE_DESC = (
     "Routing powered by ODsay."
 )
 _CREATE_EVENT_DESC = (
-    "Register a real appointment on the user's calendar with 언제나가(Eonjenaga). Call ONLY when "
+    "Register a real appointment on the user's calendar with 언제나가 - AI 일정 비서. Call ONLY when "
     "the user explicitly asks to add/register/save an event (e.g. '내일 10시 신도림 미팅 등록해줘') "
     "— never as a side effect of organizing or reviewing a day. Requires start (KST); end defaults "
     "to +1 hour when omitted. title is OPTIONAL — if the user does not name the event, do NOT ask "
@@ -172,7 +172,7 @@ _CREATE_EVENT_DESC = (
 )
 _SYNC_DESC = (
     "Sync computed travel blocks (the legs between the user's events) into a dedicated calendar with "
-    "언제나가(Eonjenaga). Call ONLY when the user explicitly asks to put their travel/departure times "
+    "언제나가 - AI 일정 비서. Call ONLY when the user explicitly asks to put their travel/departure times "
     "on the calendar — never as a side effect of reviewing a day. Given the day's events "
     "({title, place, start, end?}) and start_from, it computes each leg and idempotently upserts one "
     "travel block per leg into a dedicated sub-calendar: unchanged legs are kept (no rewrite), "
