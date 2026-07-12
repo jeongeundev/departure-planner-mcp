@@ -166,64 +166,6 @@ class ScheduleEvent(BaseModel):
     end: datetime | None = None
 
 
-class TravelBlockDraft(BaseModel):
-    """sync_travel_blocks 입력 1건 — 계산된 이동 leg(멱등 대상·내용·좌표, ADR-028 ④).
-
-    writer(KakaoTalkCalendarSource)가 이 draft로 전용 서브캘린더에 travel block을 멱등 upsert한다.
-    멱등 키 = target(대상 일정 identity: `target_event_id` 있으면 evt, 없으면 title+start hash),
-    내용 서명 sig = depart·arrive·route_summary. 태그·sig 심기는 writer의 몫(경계 준수).
-    place는 목적지 좌표(route 계산에서 이미 지오코딩됨) — writer가 EventLocation으로 변환.
-    """
-
-    title: str
-    depart: datetime  # 이동 시작(출발시각) — event start
-    arrive: datetime  # 이동 종료(도착시각) — event end
-    route_summary: str  # sig 산정용 경로 요약(mode·역)
-    mode: RouteMode | None = None  # 대표 수단(memo 경로 이모지용) — 없으면 🧭
-    target_event_id: str | None = None  # 우리 등록분이면 kapi event_id → target=evt:<id>
-    target_title: str | None = None  # manual 대상 일정 제목(+start로 target 해시)
-    target_start: datetime | None = None
-    place: PlaceRef | None = None  # 목적지 좌표(name-only 불가 — travel block은 지오코딩됨)
-    reminders: list[int] | None = None  # 분단위 알림(예 [0]=출발 알림), 최대 2
-
-
-# 멱등 카운트: sig 동일=skip / 다름=delete+create(updated). count는 source가, status·message·
-# briefing은 service가 채운다.
-class TravelSyncResult(BaseModel):
-    """sync_travel_blocks summary — idempotent upsert counts.
-
-    status: synced | not_linked (calendar not connected) | need_events (nothing to sync).
-    """
-
-    status: str = "synced"
-    created: int = 0
-    updated: int = 0  # sig 변경 → delete+create로 교체된 수
-    skipped: int = 0  # sig 동일 → write 0(알림 보존)
-    deleted: int = 0  # 이번 sync 범위 내 잔존 travel block 정리(범위 밖은 보존)
-    message: str | None = None
-    briefing: str = ""
-    disclaimer: str = DISCLAIMER
-
-
-class CreateEventResult(BaseModel):
-    """create_calendar_event response — registration confirmation plus place resolution.
-
-    status: created | not_linked (calendar not connected). If the place is ambiguous the
-    event is still registered by name (name_only=True) with candidates for the user to confirm.
-    """
-
-    status: str = "created"
-    event_id: str | None = None
-    title: str | None = None
-    start: KstDateTime | None = None
-    end: KstDateTime | None = None
-    place: PlaceRef | None = None  # 좌표까지 해소돼 등록된 장소(단일특정 성공 시)
-    name_only: bool = False  # 단일특정 실패 → 이름만으로 등록(좌표 없음)
-    candidates: list[PlaceRef] = Field(default_factory=list)  # name_only일 때 사용자 확인용 후보
-    briefing: str = ""
-    disclaimer: str = DISCLAIMER
-
-
 class ItineraryItem(BaseModel):
     """타임라인 1칸 — 일정 + 직전 위치에서의 이동·추천 출발."""
 
