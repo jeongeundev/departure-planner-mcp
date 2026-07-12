@@ -85,6 +85,62 @@ def departure_briefing(
     return text
 
 
+def arrival_briefing(
+    *,
+    destination_name: str,
+    depart_at: datetime,
+    recommended: RouteOption,
+    weather: WeatherInfo | None = None,
+) -> str:
+    """정방향 도착 예측 안내 — '출발 기준 → 예상 도착 → 이동·여유'에 배차/심야/날씨 보강."""
+    arr = recommended.estimated_arrival
+    arr_str = arr.strftime("%H:%M")
+    if arr.date() != depart_at.date():  # 자정 넘김(다음날 도착)
+        arr_str = f"다음날 {arr_str}"
+    text = (
+        f"{depart_at.strftime('%H:%M')} 출발 기준, {destination_name} {arr_str} 도착 예상이에요. "
+        f"이동 {recommended.total_time_min}분에 여유 {recommended.buffer_min}분을 더한 시각이에요."
+    )
+    headway = recommended.buffer_breakdown.get("headway")
+    if headway:
+        text += f" 배차(약 {headway}분) 대기를 포함한 값이에요."
+    if _is_night(arr):
+        text += " 심야 시간대라 막차 운행 여부를 꼭 확인하세요."
+    if weather is not None:
+        advice = _weather_advice(weather)
+        if advice:
+            text += f" 도착 시간대에 {advice}"
+    return text
+
+
+def last_departure_briefing(
+    *,
+    deadline: datetime | None,
+    bottleneck_label: str | None,
+    feasible: bool,
+    any_approximate: bool,
+) -> str | None:
+    """막차 역산 안내. 시한 미해소면 None(message가 사유 담당).
+
+    시한이 지났으면(feasible=False) 막차가 끊겼을 수 있음을 알리고, 아니면 최종 출발 시한과
+    가장 빡빡한 구간을 안내한다. 버스 구간 근사가 섞였으면 기점 막차 기준임을 덧붙인다.
+    """
+    if deadline is None:
+        return None
+    hhmm = deadline.strftime("%H:%M")
+    if not feasible:
+        return (
+            f"막차 기준 출발 시한({hhmm})이 이미 지났어요 — 막차가 끊겼을 수 있으니 "
+            "심야버스나 다른 교통편을 확인하세요."
+        )
+    text = f"막차를 놓치지 않으려면 늦어도 {hhmm}에는 나서야 해요."
+    if bottleneck_label:
+        text += f" 가장 빡빡한 구간은 {bottleneck_label}이에요."
+    if any_approximate:
+        text += " 버스 구간은 기점 막차 기준이라 실제 정류장 막차는 조금 더 이를 수 있어요."
+    return text
+
+
 def _item_name(item: ItineraryItem) -> str:
     """구간 표시용 이름 — 해소된 장소명 우선, 없으면 일정 제목."""
     if item.place is not None and item.place.name:

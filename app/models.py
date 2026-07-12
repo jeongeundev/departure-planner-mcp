@@ -16,6 +16,12 @@ from pydantic import BaseModel, Field, PlainSerializer, WithJsonSchema
 DISCLAIMER = "시간표 기반 참고치이며 실시간 교통·연착·막차에 따라 다를 수 있으니 여유를 두세요."
 ROUTE_DISCLAIMER = DISCLAIMER + " 경로 정보 powered by ODsay."
 ODSAY_ATTRIBUTION = "powered by ODsay"  # ODsay ToS 출처 표기 의무 — display 블록 푸터용.
+# 막차 역산 전용 — 공휴일 미반영(요일 기준)·버스 기점 근사를 상시 고지(ADR-033, 단정 금지).
+LAST_TRAIN_DISCLAIMER = (
+    "막차 시각은 시간표 기반이며 공휴일은 반영되지 않습니다(평일·토·일 기준). "
+    "버스 구간은 기점 막차 기준 근사라 실제 정류장 막차는 조금 이를 수 있으니 여유를 두세요. "
+    "경로 정보 powered by ODsay."
+)
 
 _KST_TZ = timezone(timedelta(hours=9))
 
@@ -108,6 +114,7 @@ class RouteOption(BaseModel):
     walk_min: int
     transfer_count: int
     recommended_departure: KstDateTime | None = None
+    estimated_arrival: KstDateTime | None = None  # 정방향(estimate_arrival) 예상 도착시각
     buffer_min: int = 0
     buffer_breakdown: dict[str, int] = Field(default_factory=dict)
     payment: int | None = None
@@ -120,6 +127,64 @@ class RouteOption(BaseModel):
     note: str | None = None  # 심야·저빈도 경고 등
     # 대중교통 leg별 배차간격(분, ODsay intervalTime 유래) — 조언 근거용(버퍼 계산엔 미사용).
     transit_intervals: tuple[int, ...] = ()
+
+
+class ArrivalPlan(BaseModel):
+    """estimate_arrival 응답. '지금(또는 T시) 출발하면 몇 시 도착?' — 역산의 반대 방향.
+
+    recommended = 가장 이르게 도착하는 경로. depart_at 미지정이면 now 기준. 좌표 특정 못 한
+    장소는 unresolved(임의 선택 금지). 날씨는 추천 경로 도착시각 기준 안내(실패 시 None).
+    """
+
+    depart_at: KstDateTime
+    origin: PlaceRef | None = None
+    destination: PlaceRef | None = None
+    recommended: RouteOption | None = None
+    alternatives: list[RouteOption] = Field(default_factory=list)
+    weather: WeatherInfo | None = None
+    weather_status: WeatherStatus | None = None
+    briefing: str | None = None
+    unresolved: list[str] = Field(default_factory=list)
+    disclaimer: str = ROUTE_DISCLAIMER
+
+
+class LegConstraintInfo(BaseModel):
+    """막차 역산 구간별 내역 — 어느 구간이 병목인지 설명한다(모든 분은 추적 가능)."""
+
+    leg_label: str
+    boarding_point: str | None = None
+    last_time: KstDateTime | None = None  # 이 구간 승차 지점의 막차 시각
+    cumulative_min: int = 0  # 출발지→승차지점 누적 소요
+    latest_departure: KstDateTime | None = None  # 막차 − 누적(이 구간 기준 최종 출발)
+    approximate: bool = False  # 근사(버스 기점·폴백 방향 미확정)
+    source: str | None = None  # 막차 시각 출처 API
+    is_bottleneck: bool = False
+
+
+class LastDeparturePlan(BaseModel):
+    """plan_last_departure 응답. 막차 안 끊기고 가려면 언제까지 출발? — min-제약 역산.
+
+    status: resolved(전 구간 확인) | approximate(버스 기점 등 일부 근사) |
+    unresolved(한 구간이라도 막차 미확인 → depart_deadline=None, 단정 금지) |
+    no_route(경로 없음) | unresolved_places(좌표 특정 실패).
+    """
+
+    status: str = "resolved"
+    origin: PlaceRef | None = None
+    destination: PlaceRef | None = None
+    depart_deadline: KstDateTime | None = None  # 최종 출발 시한(미해소면 None)
+    feasible: bool = False  # 시한이 아직 안 지났는가
+    route: RouteOption | None = None
+    constraints: list[LegConstraintInfo] = Field(default_factory=list)
+    bottleneck: str | None = None  # 가장 빡빡한 구간 라벨
+    buffer_min: int = 0
+    buffer_breakdown: dict[str, int] = Field(default_factory=dict)
+    day_type: str | None = None  # weekday | saturday | sunday(공휴일 미반영)
+    briefing: str | None = None
+    message: str | None = None
+    unresolved: list[str] = Field(default_factory=list)  # 좌표 특정 못 한 장소 query
+    candidates: dict[str, list[PlaceRef]] = Field(default_factory=dict)
+    disclaimer: str = LAST_TRAIN_DISCLAIMER
 
 
 # 서버는 직접 등록하지 않는다(읽기전용) — 등록은 호스트·캘린더 도구의 몫(ADR-012/017 소스/엔진 분리).

@@ -15,6 +15,25 @@ from app.engine.buffer import BufferPolicy, compute_buffer
 
 
 @dataclass(frozen=True)
+class RouteLeg:
+    """경로 한 구간(subPath) — 막차 역산용 승하차 ID·소요. kind=walk|subway|bus.
+
+    도보 leg도 담는다(누적 소요 계산용). 지하철은 start_id/end_id/way_code, 버스는 bus_ids로
+    막차 시각을 조회한다. section_time_min = 이 구간 소요(도보 포함, ODsay 실측).
+    """
+
+    kind: str  # walk|subway|bus
+    section_time_min: int
+    start_id: int | None = None
+    end_id: int | None = None
+    way_code: int | None = None
+    bus_ids: tuple[int, ...] = ()
+    start_name: str | None = None
+    end_name: str | None = None
+    label: str | None = None
+
+
+@dataclass(frozen=True)
 class RouteInput:
     """ODsay 후보를 정규화한 입력(클라이언트/서비스가 채움)."""
 
@@ -31,6 +50,9 @@ class RouteInput:
     # 승하차역·노선 요약(ADR-016). frozen 동등성에 참여 — 집계값만 같고 실제 경로가 다른
     # 후보의 과잉 dedup을 해소하려는 의도된 개선(curate_routes dedup).
     path_summary: str | None = None
+    # 구간별 승하차 ID·소요(막차 역산용, plan_last_departure 한정). 기본 빈 튜플이라
+    # 기존 도구는 무영향. frozen 동등성 참여 — path_summary와 같이 dedup을 더 정밀하게 한다.
+    legs: tuple[RouteLeg, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -130,4 +152,61 @@ def timing_summary(
     return (
         f"{arrive_by.strftime('%H:%M')} 도착 - 이동 {total_time_min}분 "
         f"- 여유 {buffer_min}분{detail} = {dep} 출발"
+    )
+
+
+# --- 정방향(estimate_arrival): "지금(또는 T시) 출발하면 몇 시 도착?" ---
+
+
+@dataclass(frozen=True)
+class ArrivalRoute:
+    """정방향 결과 1건 — 고정 출발시각에서 도착 = 출발 + 버퍼 + 이동."""
+
+    route: RouteInput
+    buffer_min: int
+    arrival: datetime
+
+
+def forward_arrival(depart_at: datetime, total_time_min: int, buffer_total: int) -> datetime:
+    """예상 도착 = 출발 + 여유 + 이동. 역산(reverse_departure)의 반대 방향."""
+    return depart_at + timedelta(minutes=total_time_min + buffer_total)
+
+
+def rank_routes_forward(
+    depart_at: datetime, routes: list[RouteInput], policy: BufferPolicy | None = None
+) -> list[ArrivalRoute]:
+    """후보별 버퍼·예상 도착 계산(고정 출발시각). 버퍼는 역산과 동일 산식(설명 가능)."""
+    ranked = []
+    for r in routes:
+        buf = compute_buffer(r.transfer_count, policy, transit_intervals=r.transit_intervals)
+        arrival = forward_arrival(depart_at, r.total_time_min, buf.total_min)
+        ranked.append(ArrivalRoute(route=r, buffer_min=buf.total_min, arrival=arrival))
+    return ranked
+
+
+def recommend_forward(ranked: list[ArrivalRoute]) -> ArrivalRoute | None:
+    """가장 이르게 도착하는 후보(동점이면 환승 적은 순). 없으면 None."""
+    if not ranked:
+        return None
+    return min(ranked, key=lambda r: (r.arrival, r.route.transfer_count))
+
+
+def forward_timing_summary(
+    depart_at: datetime,
+    arrival: datetime,
+    total_time_min: int,
+    buffer_min: int,
+    buffer_breakdown: dict[str, int],
+) -> str:
+    """정방향 한 줄: 출발 + 여유 + 이동 = 도착. 도착 날짜가 다르면(자정 넘김) '다음날' 표기."""
+    parts = [
+        f"{_BUFFER_LABELS[k]} {v}" for k, v in buffer_breakdown.items() if k in _BUFFER_LABELS
+    ]
+    detail = f"({' + '.join(parts)})" if len(parts) > 1 else ""
+    arr = arrival.strftime("%H:%M")
+    if arrival.date() != depart_at.date():
+        arr = f"다음날 {arr}"
+    return (
+        f"{depart_at.strftime('%H:%M')} 출발 - 여유 {buffer_min}분{detail} "
+        f"- 이동 {total_time_min}분 = {arr} 도착"
     )

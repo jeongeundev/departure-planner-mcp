@@ -7,8 +7,10 @@
 from datetime import datetime
 
 from app.engine.briefing import (
+    arrival_briefing,
     departure_briefing,
     itinerary_briefing,
+    last_departure_briefing,
     route_briefing,
     slot_briefing,
     weather_briefing,
@@ -96,6 +98,96 @@ def test_departure_briefing_notable_heat():
         weather=WeatherInfo(fcst_time="20260629 2100", precip_prob=10, precip_type=0, sky=1, temp=35.0),
     )
     assert text.endswith("도착 시간대에 무더위예요 — 수분을 충분히 챙기세요.")
+
+
+# --- arrival_briefing (정방향 도착 예측) ---
+def _arr_route(**over):
+    base = dict(
+        mode=RouteMode.SUBWAY,
+        total_time_min=19,
+        walk_min=3,
+        transfer_count=0,
+        estimated_arrival=datetime(2026, 6, 29, 10, 24),
+        buffer_min=5,
+        buffer_breakdown={"base": 5},
+    )
+    base.update(over)
+    return RouteOption(**base)
+
+
+def test_arrival_briefing_basic():
+    text = arrival_briefing(
+        destination_name="신도림역",
+        depart_at=datetime(2026, 6, 29, 10, 0),
+        recommended=_arr_route(),
+    )
+    assert text == (
+        "10:00 출발 기준, 신도림역 10:24 도착 예상이에요. "
+        "이동 19분에 여유 5분을 더한 시각이에요."
+    )
+
+
+def test_arrival_briefing_next_day_and_night():
+    text = arrival_briefing(
+        destination_name="신도림역",
+        depart_at=datetime(2026, 6, 29, 23, 50),
+        recommended=_arr_route(estimated_arrival=datetime(2026, 6, 30, 0, 20)),
+    )
+    assert "신도림역 다음날 00:20 도착 예상이에요." in text
+    assert text.endswith("심야 시간대라 막차 운행 여부를 꼭 확인하세요.")
+
+
+def test_arrival_briefing_notable_rain():
+    text = arrival_briefing(
+        destination_name="신도림역",
+        depart_at=datetime(2026, 6, 29, 10, 0),
+        recommended=_arr_route(),
+        weather=WeatherInfo(fcst_time="20260629 1000", precip_prob=60, precip_type=1, sky=4, temp=20.0),
+    )
+    assert text.endswith("도착 시간대에 비 소식(확률 60%)이 있어요 — 우산 챙기세요.")
+
+
+# --- last_departure_briefing (막차 역산) ---
+def test_last_departure_briefing_feasible():
+    text = last_departure_briefing(
+        deadline=datetime(2026, 6, 30, 0, 25),
+        bottleneck_label="5호선",
+        feasible=True,
+        any_approximate=False,
+    )
+    assert text == (
+        "막차를 놓치지 않으려면 늦어도 00:25에는 나서야 해요. "
+        "가장 빡빡한 구간은 5호선이에요."
+    )
+
+
+def test_last_departure_briefing_approximate_note():
+    text = last_departure_briefing(
+        deadline=datetime(2026, 6, 30, 0, 25),
+        bottleneck_label="버스 402",
+        feasible=True,
+        any_approximate=True,
+    )
+    assert "버스 구간은 기점 막차 기준이라" in text
+
+
+def test_last_departure_briefing_infeasible():
+    text = last_departure_briefing(
+        deadline=datetime(2026, 6, 29, 23, 0),
+        bottleneck_label="2호선",
+        feasible=False,
+        any_approximate=False,
+    )
+    assert "이미" in text and "막차" in text
+
+
+def test_last_departure_briefing_none_when_unresolved():
+    assert (
+        last_departure_briefing(
+            deadline=None, bottleneck_label=None, feasible=False, any_approximate=False
+        )
+        is None
+    )
 
 
 # --- itinerary_briefing ---
