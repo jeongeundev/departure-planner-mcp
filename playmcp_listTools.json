@@ -1,0 +1,341 @@
+{
+  "tools": [
+    {
+      "name": "search_place",
+      "description": "Resolve a Korean place or station name to coordinate candidates using 언제나가 - AI 일정 비서. Returns a single confident match only when the name maps to exactly one place, otherwise a ranked candidate list to disambiguate with the user. Call this when a place name is ambiguous before plan_departure, or when the user just wants a place's location. Do NOT call for departure timing (use plan_departure) or weather (use get_weather). Never guesses a location.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": null,
+            "anyOf": null,
+            "enum": null
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    },
+    {
+      "name": "plan_departure",
+      "description": "Answer 'when do I leave so I am NOT late for ONE appointment?' using 언제나가 - AI 일정 비서. From origin, destination, and arrival time it reverse-calculates the recommended departure plus alternatives. If the user did not say where they leave from, ASK for the origin first — never invent 'home' or a current location. Lead with the `briefing` sentence, then details: each route has labels (fastest/fewest_transfers/least_walking), a path_summary, travel time, transfers, fare, a buffer (base + headway wait), and night/low-frequency warnings. Show the recommended route and each alternative with labels. weather (arrival, info only) appears ONLY when notable. If a calendar tool exists, offer calendar_suggestion as an event. Use when the user asks what time to leave to reach one place. Do NOT use to plan a whole day (review_schedule), find free time (find_available_slot), or for weather alone (get_weather). arrive_by is KST; buffer_minutes overrides base. Timetable-based estimates. Routing powered by ODsay.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "origin": {
+            "type": "string",
+            "description": null,
+            "anyOf": null,
+            "enum": null
+          },
+          "destination": {
+            "type": "string",
+            "description": null,
+            "anyOf": null,
+            "enum": null
+          },
+          "arrive_by": {
+            "type": "string",
+            "description": null,
+            "anyOf": null,
+            "enum": null
+          },
+          "buffer_minutes": {
+            "type": null,
+            "description": null,
+            "anyOf": [
+              {
+                "type": "integer",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              },
+              {
+                "type": "null",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              }
+            ],
+            "enum": null
+          }
+        },
+        "required": [
+          "origin",
+          "destination",
+          "arrive_by"
+        ]
+      }
+    },
+    {
+      "name": "get_weather",
+      "description": "Get the short-term forecast for a place at a specific time using 언제나가 - AI 일정 비서: precipitation probability/type, sky, and temperature. Lead with the briefing sentence, then details. Resolves the place name first; if ambiguous, returns candidates instead of guessing. Returns no weather when the time is outside the ~3-day forecast horizon (no fabrication). at_time is KST. Call this when the user asks about weather at a place/time on its own. Do NOT call for departure planning (plan_departure already includes arrival weather) or place lookup (search_place). Source: Korea Meteorological Administration.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "place": {
+            "type": "string",
+            "description": null,
+            "anyOf": null,
+            "enum": null
+          },
+          "at_time": {
+            "type": "string",
+            "description": null,
+            "anyOf": null,
+            "enum": null
+          }
+        },
+        "required": [
+          "place",
+          "at_time"
+        ]
+      }
+    },
+    {
+      "name": "review_schedule",
+      "description": "Turn a whole DAY of multiple events into an executable plan using 언제나가 - AI 일정 비서. Use this when the user asks to organize or brief their day (일정 정리·일정 브리핑·하루 계획). Do NOT ask for a start point first — organize the day even without start_from (only the leg to the first event is skipped); pass start_from (e.g. home) only if the user states it. Given the events (each {title, place, start, end?}) and start_from, it builds a timeline: when to leave each location, the transit route, and conflict or past-departure flags. Print the returned `display` block verbatim. If a calendar tool can list the user's events, fetch them first and pass them here — listing events alone does not answer 'organize my day'. For each event's place, use a specific station/place name or address from the title or the user's words; omit place when unknown — never invent one. Do NOT use for a single trip (plan_departure) or to find a free slot (find_available_slot). Timetable-based estimates. Routing powered by ODsay.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "events": {
+            "type": null,
+            "description": null,
+            "anyOf": [
+              {
+                "type": "array",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              },
+              {
+                "type": "null",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              }
+            ],
+            "enum": null
+          },
+          "start_from": {
+            "type": null,
+            "description": null,
+            "anyOf": [
+              {
+                "type": "string",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              },
+              {
+                "type": "null",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              }
+            ],
+            "enum": null
+          },
+          "buffer_minutes": {
+            "type": null,
+            "description": null,
+            "anyOf": [
+              {
+                "type": "integer",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              },
+              {
+                "type": "null",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              }
+            ],
+            "enum": null
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "find_available_slot",
+      "description": "Find open time windows to fit a new appointment at a place, accounting for travel between existing events, using 언제나가 - AI 일정 비서. Given existing events ({title, place, start, end?}) plus a new place and duration_minutes, it returns the time ranges where you could be at that place — arriving after the previous event (plus travel and buffer) and leaving in time for the next. Lead with the briefing sentence, then the windows. If no events are given it returns status=need_events — ask the user for their existing appointments, then call again with them. Call this when the user asks when they can squeeze in a meeting, or where there is free time at a place between commitments. Do NOT call to plan a fixed trip (plan_departure) or to organize a whole day (review_schedule). Timetable-based estimates. Routing powered by ODsay.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "place": {
+            "type": "string",
+            "description": null,
+            "anyOf": null,
+            "enum": null
+          },
+          "duration_minutes": {
+            "type": "integer",
+            "description": null,
+            "anyOf": null,
+            "enum": null
+          },
+          "events": {
+            "type": null,
+            "description": null,
+            "anyOf": [
+              {
+                "type": "array",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              },
+              {
+                "type": "null",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              }
+            ],
+            "enum": null
+          },
+          "buffer_minutes": {
+            "type": null,
+            "description": null,
+            "anyOf": [
+              {
+                "type": "integer",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              },
+              {
+                "type": "null",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              }
+            ],
+            "enum": null
+          }
+        },
+        "required": [
+          "place",
+          "duration_minutes"
+        ]
+      }
+    },
+    {
+      "name": "plan_route_schedule",
+      "description": "Plan the best visit ORDER for several places, using 언제나가 - AI 일정 비서. Call this when the user lists multiple places and asks how to route between them (동선 추천·순서 짜줘·어떻게 돌면 좋아) but has NOT fixed the times yet. Give 2–6 places (each {place, stay_minutes?}); optional start_from, end_place, depart_at (KST, defaults to now), finish_by, buffer_minutes. It geocodes the places, finds a low-travel order, and returns a timeline (visits + transit legs), visit_order with a rationale, and calendar_suggestions. Print the returned `display` block verbatim. This only RECOMMENDS — it does NOT touch any calendar; calendar_suggestions are material the host may register via its own calendar tool, if one is available. If any place is ambiguous it returns status=unresolved with candidates instead of guessing. Do NOT use for a single trip with a known arrival time (plan_departure), events already scheduled (review_schedule), or a free slot (find_available_slot). Timetable-based estimates. Routing powered by ODsay.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "visits": {
+            "type": "array",
+            "description": null,
+            "anyOf": null,
+            "enum": null
+          },
+          "start_from": {
+            "type": null,
+            "description": null,
+            "anyOf": [
+              {
+                "type": "string",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              },
+              {
+                "type": "null",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              }
+            ],
+            "enum": null
+          },
+          "end_place": {
+            "type": null,
+            "description": null,
+            "anyOf": [
+              {
+                "type": "string",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              },
+              {
+                "type": "null",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              }
+            ],
+            "enum": null
+          },
+          "depart_at": {
+            "type": null,
+            "description": null,
+            "anyOf": [
+              {
+                "type": "string",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              },
+              {
+                "type": "null",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              }
+            ],
+            "enum": null
+          },
+          "finish_by": {
+            "type": null,
+            "description": null,
+            "anyOf": [
+              {
+                "type": "string",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              },
+              {
+                "type": "null",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              }
+            ],
+            "enum": null
+          },
+          "buffer_minutes": {
+            "type": null,
+            "description": null,
+            "anyOf": [
+              {
+                "type": "integer",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              },
+              {
+                "type": "null",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              }
+            ],
+            "enum": null
+          }
+        },
+        "required": [
+          "visits"
+        ]
+      }
+    }
+  ]
+}
