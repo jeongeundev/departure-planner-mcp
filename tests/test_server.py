@@ -329,12 +329,3 @@ def test_create_service_with_keys(monkeypatch):
     for k in ("KAKAO_REST_KEY", "ODSAY_API_KEY", "KMA_SERVICE_KEY"):
         monkeypatch.setenv(k, "dummy")
     assert isinstance(create_service(), TripService)
-
-
-def test_create_service_injects_calendar_source(monkeypatch):
-    # C2 배선: calendar_source가 TripService로 전달된다. 인자 없으면 None(익명 모드 100% 보존).
-    for k in ("KAKAO_REST_KEY", "ODSAY_API_KEY", "KMA_SERVICE_KEY"):
-        monkeypatch.setenv(k, "dummy")
-    sentinel = object()
-    assert create_service(calendar_source=sentinel)._calendar_source is sentinel
-    assert create_service()._calendar_source is None  # 기본 = 익명(소스 없음)

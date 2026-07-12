@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""PlayMCP 심사용 listTools JSON 생성 — auth 빌드(8도구)를 PlayMCP 정규화 포맷으로 덤프.
+"""PlayMCP 심사용 listTools JSON 생성 — 익명 빌드(읽기 6도구)를 PlayMCP 정규화 포맷으로 덤프.
 
-PlayMCP는 OAuth 게이트 엔드포인트의 도구를 자동 조회하지 못해(로그인 필요), 등록 화면에서
-개발자가 listTools JSON을 **직접 입력**하도록 안내한다. 이 스크립트가 그 JSON을 코드에서
-생성한다(배포 서버가 반환하는 것과 동일 스키마). 시크릿·외부호출 없음(더미 provider).
+PlayMCP 등록 화면에 붙여넣을 listTools JSON을 코드에서 생성한다(배포 서버가 반환하는 것과 동일
+스키마). 시크릿·외부호출 없음(더미 서비스). 익명 서버는 PlayMCP '정보 불러오기'가 tools/list를
+자동 조회하므로 이 JSON은 기록·수동 폴백용이다.
 
 사용:
     .venv/bin/python scripts/gen_playmcp_listtools.py | pbcopy   # → PlayMCP listTools 필드에 붙여넣기
@@ -16,21 +16,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-import tempfile
-from pathlib import Path
 
-import httpx
-
-from app.auth.crypto import TokenCipher
-from app.auth.provider import KakaoOAuthProvider
-from app.auth.tokens import AccessTokenIssuer
-from app.server import AuthWiring, build_server
+from app.server import build_server
 from app.service import TripService
-from app.services.kakao_oauth_client import KakaoOAuthClient
-from app.store import SqliteUserStore
-
-ISSUER = "https://eonjenaga.playmcp-endpoint.kakaocloud.io"
-RESOURCE = ISSUER + "/mcp"
 
 
 class _Stub:
@@ -67,33 +55,8 @@ def _norm_schema(schema):
     }
 
 
-async def _handler(request: httpx.Request) -> httpx.Response:  # 호출되지 않음(list_tools엔 OAuth 없음)
-    return httpx.Response(404)
-
-
 async def main() -> None:
-    tmp = tempfile.mkdtemp()
-    cipher = TokenCipher(TokenCipher.generate_key())
-    store = await SqliteUserStore.create(str(Path(tmp) / "gen.db"), cipher=cipher)
-    kakao = KakaoOAuthClient(
-        "KREST", "KSEC", client=httpx.AsyncClient(transport=httpx.MockTransport(_handler))
-    )
-    provider = KakaoOAuthProvider(
-        kakao=kakao,
-        issuer=AccessTokenIssuer(secret="x" * 40, audience=RESOURCE, issuer=ISSUER, kid="k1"),
-        store=store,
-        client_id="eonjenaga-playmcp-client",
-        client_secret="s",
-        redirect_uris=("https://playmcp.kakao.com/cb",),
-        kakao_client_id="KREST",
-        callback_url=ISSUER + "/kakao/callback",
-        kakao_scopes=("talk_calendar",),
-        client_scopes=("calendar",),
-    )
-    server = build_server(
-        TripService(geocoder=_Stub(), router=_Stub(), weather=_Stub()),
-        auth=AuthWiring(provider=provider, issuer_url=ISSUER, resource_url=RESOURCE),
-    )
+    server = build_server(TripService(geocoder=_Stub(), router=_Stub(), weather=_Stub()))
     tools = await server.list_tools()
     out = {
         "tools": [
@@ -102,7 +65,6 @@ async def main() -> None:
         ]
     }
     print(json.dumps(out, ensure_ascii=False, indent=2))
-    await store.close()
 
 
 if __name__ == "__main__":
