@@ -1,6 +1,8 @@
 # ARCHITECTURE — 언제나가(Eonjenaga)
 
-> 언제나가는 **Calendar-backed Schedule Assistant**로 확장 중이다(ADR-024/025). 이 문서는 현재 코드 상태와 목표 아키텍처를 함께 기술한다 — 각 항목에 **(구현됨)** / **(목표 — 미구현)**을 표기한다.
+> ⚠️ **ADR-032(2026-07): 톡캘린더 사업자 요건으로 익명 읽기 6도구로 회귀·완결.** 아래의 Calendar-backed 확장·쓰기 2도구·OAuth AS·UserStore(Supabase) 관련 서술은 **폐기**됐다(상세 미반영 — 최신은 `CLAUDE.md`·ADR-032 참조). 현 코드 = 익명 읽기 6도구(search_place·plan_departure·get_weather·review_schedule·find_available_slot·plan_route_schedule).
+>
+> (이하 원문) 언제나가는 **Calendar-backed Schedule Assistant**로 확장 중이다(ADR-024/025). 이 문서는 현재 코드 상태와 목표 아키텍처를 함께 기술한다 — 각 항목에 **(구현됨)** / **(목표 — 미구현)**을 표기한다.
 
 ## 구조 (5계층)
 ```

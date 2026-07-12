@@ -19,9 +19,9 @@
 ```
 
 - **MVP**: Input Provider = 호스트 LLM. 사용자가 "내일 13시 신림, 17시 판교"라고 말하면 LLM이 `Event[]`로 변환해 도구에 넘긴다. 캘린더는 우리가 직접 읽지 않는다 → 무상태·무인증 유지.
-- **V2(본선)**: `GoogleCalendarClient` + OAuth를 더해 서버가 직접 캘린더를 읽는다. **엔진·도구·응답은 불변** — Input Provider만 확장. (PlayMCP는 OAuth 지원)
+- **V2(향후 검토)**: 캘린더 연동(예: `GoogleCalendarClient` + OAuth)으로 서버가 직접 일정을 읽는 방향. **엔진·도구·응답은 불변** — Input Provider만 확장. (현재는 익명 읽기전용으로 완결, ADR-032)
 
-## 도구 (5개, 전부 읽기전용·무상태)
+## 도구 (6개, 전부 읽기전용·무상태)
 | 도구 | 의도 |
 |---|---|
 | `search_place(query)` | 장소/역명 → 좌표 후보. 모호성 해소(단일특정은 ADR-009 4단계). |
@@ -29,6 +29,7 @@
 | `get_weather(place, at_time)` | 특정 장소·시각 단기예보(지평 밖이면 확인 불가). |
 | `review_schedule(events?, start_from?, buffer_minutes?)` | **하루(여러 일정)를 실행 가능한 계획으로**: 구간 이동 끼운 타임라인 + 구간별 출발추천. 비서 확장. |
 | `find_available_slot(place, duration_minutes, events?, buffer_minutes?)` | 기존 일정 사이 약속 가능 빈 시간대. |
+| `plan_route_schedule(visits, start_from?, end_place?, depart_at?, finish_by?, buffer_minutes?)` | 여러 장소의 **저이동 방문 순서**(동선) 추천 + 타임라인. |
 
 - `events`가 없으면 `status=need_events`를 반환 → 호스트가 사용자에게 묻거나 캘린더에서 채워 재호출(듀얼모드).
 - v1.2: `suggest_meeting_place`(중간/만남 장소 추천).
@@ -47,7 +48,7 @@ app/
   services/    외부 호출 격리(httpx): kakao_client·odsay_client·kma_client
   matching.py  장소명 → 좌표 단일특정(ADR-009)
   service.py   TripService — 지오코딩→경로→날씨→역산/타임라인/빈틈 오케스트레이션(FastMCP 무의존)
-  server.py    FastMCP 글루(도구 5개 등록)
+  server.py    FastMCP 글루(도구 6개 등록)
   models.py    Pydantic 응답(전부 disclaimer)
 docs/          PRD·ARCHITECTURE·ADR·PROGRESS·LEARNING
 ```
@@ -57,7 +58,7 @@ docs/          PRD·ARCHITECTURE·ADR·PROGRESS·LEARNING
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 
-pytest                 # 테스트 (현재 135 tests green, 커버리지 ~98%)
+pytest                 # 테스트 (현재 312 tests green)
 pytest --cov=app       # 커버리지
 ruff check .           # 린트
 
@@ -71,18 +72,14 @@ MCP_TRANSPORT=http python -m app.server     # HTTP 실행 (기본 127.0.0.1:8000
 ⚠️ **ODsay 키는 IP 허용목록 제한** — 호출하는 곳(로컬/배포 서버)의 공인 IP를 `lab.odsay.com`에 등록해야 한다. 불일치 시 `ApiKeyAuthFailed`.
 
 ## 빌드 & 배포 (PlayMCP in KC)
-amd64 이미지로 빌드하며, KC는 런타임 env 주입란이 없어 **키 3종을 build-arg로 이미지에 굽는다**(→ 반드시 private 레지스트리).
+KC는 repo의 Dockerfile을 amd64로 빌드하고, **API 키 3종은 이미지에 굽지 않고 KC 런타임 env/시크릿으로 주입**한다(익명 읽기전용이라 OAuth·DB 시크릿 없음).
 
+배포 흐름: feat 브랜치 push → KC rebuild(공개 Endpoint 발급) → **ODsay 허용목록에 KC 서버 IP 등록** → PlayMCP 콘솔 등록("정보 불러오기"가 tools/list 자동 조회) → 임시 등록 → AI 채팅 테스트 → 심사 요청. (상세: `docs/DEPLOY.md`)
+
+로컬 이미지 스모크(선택):
 ```bash
-set -a; source .env; set +a
-docker buildx build --platform linux/amd64 \
-  --build-arg ODSAY_API_KEY="$ODSAY_API_KEY" \
-  --build-arg KAKAO_REST_KEY="$KAKAO_REST_KEY" \
-  --build-arg KMA_SERVICE_KEY="$KMA_SERVICE_KEY" \
-  -t eonjenaga --load .
+docker buildx build --platform linux/amd64 -t eonjenaga --load .   # scripts/deploy_build.sh
 ```
-
-배포 흐름: ghcr(private) push → KC 이미지 등록(공개 Endpoint 발급) → **ODsay 허용목록에 KC 서버 IP 등록** → PlayMCP 콘솔 등록("정보 불러오기") → 임시 등록 → AI 채팅 테스트 → 심사 요청. (상세: `docs/PROGRESS.md`)
 
 ## 제약 (PlayMCP 준수)
 - **무상태**(no session) · **개인정보 미취급** · Streamable HTTP · MCP 프로토콜 `2025-03-26`~`2025-11-25`.
