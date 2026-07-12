@@ -537,8 +537,8 @@ class TripService:
 
         2단계 하이브리드: 하버사인 top-K 순서 후보 → 유향 간선 합집합만 ODsay 실측 → 재평가.
         방문 2~6곳. 하나라도 좌표 특정 실패면 부분 계획 없이 unresolved로 되묻는다(순서 최적화는
-        전체 집합의 함수라 한 곳 빠진 '최적'은 오답 — D3 name-only와 다른 결정). 캘린더에 등록하지
-        않는다 — 승인 시 호스트가 create_calendar_event로 등록할 calendar_suggestions만 싣는다.
+        전체 집합의 함수라 한 곳 빠진 '최적'은 오답). 캘린더에 등록하지
+        않는다 — 승인 시 호스트가 자기 캘린더 도구로 등록할 calendar_suggestions만 싣는다.
         """
         # ① 개수 검증(외부 콜 0) — 오류가 아니라 정중한 status로 호스트가 나눠 묻게(ADR-030 ⓕ).
         if len(visits) < _ROUTE_MIN_VISITS:

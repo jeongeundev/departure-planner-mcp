@@ -225,7 +225,7 @@ class RoutePlan(BaseModel):
     status: ok | need_places (fewer than 2 places) | too_many_places (more than 6) |
     unresolved (a place could not be pinned down — asks again instead of a partial plan).
     The server does not register anything; calendar_suggestions are material for the host to
-    register via create_calendar_event after the user approves.
+    register via its own calendar tool after the user approves.
     """
 
     status: str = "ok"
@@ -241,7 +241,7 @@ class RoutePlan(BaseModel):
     message: str | None = None
     briefing: str | None = None
     display: str | None = None
-    # 방문마다 1건 — 승인 시 호스트가 create_calendar_event로 등록(방향 B 접점, ADR-027 ⓖ).
+    # 방문마다 1건 — 승인 시 호스트가 자기 캘린더 도구로 등록할 재료(ADR-032).
     calendar_suggestions: list[CalendarSuggestion] = Field(default_factory=list)
     disclaimer: str = ROUTE_DISCLAIMER
 
