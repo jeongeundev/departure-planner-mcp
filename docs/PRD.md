@@ -49,10 +49,14 @@
 - **`review_schedule`·`find_available_slot`** — 하루 일정(장소·시각)을 받아 이동 끼운 타임라인·빈 시간 산출. 정체성이 "언제 출발" → **일정 위 시간 최적화**로 확장(ADR-012).
 - **이벤트 소스/엔진 분리** — 캘린더는 우리가 안 읽음. 소스(익명 입력·호스트 캘린더MCP·서버 OAuth)와 순수 엔진(`engine/itinerary.py`)을 분리해 무상태 유지. `events` 없으면 `need_events`로 호스트가 채워 재호출.
 
+## v1.2 (구현됨, ADR-033) — 정방향 도착·막차 역산
+- **`estimate_arrival`** — "지금(또는 T시) 나가면 몇 시 도착?" 역산의 반대 방향. write 폐기(ADR-032)로 약해진 스토리를 "물어봤을 때 답할 질문의 폭"으로 보완.
+- **`plan_last_departure`** — "막차 안 끊기고 집에 가려면 언제까지 출발?" 구간별 막차 `min_i(막차 − 누적) − 버퍼`. 지하철=ODsay `subwayPathSchedule`(MODE=4) 단일 콜(환승 실시간표 반영)·버스=기점 막차 근사. 공휴일 미반영·정류소별 버스 막차는 v-next.
+
 ## MVP 제외 사항 (이후)
 - **실시간 교통 반영** — ODsay totalTime은 현재 기준 평균이라 미래 시간대 배차·연착 미반영. 실시간은 별도 API/Google `arrival_time` 필요.
-- **중간지점 찾기(`suggest_meeting_place`)·자동차/도보 모드·경유지** — v1.2. (대중교통 중심)
-- **정밀 시간대 역산**(첫차/막차·배차·급행) — ODsay `subwayPathSchedule`(시간표 기반 지하철 경로)로 **지하철부터 시간 인지 정확도 확보 = v1.1 헤드라인 업그레이드**. 버스 막차는 공공데이터 보충 검토.
+- **중간지점 찾기(`suggest_meeting_place`)·자동차/도보 모드·경유지** — v-next. (대중교통 중심)
+- **버스 정류소별 막차·실시간 도착·공휴일 판정** — v-next. 지하철 막차는 v1.2(`plan_last_departure`)로 확보, 버스는 기점 근사에 머묾(정류소별 API는 신규 키·서울 한정).
 - **경로 선호 입력 파라미터**(`mode`=any/subway/bus → ODsay `SearchPathType`) — 기본 응답이 이미 모드 다양해 v1엔 과설계, 필요 시 v1.1.
 
 ## 확장 로드맵 — Calendar-backed Schedule Assistant (ADR-024/025, 방향 B 피벗 ADR-027)

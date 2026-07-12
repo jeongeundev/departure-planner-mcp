@@ -45,7 +45,7 @@ server.py (FastMCP 글루)             도구 7개 등록·annotations·transpor
 - ⚠️ **시간 파라미터 없음** → 도착 역산 직접 계산, **미래 시간대 배차/막차/급행 미반영(평균값)**. 보완: 심야버스(번호 N·`lane.type`)·저빈도(`intervalTime`/`checkIntervalTimeOverYn`) 노선은 `arrive_by` 시간대와 대조해 후처리 제거·경고(ADR-008).
 - 무경로 시 ODsay 고유 에러 봉투(`error`) → 빈 경로로 매핑. 정류장 검색 API(이름→좌표)도 제공(지오코딩 보강용).
 - ToS: 상업적 OK, **"powered by ODsay" 표기 의무**. 무료 Basic(개인/5인이하).
-- (v1.1) `subwayPathSchedule`·`searchSubwaySchedule` = 시간표 기반 지하철 → 막차·배차·특정 시각 열차 반영한 **시간 인지 역산**. 버스 막차 전용 API는 없음(공공데이터 보충).
+- **막차 역산용(ADR-033, 2026-07-13 실호출 검증)**: `subwayPathSchedule`(2025-07 신규 — `SID`/`EID`/`MODE=4`(막차)/`DAY`(1평일·2토·3공휴일) → `info.departureTime` 첫 승차역 막차, 자정 넘김 "00:40:50", 구간별 실열차 시각. 환승 실시간표 반영 = 지하철 전 구간 막차 단일 콜) · `searchSubwaySchedule`(폴백 — `firstLastFlag`=2 막차, 행선지 미검증) · `busLaneDetail`(`busLastTime` 기점 기준 "24:05" 24시간+ 포맷 — 정류소별 통과 시각 없음 → 근사). searchPubTransPathT의 subPath `startID`/`endID`/`wayCode`/`lane.busID`가 막차 조회 체이닝의 입력(ID 네임스페이스 동일). 실시간 도착·버스 정류소별 막차·공휴일 판정은 v-next.
 
 ### 카카오 로컬 키워드 검색 (지오코딩 주력)
 - 키워드/주소 → 좌표. `Authorization: KakaoAK {KAKAO_REST_KEY}` **헤더**(쿼리 아님).

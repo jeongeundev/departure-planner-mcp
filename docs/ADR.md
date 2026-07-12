@@ -283,3 +283,22 @@
 - **관계**: 이 결정으로 **ADR-024·025·026·027·028·029가 Superseded**(캘린더 확장·write 분리·OAuth γ·등록 창구 피벗·쓰기 4대 결정·Supabase 백엔드 전부 폐기). **ADR-031(익명 discovery 게이트)은 Moot** — 게이트로 감쌀 OAuth `/mcp`가 없어 무의미(이미 커밋 93bc301에서 revert됨). **ADR-030(`plan_route_schedule`, read-only)은 존속** — 6도구 중 하나로 살아남는다.
 - **트레이드오프**: 캘린더에 일정을 직접 등록하는 "등록 창구"(ADR-027) 가치는 포기한다. 대신 호스트(예: Claude+Google Calendar MCP)가 `calendar_suggestion`을 자기 도구로 등록하는 루프는 유지된다. 톡캘린더 write 구현(Phase C/D)은 히스토리·`backup/calendar-write` 브랜치(93bc301)에 보존 — 사업자 등록 시 부활 가능. **후속(범위 밖)**: main 머지 후 `.github/workflows/supabase-keepalive.yml` 삭제, Supabase 프로젝트 정리 시 저장된 카카오 refresh 토큰 파기(개인정보), 카카오 콘솔 Redirect URI·동의항목 정리.
 - **검증**: 8커밋(server 익명 조립 → service write 제거 → seam·date 제거 → 파일 통삭 → deps → description → listTools → docs)으로 진행, 각 커밋 `ruff check app tests` + `pytest` green. 최종 312 passed·6도구·익명 tools/list 무인증 조회·OAuth discovery 404 확인.
+
+## ADR-033: 신규 2도구 — `estimate_arrival`(정방향 도착 예측)·`plan_last_departure`(막차 역산) [익명 8도구]
+- **맥락**: 톡캘린더 write 폐기(ADR-032)로 "미리 등록하면 알림"이라는 프로액티브 루프가 사라져 익명 6도구의 사용자 스토리가 약해졌다. 무상태·익명 구조상 알림은 영구 불가라, 보완 전략은 "물어봤을 때 답할 수 있는 질문의 폭"을 넓히는 것. 사용자 확정 스토리라인 중 6도구가 못 답하던 두 조각을 채운다: ⓐ "지금(또는 T시) 나가면 몇 시 도착?"(역산의 반대) ⓑ "막차 안 끊기고 집에 가려면 언제까지 출발?"(구간별 막차 → 최종 출발 시한 역산).
+- **API 사실검증(0단계 라이브 스모크, 2026-07-13, 기존 ODsay 키로 실호출)**:
+  - **막차 '시각'은 시간표(정적) API에서 온다** — 실시간 API(TOPIS `lstcarAt`·서울버스 `isLast`)는 "지금 오는 차가 막차인지" 플래그만 줘 사전 역산엔 못 쓴다(사용자 가설 교정).
+  - **`subwayPathSchedule`(2025-07-31 신규)이 무료 키로 정상 동작**(최대 리스크 해소) — `SID`/`EID`/`MODE=4`(막차)/`DAY`(1평일·2토·3공휴일/일) → `info.departureTime`(첫 승차역 막차, 자정 넘김 "00:40:50")과 구간별 실열차 시각. 환승 실시간표까지 반영해 **지하철 전 구간 막차를 단일 콜**로 정확히 준다(per-leg min 근사보다 우수).
+  - **ID 네임스페이스 일치**: 경로검색(searchPubTransPathT) subPath의 `startID`/`endID` == subwayPathSchedule `SID`/`EID`(519=신정, 234=신도림 실측) → 재해소 단계 불필요.
+  - **`busLaneDetail`**: `busLastTime`(기점 기준, "24:05" 24시간+ 포맷). 정류소별 통과 시각은 없음(station 배열 110개에 시각 필드 부재) → **기점 막차 기준 보수적 근사**(기점 막차 ≤ 실제 정류소 통과이므로 시한이 이르게만 틀림 = 안전 방향) + `approximate` 표시.
+  - **`searchSubwaySchedule`**(2024-05, 안정 폴백): `firstLastFlag`(2=막차)로 역·방면 막차. 행선지(중간 종착) 미검증이라 폴백 사용 시 `approximate`.
+- **결정**:
+  - ⓐ **별도 도구 2개**(plan_departure 파라미터 확장 아님) — 호스트 LLM 툴 선택 명확성("언제 호출/비호출" 상호 교차 참조), `arrive_by` XOR `depart_at`은 inputSchema로 표현 불가(gen 정규화가 oneOf 중첩 버림), 심사 통과 이력 있는 핵심 도구 시그니처 불변. 6→8도구(PlayMCP 권장 3~10 내).
+  - ⓑ **막차 역산 = min-제약**: `min_i(구간 i 막차시각 − 출발지→승차지점 누적 소요) − 버퍼`. 마지막 구간이 아니라 **가장 빡빡한 구간**이 시한을 정한다(엔진 `compute_last_departure`, 순수). 지하철 전용 경로는 subwayPathSchedule 단일 콜, 혼합은 구간별 병렬 해소(콜 상한 6·버스 lane당 2개 조회 후 max).
+  - ⓒ **버퍼**: 정방향은 기존 `compute_buffer`(base+배차대기) 그대로(도착=출발+버퍼+이동). 막차는 **base만** — "그 차를 타야" 하므로 배차대기 모델이 무의미(놓치면 다음 차 없음).
+  - ⓓ **정직성(단정 금지)**: 한 구간이라도 막차 미확인 → `status=unresolved`·`depart_deadline=None`(미해소 구간이 min을 지배 가능). 일부 근사 → `approximate`. **공휴일은 데이터 없음 → 요일만 매핑**(월–금=1/토=2/일=3) + 상시 디스클레이머(`LAST_TRAIN_DISCLAIMER`). 새벽(04시 전) 질의는 전날 운행일(`service_date`), 자정 넘김("00:40"·"24:05"·"25:10")은 `parse_timetable_time`로 익일 정규화.
+  - ⓔ **정방향 대상 = 큐레이션 전체(추천=최조 도착)**, **막차 대상 = fastest 대표 1개**(v1 콜 절제). 정방향 날씨는 도착시각이 경로 뒤에 확정되므로 순차 조회(축소 예산 1.5s·실패 시 UNAVAILABLE 강등). 막차는 날씨 미조회.
+  - ⓕ **캐시 v1 미도입**(YAGNI) — 호출당 스케줄 콜 ≤6(지하철 전용 1), 일 1,000회 쿼터 내 여유. (sid,eid,day) 메모이즈는 v-next.
+- **구조**: 순수 엔진 `app/engine/last_train.py`(day_code·service_date·parse_timetable_time·compute_last_departure) + `schedule.py`에 `RouteLeg`·forward 4함수(additive). 클라이언트 `odsay_client.py`에 leg 파싱(`_to_route`)·신규 3메서드(시각은 원문 반환, datetime 변환은 엔진 몫 — 경계 집중). 이동 계산 공유는 `planner.plan_routes_forward`(ADR-025 ⓗ). 서비스 `estimate_arrival`·`plan_last_departure` 오케스트레이션. `TimetableRouter` Protocol(Router 확장, 구조적 타이핑이라 기존 Fake 무영향).
+- **트레이드오프/미결**: ⓐ 버스 기점 막차 근사(정류소별 통과 시각 미제공) — 안전 방향이나 시한이 실제보다 이를 수 있음(디스클레이머). 서울 정류소별 API(`getBustimeByStation`)는 신규 키·서울 한정이라 **v-next**. ⓑ 혼합 경로 per-leg min은 leg 간 막차 연결 실현성을 검증 못 함(지하철 단일 콜은 검증) → `approximate`로 정직 표시. ⓒ 공휴일 미반영 — 한국천문연구원 특일 API 연동은 v-next. ⓓ subwayPathSchedule는 수도권·부산·대구·광주·대전 커버(문서 기준), 그 외 도시 지하철·전 지역 버스는 미검증 → 실패 시 unresolved 강등(단정 금지 원칙이 안전망).
+- **검증**: TDD — `test_last_train.py` 16건, `test_schedule.py`/`test_briefing.py`/`test_odsay_client.py`/`test_service.py`/`test_server.py` 확장. 0단계 스모크로 fixtures 3종 채집(응답 키 노출 0 확인). 최종 pytest green·ruff clean·로컬 tools/list 8도구·playmcp_listTools.json 재생성 일치.

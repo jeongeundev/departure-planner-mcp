@@ -5,20 +5,22 @@
 > 프로젝트 지침은 루트 `CLAUDE.md`. 문제 해결 서사·과거 실측 기록은 `docs/DEVLOG.md`.
 > 기능 업그레이드 후보(경쟁 공백 리서치)는 `docs/RESEARCH-features.md`.
 
-## ✅ 현재 상태 (2026-07-12 — ADR-032 익명 읽기 6도구 회귀로 완결·새 세션은 여기부터)
+## ✅ 현재 상태 (2026-07-13 — ADR-033 신규 2도구 추가로 익명 읽기 8도구·새 세션은 여기부터)
 
-**배경**: 카카오 톡캘린더 API가 **사업자 등록(사업자등록번호)을 요구**해 write 불가로 판명 → 쓰기 2도구(`create_calendar_event`·`sync_travel_blocks`)·OAuth AS·Supabase UserStore·Fernet·익명 discovery 게이트를 **전부 제거**하고 **익명 읽기 6도구**로 완결(ADR-032). 방향 B '등록 창구'(write 핵심·OAuth·Supabase)는 폐기 — 상세 로그는 아래 "확장 로드맵"에 히스토리 보존.
+**배경**: 카카오 톡캘린더 API가 **사업자 등록(사업자등록번호)을 요구**해 write 불가로 판명 → 쓰기 2도구·OAuth AS·Supabase UserStore·Fernet·익명 discovery 게이트를 **전부 제거**하고 **익명 읽기 6도구**로 회귀(ADR-032). 이후 write 폐기로 약해진 사용자 스토리를 보완하려 **읽기 2도구를 추가**(ADR-033) → **익명 읽기 8도구**.
 
-**익명 읽기 6도구**: `search_place`·`plan_departure`·`get_weather`·`review_schedule`·`find_available_slot`·`plan_route_schedule`.
+**익명 읽기 8도구**: `search_place`·`plan_departure`·**`estimate_arrival`**·**`plan_last_departure`**·`get_weather`·`review_schedule`·`find_available_slot`·`plan_route_schedule`.
 
-**현 상태**: 익명 읽기 6도구로 완결. **전체 312 tests green · ruff clean**. 6도구 익명 `tools/list` 무인증 조회·OAuth discovery 404 확인. **8커밋**(C1 server 익명 조립 → C2 service write 제거 → C3 seam·date 제거 → C4 파일 통삭 → C5 deps → C6 description → C7 listTools → C8 docs). 브랜치 `feat/anon-discovery-gate` **미push**(백업 브랜치 `backup/calendar-write`=`93bc301`에 write 구현 보존). 라이브 Endpoint = `https://eonjenaga.playmcp-endpoint.kakaocloud.io/mcp`.
+**현 상태(ADR-033)**: 익명 읽기 8도구. **전체 362 tests green · ruff clean**. `estimate_arrival`(정방향 도착 예측)·`plan_last_departure`(막차 역산) 추가 — 0단계 라이브 스모크로 `subwayPathSchedule`(MODE=4 막차) 무료 키 동작·ID 네임스페이스 일치 검증, fixtures 3종 채집. `playmcp_listTools.json` 8도구 재생성. 로컬 실키 E2E는 다음 단계. 브랜치 `feat/anon-discovery-gate` **미push**(백업 `backup/calendar-write`=`93bc301`에 write 구현 보존). 라이브 Endpoint = `https://eonjenaga.playmcp-endpoint.kakaocloud.io/mcp`(구 auth 8도구 배포본 — 재배포 필요).
+
+**직전 완결(ADR-032)**: 익명 읽기 6도구·312 tests green(8커밋 C1~C8). 6도구 무인증 `tools/list`·OAuth discovery 404 확인.
 
 ### ⏭️ 다음 작업 — 재배포·재등록 (사용자 수동 단계)
 
 1. [ ] **KC 콘솔 env 정리** — 유지: `KAKAO_REST_KEY`·`ODSAY_API_KEY`·`KMA_SERVICE_KEY`. 제거: `MCP_ISSUER_URL` 외 auth 전부(OAuth client id/secret·JWT·Fernet(`MCP_TOKEN_CIPHER_KEY`)·redirect·`KAKAO_ADMIN_KEY`·`USERSTORE_DB_URL`). 구 코드도 `MCP_ISSUER_URL` 미설정 시 익명으로 뜨므로 push 전에 해도 안전(폴백 검증 겸함).
 2. [ ] **push → KC rebuild** — `git push origin feat/anon-discovery-gate`.
-3. [ ] **라이브 검증** — `GET /health` 200 / MCP Inspector `tools/list` 무인증·정확히 6도구·`date` 파라미터 부재 / `/.well-known/oauth-authorization-server` 404 / `tools/call` 3종(`search_place`·`plan_departure`(ODsay IP 허용목록 유효 확인)·`get_weather`).
-4. [ ] **PlayMCP 재등록**(mcpId `65773741535198597`) — 기존 항목 수정 우선(인증 OAuth→없음, authorize/token URL 제거). 콘솔이 인증 방식 전환을 막으면 삭제 후 신규 등록. '정보 불러오기'가 `tools/list` 자동 조회 → 6도구 반영 확인 → 임시 등록 → AI 채팅 시나리오(단일 출발 / events 직행 / 일정 없이 요청→`need_events` 재질의 왕복 / 동선 추천) → 심사 제출.
+3. [ ] **라이브 검증** — `GET /health` 200 / MCP Inspector `tools/list` 무인증·정확히 8도구 / `/.well-known/oauth-authorization-server` 404 / `tools/call`(`search_place`·`plan_departure`(ODsay IP 허용목록 유효 확인)·`get_weather`·`estimate_arrival`·`plan_last_departure`(막차 시한·병목 구간)).
+4. [ ] **PlayMCP 재등록**(mcpId `65773741535198597`) — 기존 항목 수정 우선(인증 OAuth→없음, authorize/token URL 제거). 콘솔이 인증 방식 전환을 막으면 삭제 후 신규 등록. '정보 불러오기'가 `tools/list` 자동 조회 → 8도구 반영 확인 → 임시 등록 → AI 채팅 시나리오(단일 출발 / 정방향 도착 / 막차 역산 / events 직행 / 일정 없이 요청→`need_events` 재질의 왕복 / 동선 추천) → 심사 제출.
 5. [ ] **후속(제출 후, 범위 밖)** — main 머지 · main의 `.github/workflows/supabase-keepalive.yml` 삭제 · Supabase 프로젝트 정리(저장된 카카오 refresh 토큰 파기=개인정보) · 카카오 콘솔 Redirect URI·동의항목 정리.
 
 ---
