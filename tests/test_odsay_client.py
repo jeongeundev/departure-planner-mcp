@@ -18,6 +18,13 @@ from app.services.odsay_client import OdsayApiError, OdsayClient
 FIX = Path(__file__).parent / "fixtures"
 PATH_FIXTURE = json.loads((FIX / "odsay_path_sinjeong_sindorim.json").read_text(encoding="utf-8"))
 STATION_FIXTURE = json.loads((FIX / "odsay_station_sindorim.json").read_text(encoding="utf-8"))
+SUBWAY_SCHED_FIXTURE = json.loads(
+    (FIX / "odsay_subway_path_schedule.json").read_text(encoding="utf-8")
+)
+SEARCH_SCHED_FIXTURE = json.loads(
+    (FIX / "odsay_search_subway_schedule.json").read_text(encoding="utf-8")
+)
+BUS_LANE_FIXTURE = json.loads((FIX / "odsay_bus_lane_detail.json").read_text(encoding="utf-8"))
 
 
 def _client(handler):
@@ -206,6 +213,70 @@ async def test_limits_concurrent_requests():
     )
     await asyncio.gather(*(client.search_routes(1, 1, 2, 2) for _ in range(6)))
     assert active["max"] <= 2  # 6건 동시 요청이 상한(2)을 넘지 않음
+
+
+# --- 막차 역산용 leg 파싱 + 시간표/노선 상세 ---
+async def test_route_parses_legs_with_ids():
+    async def handler(_):
+        return httpx.Response(200, json=PATH_FIXTURE)
+
+    routes = await _client(handler).search_routes(126.8556, 37.5246, 126.8912, 37.5088)
+    # 지하철 전용 후보(path[0]): 도보·지하철·도보·지하철·도보 순 leg. 지하철 leg에 ID·wayCode.
+    legs = routes[0].legs
+    assert [lg.kind for lg in legs] == ["walk", "subway", "walk", "subway", "walk"]
+    sub1 = legs[1]
+    assert sub1.kind == "subway" and sub1.start_id == 519 and sub1.way_code == 2
+    assert sub1.start_name == "신정"
+
+
+async def test_route_parses_bus_leg_bus_ids():
+    async def handler(_):
+        return httpx.Response(200, json=PATH_FIXTURE)
+
+    routes = await _client(handler).search_routes(126.8556, 37.5246, 126.8912, 37.5088)
+    # path[2] = 버스 단일 leg(양천04, busID=1482).
+    bus_legs = [lg for lg in routes[2].legs if lg.kind == "bus"]
+    assert bus_legs and bus_legs[0].bus_ids == (1482,)
+
+
+async def test_subway_path_schedule_returns_board_time():
+    seen = {}
+
+    async def handler(request):
+        seen.update(dict(request.url.params))
+        return httpx.Response(200, json=SUBWAY_SCHED_FIXTURE)
+
+    run = await _client(handler).subway_path_schedule(519, 234, day=1, mode=4)
+    assert run is not None
+    assert run.board_time == "00:40:50"  # 신정 막차 출발(자정 넘김)
+    assert run.first_station == "신정" and run.last_station == "신도림"
+    assert seen["SID"] == "519" and seen["EID"] == "234" and seen["MODE"] == "4" and seen["DAY"] == "1"
+
+
+async def test_subway_path_schedule_no_path_returns_none():
+    async def handler(_):
+        return httpx.Response(200, json={"error": {"code": "-98", "msg": "결과 없음"}})
+
+    assert await _client(handler).subway_path_schedule(1, 2, day=1) is None
+
+
+async def test_search_subway_schedule_extracts_last_by_day():
+    async def handler(_):
+        return httpx.Response(200, json=SEARCH_SCHED_FIXTURE)
+
+    tt = await _client(handler).search_subway_schedule(519, 1)
+    assert tt is not None
+    # 평일 막차(firstLastFlag==2)의 departureTime = "24:40"(24시간+ 포맷).
+    assert tt.last_by_day[1] == "24:40"
+
+
+async def test_bus_lane_detail_returns_last_time():
+    async def handler(_):
+        return httpx.Response(200, json=BUS_LANE_FIXTURE)
+
+    times = await _client(handler).bus_lane_detail(1050)
+    assert times is not None
+    assert times.last_time == "24:05"  # 기점 기준 막차
 
 
 async def test_no_route_in_station_search_returns_empty():

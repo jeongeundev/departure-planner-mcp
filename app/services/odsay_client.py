@@ -15,13 +15,41 @@ ToS: 응답 출처에 "powered by ODsay" 표기 의무(models.ROUTE_DISCLAIMER).
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 
 import httpx
 
-from app.engine.schedule import RouteInput
+from app.engine.last_train import SATURDAY, SUNDAY_HOLIDAY, WEEKDAY
+from app.engine.schedule import RouteInput, RouteLeg
 from app.models import PlaceRef, RouteMode
 
 _PATH_MODE = {1: RouteMode.SUBWAY, 2: RouteMode.BUS, 3: RouteMode.MIXED}
+
+
+@dataclass(frozen=True)
+class SubwayLastRun:
+    """subwayPathSchedule(MODE=4) 결과 — 첫 승차역 막차 출발시각(원문 문자열, 자정 넘김 미정규화)."""
+
+    board_time: str  # info.departureTime — SID에서 막차 타는 시각 "00:40:50"
+    first_station: str | None
+    last_station: str | None
+
+
+@dataclass(frozen=True)
+class SubwayTimetable:
+    """searchSubwaySchedule 정규화(폴백) — DAY 코드별 막차 시각(원문). 막차 없으면 그 day 키 없음."""
+
+    last_by_day: dict[int, str]  # {DAY코드: departureTime} — firstLastFlag 2/3
+    end_by_day: dict[int, str | None]  # 막차 행선지(중간 종착 판별용, 미검증)
+
+
+@dataclass(frozen=True)
+class BusLaneTimes:
+    """busLaneDetail — 노선 기점 기준 첫·막차(원문). 정류소별 통과 시각은 ODsay 미제공."""
+
+    last_time: str | None  # busLastTime "24:05"
+    first_time: str | None  # busFirstTime
+    bus_no: str | None
 
 
 class OdsayApiError(RuntimeError):
@@ -77,6 +105,76 @@ class OdsayClient:
         stations = (data.get("result") or {}).get("station") or []
         return [_to_station(s) for s in stations]
 
+    async def subway_path_schedule(
+        self, sid: int, eid: int, *, day: int, mode: int = 4
+    ) -> SubwayLastRun | None:
+        """지하철 SID→EID 시간표 경로(MODE=4=막차). 첫 승차역 막차 출발시각. 무경로면 None.
+
+        환승 실시간표까지 ODsay가 반영하므로, 지하철 전 구간의 실현 가능한 막차 출발을 단일
+        호출로 얻는다(우리 per-leg min 근사보다 정확 — ADR-033). TIME은 mode=4엔 무의미해 생략.
+        """
+        data = await self._get("subwayPathSchedule", SID=sid, EID=eid, MODE=mode, DAY=day)
+        if data is None:
+            return None
+        paths = (data.get("result") or {}).get("path") or []
+        if not paths:
+            return None
+        info = paths[0].get("info") or {}
+        board = info.get("departureTime")
+        if not board:
+            return None
+        return SubwayLastRun(
+            board_time=board,
+            first_station=info.get("firstStartStationName"),
+            last_station=info.get("lastEndStationName"),
+        )
+
+    async def search_subway_schedule(
+        self, station_id: int, way_code: int
+    ) -> SubwayTimetable | None:
+        """역·방면 시간표(폴백). 요일별 막차(firstLastFlag 2/3) 시각을 DAY 코드로 정규화.
+
+        subwayPathSchedule 미가용 시 leg별 막차 근사용 — 행선지(중간 종착) 미검증이라
+        서비스가 approximate=True로 표시한다. 결과 없으면 None.
+        """
+        data = await self._get("searchSubwaySchedule", stationID=station_id, wayCode=way_code)
+        if data is None:
+            return None
+        result = data.get("result") or {}
+        section_of_day = {
+            WEEKDAY: "weekdaySchedule",
+            SATURDAY: "saturdaySchedule",
+            SUNDAY_HOLIDAY: "holidaySchedule",
+        }
+        last_by_day: dict[int, str] = {}
+        end_by_day: dict[int, str | None] = {}
+        for day, key in section_of_day.items():
+            section = result.get(key) or {}
+            entries = (section.get("up") or []) + (section.get("down") or [])
+            last = next(
+                (e for e in reversed(entries) if e.get("firstLastFlag") in (2, 3)), None
+            )
+            if last and last.get("departureTime"):
+                last_by_day[day] = last["departureTime"]
+                end_by_day[day] = last.get("endStationName")
+        if not last_by_day:
+            return None
+        return SubwayTimetable(last_by_day=last_by_day, end_by_day=end_by_day)
+
+    async def bus_lane_detail(self, bus_id: int) -> BusLaneTimes | None:
+        """버스 노선 상세 — 기점 기준 첫·막차(원문). 정류소별 통과 시각은 없음. 결과 없으면 None."""
+        data = await self._get("busLaneDetail", busID=bus_id)
+        if data is None:
+            return None
+        result = data.get("result") or {}
+        if not result.get("busLastTime") and not result.get("busFirstTime"):
+            return None
+        return BusLaneTimes(
+            last_time=result.get("busLastTime"),
+            first_time=result.get("busFirstTime"),
+            bus_no=result.get("busNo"),
+        )
+
     async def _get(self, operation: str, **params: object) -> dict | None:
         """apiKey 쿼리로 GET. error 봉투 분기(무경로 None / 오류 raise), 일시 오류 재시도."""
         url = f"{self._base_url}/{operation}"
@@ -126,6 +224,34 @@ def _to_route(path: dict) -> RouteInput:
         low_frequency=info.get("checkIntervalTimeOverYn") == "Y",
         transit_intervals=_transit_intervals(subpaths),
         path_summary=_path_summary(subpaths),
+        legs=tuple(_to_leg(sp) for sp in subpaths),
+    )
+
+
+_TRAFFIC_KIND = {1: "subway", 2: "bus", 3: "walk"}
+
+
+def _to_leg(sp: dict) -> RouteLeg:
+    """subPath 1개 → RouteLeg(막차 역산용). 지하철=start/end ID·wayCode, 버스=lane busID.
+
+    도보(trafficType 3)도 담는다 — 누적 소요 계산에 필요. 미상 trafficType은 도보로 취급.
+    """
+    kind = _TRAFFIC_KIND.get(sp.get("trafficType"), "walk")
+    section = int(sp.get("sectionTime", 0) or 0)
+    if kind == "walk":
+        return RouteLeg(kind="walk", section_time_min=section)
+    lanes = sp.get("lane") or []
+    bus_ids = tuple(int(o["busID"]) for o in lanes if o.get("busID") is not None)
+    return RouteLeg(
+        kind=kind,
+        section_time_min=section,
+        start_id=sp.get("startID"),
+        end_id=sp.get("endID"),
+        way_code=sp.get("wayCode"),
+        bus_ids=bus_ids,
+        start_name=sp.get("startName"),
+        end_name=sp.get("endName"),
+        label=_leg_label(sp),
     )
 
 
