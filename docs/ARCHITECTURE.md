@@ -1,14 +1,15 @@
 # ARCHITECTURE — 언제나가(Eonjenaga)
 
-> ⚠️ **ADR-032(2026-07): 톡캘린더 사업자 요건으로 익명 읽기 6도구로 회귀·완결.** 아래의 Calendar-backed 확장·쓰기 2도구·OAuth AS·UserStore(Supabase) 관련 서술은 **폐기**됐다(상세 미반영 — 최신은 `CLAUDE.md`·ADR-032 참조). 현 코드 = 익명 읽기 6도구(search_place·plan_departure·get_weather·review_schedule·find_available_slot·plan_route_schedule).
+> ⚠️ **ADR-032/033/034(2026-07): 톡캘린더 사업자 요건으로 익명 읽기전용 8도구로 회귀·완결.** 아래의 Calendar-backed 확장·쓰기 2도구·OAuth AS·UserStore(Supabase)·`calendar_suggestion` 응답 필드 관련 서술은 **전부 폐기**됐다(역사 기록 — 최신은 `CLAUDE.md`·ADR-034 참조). 현 코드 = **익명 읽기전용 8도구**: `search_place`·`plan_departure`·`estimate_arrival`·`plan_last_departure`·`get_weather`·`review_schedule`·`find_available_slot`·`plan_route_schedule`. 서버는 캘린더를 읽지도 쓰지도 않는다.
 >
-> (이하 원문) 언제나가는 **Calendar-backed Schedule Assistant**로 확장 중이다(ADR-024/025). 이 문서는 현재 코드 상태와 목표 아키텍처를 함께 기술한다 — 각 항목에 **(구현됨)** / **(목표 — 미구현)**을 표기한다.
+> (이하 Calendar-backed 서술은 폐기된 역사 원문이다.)
 
 ## 구조 (5계층)
 ```
-server.py (FastMCP 글루)             도구 7개 등록·annotations·transport 분기 (구현됨: 5개 / 목표: +2개 쓰기)
-  └─ DeparturePlanner (구현됨)       이동 계산 공통 레이어 app/planner.py — plan_departure·review_schedule·
-       │                             find_available_slot이 공유(MCP tool끼리 직접 호출 금지, ADR-025 ⓗ).
+server.py (FastMCP 글루)             도구 8개 등록·annotations·transport 분기 (전부 읽기전용·익명)
+  └─ DeparturePlanner (구현됨)       이동 계산 공통 레이어 app/planner.py — plan_departure·estimate_arrival·
+       │                             plan_last_departure·review_schedule·find_available_slot·plan_route_schedule이
+       │                             공유(MCP tool끼리 직접 호출 금지, ADR-025 ⓗ).
        │                             TripService가 router·시계를 주입해 위임(plan_routes·leg_route·
        │                             gap_travels·leg_option). 날씨 병렬·격리는 TripService에 잔존.
        ├─ services/*_client.py       외부 API 격리 (httpx, 재시도, 매핑)
@@ -70,8 +71,8 @@ server.py (FastMCP 글루)             도구 7개 등록·annotations·transpor
 - **좌표**: `PlaceRef.x`=경도, `PlaceRef.y`=위도. ODsay(X=경도,Y=위도)는 그대로, 카카오(x=경도,y=위도)도 그대로, 기상청은 (lat,lon) 받으므로 변환 시 주의. **모든 swap은 클라이언트 경계 한 곳에서.**
 - **시간**: KST(Asia/Seoul). `arrive_by`·`now` naive면 KST 간주. 자정 넘김 처리. 한국 DST 없음.
 
-## 도구 I/O 요약 — 읽기 5 + 쓰기 2
-> 각 tool `description`엔 **"언제 호출 / 언제 비호출"**을 명시(LLM 툴 선택 유도). 최종 응답은 **정제된 구조/텍스트**로 — 외부 API(ODsay/KMA/카카오) raw JSON 그대로 반환 금지, result 크기 최소화. PlayMCP 권장 3~10개 범위 내.
+## 도구 I/O 요약 — 읽기전용 8도구
+> 각 tool `description`엔 **"언제 호출 / 언제 비호출"**을 명시(LLM 툴 선택 유도). 최종 응답은 **정제된 구조/텍스트**로 — 외부 API(ODsay/KMA/카카오) raw JSON 그대로 반환 금지, result 크기 최소화. PlayMCP 권장 3~10개 범위 내(현재 8개). 아래 "쓰기(폐기)" 절과 스키마 상세는 `docs/API_REFERENCE.md` §4 참조.
 
 ### 읽기 (구현됨, 응답 확장은 목표)
 - `search_place(query) -> PlaceResult{query, resolved?, candidates[], disclaimer}`
@@ -80,9 +81,13 @@ server.py (FastMCP 글루)             도구 7개 등록·annotations·transpor
   - `WeatherInfo{fcst_time, precip_prob?, precip_type?, sky?, temp?, source}`
 - `get_weather(place, at_time) -> WeatherResult{place?, candidates[], weather?, disclaimer}`
 - `review_schedule(events?, start_from?, buffer_minutes?) -> Itinerary{items[], unresolved[], status(ok|need_events), message?, disclaimer}` — 메인 일정 비서 tool. **읽기 전용 — 분석·이동 후보 생성만, 쓰기 실행 안 함**(ADR-025 ⓐ). **calendar mode = 병합**(목표, 아래 Calendar integration + ADR-027 ⓓ): 읽을 수 있는 이벤트(우리 등록분+구독분)와 manual `events`를 **시간순 병합**(제목+시작시각 완전중복만 제거·배타 아님 — events 계약 동작 변경). 익명(무인증)은 events-only 그대로. location 없는 일정은 search_place 폴백 또는 되묻기.
-- `find_available_slot(place, duration_minutes, events?, buffer_minutes?) -> SlotResult{place?, slots[AvailableSlot{start,end}], unresolved[], status, message?, disclaimer}` — review_schedule과 동일 dual source(목표).
+- `find_available_slot(place, duration_minutes, events?, buffer_minutes?) -> SlotResult{place?, slots[AvailableSlot{start,end}], unresolved[], status, message?, disclaimer}` — review_schedule과 동일 이벤트 소스(익명 events).
+- `estimate_arrival(origin, destination, depart_at?, buffer_minutes?) -> ArrivalPlan{recommended?, alternatives[], weather=null, status(ok|rate_limited), unresolved[], disclaimer}` — 정방향 도착(ADR-033). 날씨 자동 조회 안 함(ADR-034).
+- `plan_last_departure(origin, destination, buffer_minutes?) -> LastDeparturePlan{resolution_status(resolved|unresolved|unsupported|no_route|unresolved_places|rate_limited), departure_status?, can_depart_now?, depart_deadline?(분 내림), route?, constraints[], bottleneck?, day_type?, disclaimer}` — 막차 역산(지하철 전용, 버스 포함=unsupported, ADR-033/034).
+- `plan_route_schedule(visits, start_from?, end_place?, depart_at?, finish_by?, buffer_minutes?) -> RoutePlan{status, visit_order[], timeline[], total_travel_min?, feasible, rationale?, alternatives[RouteAlternative{visit_order,total_travel_min,equivalent}], depart_at?, display, disclaimer}` — 동선 추천(ADR-030), 콜 예산 ≤8·429 graceful.
 
-### 쓰기 (목표 — 미구현, 필드 계약 확정 ADR-028)
+### ~~쓰기 (폐기 — ADR-032/034)~~
+> 🛑 아래 `create_calendar_event`·`sync_travel_blocks`는 톡캘린더 사업자 등록 요건으로 **구현되지 않고 폐기**됐다(역사 기록). 서버는 캘린더를 쓰지 않는다.
 - `create_calendar_event(title, start, end?, place?, reminders?)` — 사용자가 명시 요청한 **일반 user event** 생성("내일 10시 신도림 미팅 등록해줘"). **필수 `title`·`start`**, `end` 미제공 시 **+1h 기본**. `place`는 **선택** 문자열 → 서버 지오코딩(스모크 4 경로) → `location{name·address·latitude·longitude}` 등록, 단일특정 실패 시 **name-only 등록 + 응답에 후보·안내**(② name-only round-trip 라이브 정상). 좌표는 tool 입력 아님. **기본 캘린더**에 쓴다(travel block metadata 없음). place 필수 아님(무장소 일정도 등록 창구가 수용 = 방향 B).
 - `sync_travel_blocks(events?, start_from?, buffer_minutes?, date?)` — review_schedule이 계산한 **이동 일정(travel block)만** 처리. **전용 서브캘린더**(get-or-create — 이름 매칭 또는 UserStore 저장)에 넣어 `fetch_events` 되먹임을 calendar_id로 자연 제외(①). 멱등(④): 대상 일정 키(우리 등록분 `event_id` / manual `title+start`)+내용 비교 → 동일=skip, 다름=**delete+create(보장 경로, B-결정)**. update-in-place는 D6 실측 후 플래그(기본 off). reminders(`Integer[]`, 분단위 최대 2) 명시 설정. metadata `created_by:eonjenaga-mcp`·`type:travel_block`(태그는 calendar_id 보조). writable source(KakaoTalkCalendarSource) 전용.
 - **User confirmation(ADR-025 ⓐ)**: 두 도구 모두 **사용자 명시 요청 후에만** 실행 — 서버 instructions·description으로 못박는다("일정 정리해줘" 단독 호출로는 캘린더 변경 없음).

@@ -1,17 +1,22 @@
-# 진행 상황 (PROGRESS) — 언제나가(Eonjenaga) Stateless Schedule Assistant (익명 읽기 6도구)
+# 진행 상황 (PROGRESS) — 언제나가(Eonjenaga) Stateless Schedule Assistant (익명 읽기전용 8도구)
 
 > **새 세션은 이 파일부터 읽으세요.** 현재 상태·다음 작업이 여기 있습니다.
 > 설계 근거는 `docs/PRD.md`(제품) · `docs/ARCHITECTURE.md`(구조·확정 API/필드) · `docs/ADR.md`(결정).
 > 프로젝트 지침은 루트 `CLAUDE.md`. 문제 해결 서사·과거 실측 기록은 `docs/DEVLOG.md`.
 > 기능 업그레이드 후보(경쟁 공백 리서치)는 `docs/RESEARCH-features.md`.
 
-## ✅ 현재 상태 (2026-07-13 — ADR-033 신규 2도구 추가로 익명 읽기 8도구·새 세션은 여기부터)
+## ✅ 현재 상태 (2026-07-13 — ADR-034 제출 전 안정성 감사 반영·익명 읽기전용 8도구·새 세션은 여기부터)
 
-**배경**: 카카오 톡캘린더 API가 **사업자 등록(사업자등록번호)을 요구**해 write 불가로 판명 → 쓰기 2도구·OAuth AS·Supabase UserStore·Fernet·익명 discovery 게이트를 **전부 제거**하고 **익명 읽기 6도구**로 회귀(ADR-032). 이후 write 폐기로 약해진 사용자 스토리를 보완하려 **읽기 2도구를 추가**(ADR-033) → **익명 읽기 8도구**.
+**배경**: 카카오 톡캘린더 API가 **사업자 등록(사업자등록번호)을 요구**해 write 불가로 판명 → 쓰기 2도구·OAuth AS·Supabase UserStore·Fernet·익명 discovery 게이트를 **전부 제거**하고 **익명 읽기 6도구**로 회귀(ADR-032). 이후 write 폐기로 약해진 사용자 스토리를 보완하려 **읽기 2도구를 추가**(ADR-033) → **익명 읽기 8도구**. 제출 전 안정성 감사로 계약·정확성·429 안정성을 정비(ADR-034).
 
-**익명 읽기 8도구**: `search_place`·`plan_departure`·**`estimate_arrival`**·**`plan_last_departure`**·`get_weather`·`review_schedule`·`find_available_slot`·`plan_route_schedule`.
+**익명 읽기전용 8도구**: `search_place`·`plan_departure`·**`estimate_arrival`**·**`plan_last_departure`**·`get_weather`·`review_schedule`·`find_available_slot`·`plan_route_schedule`.
 
-**현 상태(ADR-033)**: 익명 읽기 8도구. **전체 362 tests green · ruff clean**. `estimate_arrival`(정방향 도착 예측)·`plan_last_departure`(막차 역산) 추가 — 0단계 라이브 스모크로 `subwayPathSchedule`(MODE=4 막차) 무료 키 동작·ID 네임스페이스 일치 검증, fixtures 3종 채집. `playmcp_listTools.json` 8도구 재생성. 로컬 실키 E2E는 다음 단계. 브랜치 `feat/anon-discovery-gate` **미push**(백업 `backup/calendar-write`=`93bc301`에 write 구현 보존). 라이브 Endpoint = `https://eonjenaga.playmcp-endpoint.kakaocloud.io/mcp`(구 auth 8도구 배포본 — 재배포 필요).
+**현 상태(ADR-034)**: 익명 읽기전용 8도구. **전체 374 tests green · ruff clean(tests 포함)**. 제출 전 감사 반영 — ⓐ`calendar_suggestion`/`CalendarSuggestion` 응답 필드 완전 제거 ⓑ막차 상태 두 축 분리(`resolution_status`+`departure_status`/`can_depart_now`, `feasible` 제거) ⓒ버스 포함 경로 `unsupported`·subwayPathSchedule 단일 콜 실패 시 `unresolved`(폴백 제거) ⓓ`estimate_arrival` 자동 날씨 제거 ⓔ막차 노출 시각 분 내림 ⓕ정방향 가산식 표현 ⓖ`plan_route_schedule` 동률 처리(`equivalent` 플래그) ⓗODsay 429 Retry-After 존중·소진 시 `rate_limited` graceful. `playmcp_listTools.json` 재생성 diff 0(8도구·캘린더 잔재 0·전부 ≤1024자). 브랜치 `feat/anon-discovery-gate` **미push**(백업 `backup/calendar-write`=`93bc301`에 write 구현 보존). 라이브 Endpoint = `https://eonjenaga.playmcp-endpoint.kakaocloud.io/mcp`(구 auth 8도구 배포본 — 재배포 필요).
+
+### 🚉 막차(plan_last_departure) 검증 기록 — 완료/미완료 구분
+- ✅ **완료(자동)**: 순수 엔진(`test_last_train.py` — `day_code`·`service_date`·`parse_timetable_time`·`compute_last_departure` min-역산)·통합(`test_service.py` — 지하철 전용 단일 콜 resolved·환승 2회 단일 콜·토/일 day_type·버스 unsupported·subwayPathSchedule 실패 unresolved·이미 지난 시한 already_missed·분 내림·rate_limited). 계약 계층은 fixture 기반으로 전건 green.
+- ✅ **완료(0단계 라이브 스모크, 2026-07-13)**: `subwayPathSchedule`(MODE=4) 무료 키 동작·ID 네임스페이스 일치(searchPubTransPathT `startID`==`SID`) 확인, fixtures 3종 채집.
+- 🔲 **미완료(수동 대조 필요)**: **막차 실시간표 정확성 수동 대조 미실시** — subwayPathSchedule `departureTime`이 실제 해당 역·요일 막차와 일치하는지 현장/공식 시간표 대조는 안 했다(자동 통과는 계약·산식 검증일 뿐 실 데이터 정확성 보증 아님). 🔲 **로컬 실키 E2E**(.env 소싱, 지하철 resolved·버스 unsupported·429 graceful) 미실시 — 재배포 검증 단계에서 수행. 🔲 중간 종착(조기종착) 열차 탐지 미구현(한계, ADR-034).
 
 **직전 완결(ADR-032)**: 익명 읽기 6도구·312 tests green(8커밋 C1~C8). 6도구 무인증 `tools/list`·OAuth discovery 404 확인.
 
@@ -37,7 +42,7 @@
 5. **다음 = 재배포·재등록**(위 "⏭️ 다음 작업" 체크리스트, 사용자 수동 단계). 확장 로드맵(Phase A~E, 방향 B/write/OAuth/Supabase)은 **ADR-032로 폐기·히스토리 보존** — 현 코드/배포와 불일치이며 write 구현은 백업 브랜치 `backup/calendar-write`(`93bc301`)에 보존.
 
 ## 현재 상태 (스냅샷)
-- **익명 읽기 6도구 구현·완결**: `search_place`·`plan_departure`·`get_weather`·`review_schedule`·`find_available_slot`·`plan_route_schedule`. **312 tests green · ruff clean**. 무상태·개인정보 미보유·인증 불필요.
+- **익명 읽기전용 8도구 구현·완결**: `search_place`·`plan_departure`·`estimate_arrival`·`plan_last_departure`·`get_weather`·`review_schedule`·`find_available_slot`·`plan_route_schedule`. **374 tests green · ruff clean(tests 포함)**. 무상태·개인정보 미보유·인증 불필요·캘린더 미접근(ADR-034).
 - **[2026-07-12] ADR-032 — 방향 B 폐기·익명 읽기 회귀**: 톡캘린더 API가 사업자 등록(사업자등록번호)을 요구해 write 불가 → 쓰기 2도구·OAuth AS·Supabase UserStore·Fernet·익명 discovery 게이트를 전부 제거. 6도구 익명 `tools/list` 무인증 조회·OAuth discovery 404 확인. 브랜치 `feat/anon-discovery-gate`(미push), write 구현은 백업 브랜치 `backup/calendar-write`(`93bc301`) 보존.
 - **배포 파이프라인** — KC Git 소스 빌드 → 공개 Endpoint `https://eonjenaga.playmcp-endpoint.kakaocloud.io`(`/mcp`·`/health`). 재배포·PlayMCP 재등록은 위 "⏭️ 다음 작업" 체크리스트.
 - **핫패스 SLA**: 실측 ~0.5–0.7s(p99 3s 여유), 라이브 검증 반복 완료.

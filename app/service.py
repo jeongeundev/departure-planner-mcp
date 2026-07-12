@@ -53,7 +53,7 @@ from app.engine.last_train import (
     parse_timetable_time,
     service_date,
 )
-from app.engine.schedule import RouteInput, RouteLeg, curate_routes
+from app.engine.schedule import RouteInput, curate_routes
 from app.engine.routing import (
     END,
     START,
@@ -68,7 +68,6 @@ from app.matching import SUBWAY_CATEGORY, MatchResult, match_place
 from app.models import (
     ArrivalPlan,
     AvailableSlot,
-    CalendarSuggestion,
     DISCLAIMER,
     DeparturePlan,
     Itinerary,
@@ -93,7 +92,7 @@ from app.models import (
 )
 from app.planner import DeparturePlanner, Router
 from app.services.kma_client import KmaApiError
-from app.services.odsay_client import BusLaneTimes, SubwayLastRun, SubwayTimetable
+from app.services.odsay_client import OdsayRateLimitError, SubwayLastRun
 
 KST = ZoneInfo("Asia/Seoul")
 
@@ -109,30 +108,21 @@ _HOTPATH_WEATHER_RETRIES = 1  # 429 실측(연속 호출 시 첫 호출 잦은 �
 _HOTPATH_WEATHER_TIMEOUT = httpx.Timeout(1.8, connect=1.5)  # 콜별 read 1.8 / connect 1.5
 # 단독 get_weather는 날씨가 주문 자체라 강등 금지 → 넉넉한 timeout + 재시도 유지(클라 기본).
 _STANDALONE_WEATHER_TIMEOUT = httpx.Timeout(4.0, connect=1.0)
-# 정방향(estimate_arrival) 날씨는 도착시각 확정 후 순차 조회라 예산을 더 조인다(핫패스 보호).
-_ARRIVAL_WEATHER_BUDGET_S = 1.5
-# 막차 역산 구간별 시간표 조회 상한(ODsay 일 1,000회 쿼터 절제). 지하철 전용은 단일 콜.
-_LAST_MAX_SCHEDULE_CALLS = 6
 # ODsay DAY 코드 → 응답 day_type 라벨(공휴일 미반영, 요일 기준).
 _DAY_TYPE = {WEEKDAY: "weekday", SATURDAY: "saturday", SUNDAY_HOLIDAY: "sunday"}
 
 
 class TimetableRouter(Router, Protocol):
-    """Router에 막차 역산용 시간표 조회를 더한 확장(plan_last_departure 한정).
+    """Router에 막차 역산용 지하철 시간표 조회를 더한 확장(plan_last_departure 한정).
 
-    구조적 타이핑 — 실제 라우터(OdsayClient)는 이 메서드들을 이미 갖고, estimate_arrival·
-    다른 도구는 search_routes만 쓰므로 그 경로엔 영향이 없다.
+    구조적 타이핑 — 실제 라우터(OdsayClient)는 이 메서드를 이미 갖고, estimate_arrival·다른
+    도구는 search_routes만 쓰므로 그 경로엔 영향이 없다. 지하철 전용 경로만 subwayPathSchedule
+    단일 콜로 해소하며, 버스·역별 시간표 폴백은 쓰지 않는다(ADR-034).
     """
 
     async def subway_path_schedule(
         self, sid: int, eid: int, *, day: int, mode: int = 4
     ) -> SubwayLastRun | None: ...
-
-    async def search_subway_schedule(
-        self, station_id: int, way_code: int
-    ) -> SubwayTimetable | None: ...
-
-    async def bus_lane_detail(self, bus_id: int) -> BusLaneTimes | None: ...
 
 
 class Geocoder(Protocol):
@@ -164,6 +154,12 @@ class WeatherSource(Protocol):
 def _now_kst() -> datetime:
     """현재 시각을 KST naive로(엔진 규약: naive=KST)."""
     return datetime.now(KST).replace(tzinfo=None)
+
+
+def _floor_minute(dt: datetime | None) -> datetime | None:
+    """사용자 노출 시각을 분 단위 내림(초·마이크로초=0). 막차 시한은 사용자를 늦게 보내지 않도록
+    반올림·올림이 아니라 반드시 내림한다(ADR-034). None은 그대로 통과."""
+    return dt.replace(second=0, microsecond=0) if dt is not None else None
 
 
 def _as_naive_kst(dt: datetime) -> datetime:
@@ -208,14 +204,6 @@ _ROUTE_ORDER_CANDIDATES = 3  # 하버사인 top-K 순서 후보(K)
 _ROUTE_MAX_MATRIX_CALLS = 8  # 유향 간선 합집합 실측 콜 예산 기본값 — warm 실측 후 16→8(ADR-030 ⓒ)
 
 
-_KIND_LABEL = {"subway": "지하철", "bus": "버스"}
-
-
-def _kind_label(kind: str) -> str:
-    """leg 종류 → 표시 라벨(라벨 미상 구간 폴백)."""
-    return _KIND_LABEL.get(kind, "구간")
-
-
 def _route_to_chain_leg(route) -> ChainLeg | None:
     """매트릭스 leg(RouteInput|None) → ChainLeg. _STAY(같은 좌표)=이동 없음(None) / None(무경로)
     =미상 leg(0분 전진+안내) / 그 외=실측 이동. mode=='stay'는 RouteMode 밖이라 leg_option 금지."""
@@ -227,11 +215,20 @@ def _route_to_chain_leg(route) -> ChainLeg | None:
 
 
 def _route_rationale(best, ranked) -> str | None:
-    """왜 이 순서인지 — 검토 후보 수 대비 총 이동(차선과의 차이). 미상 leg 있으면 None(단정 금지)."""
+    """왜 이 순서인지 — 검토 후보 수 대비 총 이동. 미상 leg 있으면 None(단정 금지).
+
+    차선과 총 이동이 같으면(동률) 근거 없는 우열을 만들지 않고, 입력 순서를 기준으로 제시했음을
+    밝힌다(ADR-034). best < 차선일 때만 '가장 짧아요'로 우열을 말한다.
+    """
     if best.total_travel_min is None:
         return None
     runner = next((r for r in ranked[1:] if r.total_travel_min is not None), None)
     if runner is not None:
+        if best.total_travel_min == runner.total_travel_min:
+            return (
+                f"검토한 순서 {len(ranked)}개의 예상 이동시간이 모두 {best.total_travel_min}분으로 "
+                "동일해요. 현재 순서는 입력 순서를 기준으로 제시했어요."
+            )
         return (
             f"검토한 순서 {len(ranked)}개 중 총 이동 {best.total_travel_min}분으로 "
             f"가장 짧아요 (차선 {runner.total_travel_min}분)."
@@ -313,6 +310,15 @@ class TripService:
             ),
             return_exceptions=True,
         )
+        # 경로 서버 과호출(429)은 부분 결과를 날조하지 않고 명확한 rate_limited로 돌려준다(ADR-034).
+        if isinstance(route_result, OdsayRateLimitError):
+            return DeparturePlan(
+                arrive_by=arrive,
+                origin=origin_ref,
+                destination=dest_ref,
+                status="rate_limited",
+                briefing="경로 서버 호출이 잠시 제한됐어요 — 잠시 후 다시 시도해 주세요.",
+            )
         if isinstance(route_result, Exception):
             raise route_result
         routes = route_result
@@ -324,24 +330,14 @@ class TripService:
 
         policy = BufferPolicy(base_min=buffer_minutes) if buffer_minutes is not None else None
         recommended, alternatives = self._planner.plan_routes(routes, arrive, policy)
-        # 비서 문장·캘린더 재료는 추천 경로가 있을 때만(없으면 구조화 필드가 사유를 설명, ADR-017).
+        # 비서 문장은 추천 경로가 있을 때만(없으면 구조화 필드가 사유를 설명, ADR-017).
         briefing: str | None = None
-        calendar: CalendarSuggestion | None = None
         if recommended is not None:
             briefing = departure_briefing(
                 destination_name=dest_ref.name,
                 arrive_by=arrive,
                 recommended=recommended,
                 weather=weather,
-            )
-            calendar = CalendarSuggestion(
-                title=f"이동: {origin_ref.name} → {dest_ref.name}",
-                start=recommended.recommended_departure,
-                end=arrive,
-                location=dest_ref.name,
-                memo=" / ".join(
-                    p for p in (recommended.path_summary, recommended.timing_summary) if p
-                ),
             )
         return DeparturePlan(
             arrive_by=arrive,
@@ -352,7 +348,6 @@ class TripService:
             weather=weather,
             weather_status=weather_status,
             briefing=briefing,
-            calendar_suggestion=calendar,
         )
 
     async def estimate_arrival(
@@ -382,38 +377,35 @@ class TripService:
                 unresolved=unresolved,
             )
         origin_ref, dest_ref = o_match.confident, d_match.confident
-        routes = await self._router.search_routes(
-            origin_ref.x, origin_ref.y, dest_ref.x, dest_ref.y
-        )
+        try:
+            routes = await self._router.search_routes(
+                origin_ref.x, origin_ref.y, dest_ref.x, dest_ref.y
+            )
+        except OdsayRateLimitError:
+            return ArrivalPlan(
+                depart_at=depart,
+                origin=origin_ref,
+                destination=dest_ref,
+                status="rate_limited",
+                briefing="경로 서버 호출이 잠시 제한됐어요 — 잠시 후 다시 시도해 주세요.",
+            )
         policy = BufferPolicy(base_min=buffer_minutes) if buffer_minutes is not None else None
         recommended, alternatives = self._planner.plan_routes_forward(routes, depart, policy)
-        weather: WeatherInfo | None = None
-        weather_status: WeatherStatus | None = None
-        briefing: str | None = None
-        if recommended is not None:
-            # 도착시각이 경로 계산 뒤에야 확정되므로 날씨는 순차(축소 예산). best-effort — 실패 시 강등.
-            weather, weather_status = await self._safe_weather(
-                dest_ref,
-                recommended.estimated_arrival,
-                budget=_ARRIVAL_WEATHER_BUDGET_S,
-                max_retries=_HOTPATH_WEATHER_RETRIES,
-                timeout=_HOTPATH_WEATHER_TIMEOUT,
-                notable_only=True,
+        # 날씨는 자동 조회하지 않는다 — 정방향 핵심이 아니고 도착시각 확정 후 순차 조회라 p99에
+        # 가산되므로 get_weather에 위임한다(ADR-034). ArrivalPlan.weather는 항상 None.
+        briefing = (
+            arrival_briefing(
+                destination_name=dest_ref.name, depart_at=depart, recommended=recommended
             )
-            briefing = arrival_briefing(
-                destination_name=dest_ref.name,
-                depart_at=depart,
-                recommended=recommended,
-                weather=weather,
-            )
+            if recommended is not None
+            else None
+        )
         return ArrivalPlan(
             depart_at=depart,
             origin=origin_ref,
             destination=dest_ref,
             recommended=recommended,
             alternatives=alternatives,
-            weather=weather,
-            weather_status=weather_status,
             briefing=briefing,
         )
 
@@ -423,11 +415,12 @@ class TripService:
         destination: str,
         buffer_minutes: int | None = None,
     ) -> LastDeparturePlan:
-        """막차 역산 — 막차 안 끊기고 가려면 언제까지 출발? min_i(막차_i − 누적_i) − 버퍼.
+        """막차 역산(지하철 전용) — 막차 안 끊기고 가려면 언제까지 출발? min_i(막차_i − 누적_i) − 버퍼.
 
-        경로의 모든 대중교통 구간 막차를 해소해 가장 빡빡한 구간이 최종 출발 시한을 정한다.
-        한 구간이라도 막차 미확인이면 시한을 단정하지 않는다(status=unresolved). 버스 구간은
-        기점 막차 기준 근사(안전한 방향)라 approximate 표시. 공휴일은 요일로만 매핑(미반영).
+        지하철 전 구간을 subwayPathSchedule 단일 콜로 해소하면 resolution_status=resolved. 버스가
+        포함되면 정류장별 막차 데이터가 없어 unsupported(단정 금지, ADR-034). 시간표 미해소면
+        unresolved. 출발 가능 여부는 departure_status/can_depart_now로 분리한다. 노출 시각은 분 내림.
+        공휴일은 요일로만 매핑(미반영).
         """
         o_match, d_match = await asyncio.gather(
             self._match_place(origin), self._match_place(destination)
@@ -437,7 +430,7 @@ class TripService:
         if unresolved:
             resolvable = [q for q in unresolved if q]
             return LastDeparturePlan(
-                status="unresolved_places",
+                resolution_status="unresolved_places",
                 origin=o_match.confident,
                 destination=d_match.confident,
                 unresolved=unresolved,
@@ -449,34 +442,58 @@ class TripService:
             )
         origin_ref, dest_ref = o_match.confident, d_match.confident
         now = self._clock()
-        routes = await self._router.search_routes(
-            origin_ref.x, origin_ref.y, dest_ref.x, dest_ref.y
-        )
-        curated = curate_routes(now, routes)
-        if not curated:
-            return LastDeparturePlan(
-                status="no_route",
-                origin=origin_ref,
-                destination=dest_ref,
-                message="집으로 가는 대중교통 경로를 찾지 못했어요. 출발지·도착지를 확인해 주세요.",
-            )
-        ref_route = curated[0][0]  # fastest 대표 1개(v1 — 콜 절제)
         svc_date = service_date(now)
         day = day_code(svc_date)
-        constraints = await self._resolve_leg_constraints(ref_route, svc_date, day)
+        day_type = _DAY_TYPE.get(day)
+        try:
+            routes = await self._router.search_routes(
+                origin_ref.x, origin_ref.y, dest_ref.x, dest_ref.y
+            )
+            curated = curate_routes(now, routes)
+            if not curated:
+                return LastDeparturePlan(
+                    resolution_status="no_route",
+                    origin=origin_ref,
+                    destination=dest_ref,
+                    day_type=day_type,
+                    message="집으로 가는 대중교통 경로를 찾지 못했어요. 출발지·도착지를 확인해 주세요.",
+                )
+            ref_route = curated[0][0]  # fastest 대표 1개(v1 — 콜 절제)
+            # 버스 포함 경로: 정류장별 버스 막차 데이터가 없어 시한을 단정하지 않는다(ADR-034).
+            if any(lg.kind == "bus" for lg in ref_route.legs):
+                return LastDeparturePlan(
+                    resolution_status="unsupported",
+                    origin=origin_ref,
+                    destination=dest_ref,
+                    route=self._last_route_option(ref_route, None),
+                    day_type=day_type,
+                    message=(
+                        "이 경로는 버스 구간을 포함해요. 정류장별 버스 막차 시각은 제공되지 않아 "
+                        "막차 시한을 계산하지 않았어요. 지하철 전용 경로라면 계산해 드릴게요."
+                    ),
+                )
+            constraints = await self._resolve_leg_constraints(ref_route, svc_date, day)
+        except OdsayRateLimitError:
+            return LastDeparturePlan(
+                resolution_status="rate_limited",
+                origin=origin_ref,
+                destination=dest_ref,
+                day_type=day_type,
+                message="경로 서버 호출이 잠시 제한됐어요 — 잠시 후 다시 시도해 주세요.",
+            )
 
         policy = BufferPolicy(base_min=buffer_minutes) if buffer_minutes is not None else BufferPolicy()
         buffer_total = policy.base_min  # 막차는 '그 차를 타야' 하므로 배차대기 버퍼 미적용(base만)
         result = compute_last_departure(constraints, buffer_total)
 
+        deadline = _floor_minute(result.deadline)  # 사용자 노출 시한은 분 내림(늦게 보내지 않음)
         infos = [
             LegConstraintInfo(
                 leg_label=o.constraint.label,
                 boarding_point=o.constraint.boarding_point,
-                last_time=o.constraint.last_time,
+                last_time=_floor_minute(o.constraint.last_time),
                 cumulative_min=o.constraint.cumulative_min,
-                latest_departure=o.latest_departure,
-                approximate=o.constraint.approximate,
+                latest_departure=_floor_minute(o.latest_departure),
                 source=o.constraint.source,
                 is_bottleneck=(idx == result.bottleneck_index),
             )
@@ -487,36 +504,36 @@ class TripService:
             if result.bottleneck_index is not None
             else None
         )
-        feasible = result.deadline is not None and result.deadline >= now
-        if result.any_unresolved:
-            status = "unresolved"
-        elif result.any_approximate:
-            status = "approximate"
-        else:
-            status = "resolved"
-        message = None
-        if result.deadline is None:
+        if deadline is None:
+            resolution_status = "unresolved"
+            departure_status: str | None = None
+            can_depart_now: bool | None = None
             message = (
                 "일부 구간의 막차 시각을 확인하지 못해 최종 출발 시한을 확정하지 못했어요. "
                 "구간별 내역(constraints)을 참고해 주세요."
             )
+        else:
+            resolution_status = "resolved"
+            can_depart_now = deadline >= now
+            departure_status = "available" if can_depart_now else "already_missed"
+            message = None
         return LastDeparturePlan(
-            status=status,
+            resolution_status=resolution_status,
+            departure_status=departure_status,
+            can_depart_now=can_depart_now,
             origin=origin_ref,
             destination=dest_ref,
-            depart_deadline=result.deadline,
-            feasible=feasible,
-            route=self._last_route_option(ref_route, result.deadline, feasible),
+            depart_deadline=deadline,
+            route=self._last_route_option(ref_route, deadline),
             constraints=infos,
             bottleneck=bottleneck,
             buffer_min=buffer_total,
             buffer_breakdown={"base": buffer_total},
-            day_type=_DAY_TYPE.get(day),
+            day_type=day_type,
             briefing=last_departure_briefing(
-                deadline=result.deadline,
+                deadline=deadline,
                 bottleneck_label=bottleneck,
-                feasible=feasible,
-                any_approximate=result.any_approximate,
+                can_depart_now=bool(can_depart_now),
             ),
             message=message,
         )
@@ -524,99 +541,49 @@ class TripService:
     async def _resolve_leg_constraints(
         self, ref_route: RouteInput, svc_date: date, day: int
     ) -> list[LegConstraint]:
-        """참조 경로의 대중교통 구간별 막차 제약을 구한다(지하철 전용은 단일 콜 최적화).
+        """지하철 전용 경로의 막차 제약 — subwayPathSchedule 단일 콜로만 해소한다(ADR-034).
 
-        지하철 전용 경로는 subwayPathSchedule 한 번으로 환승 실시간표까지 반영한 막차를 얻는다
-        (per-leg min 근사보다 정확). 혼합 경로는 구간별 병렬 해소(콜 상한). 도보 leg는 누적 소요만.
+        단일 콜은 환승 실시간표까지 ODsay가 반영해 전 구간의 실현 가능한 막차를 한 번에 준다.
+        실패하면 미해소(last_time=None)로 두어 시한을 단정하지 않는다 — 역·방면 시간표 폴백은
+        행선지(중간 종착) 미검증 근사라 쓰지 않는다(단정 금지). 호출부가 버스 포함 경로를 먼저
+        걸러내므로 여기 도달하는 건 지하철 leg뿐이다.
         """
         legs = ref_route.legs
-        transit_idx = [i for i, lg in enumerate(legs) if lg.kind in ("subway", "bus")]
+        transit_idx = [i for i, lg in enumerate(legs) if lg.kind == "subway"]
         if not transit_idx:
             return []
-        cum = [sum(legs[j].section_time_min for j in range(i)) for i in transit_idx]
-
-        # 지하철 전용 단일 콜(환승 연결 실현 가능성까지 ODsay가 계산 — ADR-033).
-        if all(legs[i].kind == "subway" for i in transit_idx):
-            first, last = legs[transit_idx[0]], legs[transit_idx[-1]]
-            if first.start_id is not None and last.end_id is not None:
-                run = await self._router.subway_path_schedule(
-                    first.start_id, last.end_id, day=day, mode=4
-                )
-                if run is not None:
-                    return [
-                        LegConstraint(
-                            label=first.label or "지하철",
-                            boarding_point=first.start_name,
-                            last_time=parse_timetable_time(svc_date, run.board_time),
-                            cumulative_min=cum[0],
-                            approximate=False,
-                            source="subwayPathSchedule",
-                        )
-                    ]
-            # 단일 콜 실패 → 아래 per-leg 폴백으로.
-
-        capped = transit_idx[:_LAST_MAX_SCHEDULE_CALLS]  # 콜 상한(쿼터 절제)
-        resolved = await asyncio.gather(
-            *(self._leg_last_time(legs[i], svc_date, day) for i in capped)
-        )
-        constraints: list[LegConstraint] = []
-        for pos, i in enumerate(transit_idx):
-            lg = legs[i]
-            if pos < len(capped):
-                last_time, approximate, source = resolved[pos]
-            else:  # 상한 초과 구간은 미해소로(조용한 누락 대신 명시 — 단정 금지)
-                last_time, approximate, source = None, False, None
-            constraints.append(
-                LegConstraint(
-                    label=lg.label or _kind_label(lg.kind),
-                    boarding_point=lg.start_name,
-                    last_time=last_time,
-                    cumulative_min=cum[pos],
-                    approximate=approximate,
-                    source=source,
-                )
-            )
-        return constraints
-
-    async def _leg_last_time(
-        self, leg: RouteLeg, svc_date: date, day: int
-    ) -> tuple[datetime | None, bool, str | None]:
-        """구간 1개의 막차 시각·근사여부·출처. 지하철=시간표경로(폴백 시간표), 버스=기점 막차."""
-        if leg.kind == "subway":
-            if leg.start_id is None or leg.end_id is None:
-                return None, False, None
+        first, last = legs[transit_idx[0]], legs[transit_idx[-1]]
+        cum0 = sum(legs[j].section_time_min for j in range(transit_idx[0]))  # 승차 지점까지 누적
+        label = first.label or "지하철"
+        if first.start_id is not None and last.end_id is not None:
             run = await self._router.subway_path_schedule(
-                leg.start_id, leg.end_id, day=day, mode=4
+                first.start_id, last.end_id, day=day, mode=4
             )
             if run is not None:
-                return parse_timetable_time(svc_date, run.board_time), False, "subwayPathSchedule"
-            # 폴백: 역·방면 시간표의 막차 — 행선지(중간 종착) 미검증이라 근사.
-            if leg.way_code is not None:
-                tt = await self._router.search_subway_schedule(leg.start_id, leg.way_code)
-                if tt is not None and day in tt.last_by_day:
-                    return (
-                        parse_timetable_time(svc_date, tt.last_by_day[day]),
-                        True,
-                        "searchSubwaySchedule",
+                return [
+                    LegConstraint(
+                        label=label,
+                        boarding_point=first.start_name,
+                        last_time=parse_timetable_time(svc_date, run.board_time),
+                        cumulative_min=cum0,
+                        source="subwayPathSchedule",
                     )
-            return None, False, None
-        # 버스: 대안 노선 중 최대 2개 조회 후 가장 늦은 막차(하나라도 타면 됨). 기점 기준 근사.
-        times = await asyncio.gather(
-            *(self._router.bus_lane_detail(bid) for bid in leg.bus_ids[:2])
-        )
-        last_dts = [
-            parse_timetable_time(svc_date, t.last_time)
-            for t in times
-            if t is not None and t.last_time
+                ]
+        # 단일 콜 실패 → 미해소(폴백 근사 없음). deadline=None으로 강등해 단정하지 않는다.
+        return [
+            LegConstraint(
+                label=label,
+                boarding_point=first.start_name,
+                last_time=None,
+                cumulative_min=cum0,
+                source=None,
+            )
         ]
-        if last_dts:
-            return max(last_dts), True, "busLaneDetail"
-        return None, False, None
 
     def _last_route_option(
-        self, ref_route: RouteInput, deadline: datetime | None, feasible: bool
+        self, ref_route: RouteInput, deadline: datetime | None
     ) -> RouteOption:
-        """참조 경로 → 응답 RouteOption(막차용). recommended_departure=최종 출발 시한."""
+        """참조 경로 → 응답 RouteOption(막차용). recommended_departure=최종 출발 시한(분 내림)."""
         return RouteOption(
             mode=RouteMode(ref_route.mode),
             total_time_min=ref_route.total_time_min,
@@ -627,7 +594,6 @@ class TripService:
             first_station=ref_route.first_station,
             last_station=ref_route.last_station,
             path_summary=ref_route.path_summary,
-            feasible=feasible,
             transit_intervals=ref_route.transit_intervals,
         )
 
@@ -864,8 +830,8 @@ class TripService:
 
         2단계 하이브리드: 하버사인 top-K 순서 후보 → 유향 간선 합집합만 ODsay 실측 → 재평가.
         방문 2~6곳. 하나라도 좌표 특정 실패면 부분 계획 없이 unresolved로 되묻는다(순서 최적화는
-        전체 집합의 함수라 한 곳 빠진 '최적'은 오답). 캘린더에 등록하지
-        않는다 — 승인 시 호스트가 자기 캘린더 도구로 등록할 calendar_suggestions만 싣는다.
+        전체 집합의 함수라 한 곳 빠진 '최적'은 오답). 익명 읽기전용 — 캘린더를 읽지도 쓰지도
+        않는다(ADR-034).
         """
         # ① 개수 검증(외부 콜 0) — 오류가 아니라 정중한 status로 호스트가 나눠 묻게(ADR-030 ⓕ).
         if len(visits) < _ROUTE_MIN_VISITS:
@@ -932,7 +898,14 @@ class TripService:
         node_ref: dict[int, PlaceRef | None] = {START: start_ref, END: end_ref}
         node_ref.update({i: visit_refs[i] for i in range(len(visit_refs))})
         pairs = {edge: (node_ref[edge[0]], node_ref[edge[1]]) for edge in edges}
-        legs_by_edge = await self._planner.matrix_legs(pairs, depart_eff)
+        try:
+            legs_by_edge = await self._planner.matrix_legs(pairs, depart_eff)
+        except OdsayRateLimitError:
+            # 과호출(429) — 일부 간선만으로 순서를 날조하지 않고 명확한 rate_limited로 돌려준다(ADR-034).
+            return RoutePlan(
+                status="rate_limited",
+                message="경로 서버 호출이 잠시 제한됐어요 — 잠시 후 다시 시도해 주세요.",
+            )
         travel_min = {e: (leg.total_time_min if leg else None) for e, leg in legs_by_edge.items()}
 
         ranked = rank_orders(accepted, travel_min, has_start=has_start, has_end=has_end)
@@ -991,9 +964,15 @@ class TripService:
             )
 
         visit_order = [visits[idx].place for idx in order]
+        # 추천과 총 이동이 같은 동률 후보는 equivalent=True로 표시(근거 없는 우열 금지, ADR-034).
         alternatives = [
             RouteAlternative(
-                visit_order=[visits[i].place for i in r.order], total_travel_min=r.total_travel_min
+                visit_order=[visits[i].place for i in r.order],
+                total_travel_min=r.total_travel_min,
+                equivalent=(
+                    best.total_travel_min is not None
+                    and r.total_travel_min == best.total_travel_min
+                ),
             )
             for r in ranked[1:]
         ]
@@ -1029,16 +1008,6 @@ class TripService:
                 disclaimer=DISCLAIMER,
                 attribution=ODSAY_ATTRIBUTION,
             ),
-            calendar_suggestions=[
-                CalendarSuggestion(
-                    title=visits[idx].place,
-                    start=chain.stops[pos].arrive_at,
-                    end=chain.stops[pos].stay_end,
-                    location=visit_refs[idx].name,
-                    memo=f"체류 {visits[idx].stay_minutes}분 · 동선 추천 방문",
-                )
-                for pos, idx in enumerate(order)
-            ],
         )
 
     def _route_travel_item(

@@ -13,7 +13,7 @@ import pytest
 
 from app.engine.schedule import RouteInput
 from app.models import PlaceRef
-from app.services.odsay_client import OdsayApiError, OdsayClient
+from app.services.odsay_client import OdsayApiError, OdsayClient, OdsayRateLimitError
 
 FIX = Path(__file__).parent / "fixtures"
 PATH_FIXTURE = json.loads((FIX / "odsay_path_sinjeong_sindorim.json").read_text(encoding="utf-8"))
@@ -193,6 +193,79 @@ async def test_429_is_retried_then_succeeds():
     )
     routes = await client.search_routes(126.8556, 37.5246, 126.8912, 37.5088)
     assert calls["n"] == 2 and routes  # 429 후 재시도해 성공
+
+
+async def test_429_respects_retry_after_header(monkeypatch):
+    # Retry-After(초) 헤더가 있으면 지수 backoff 대신 그 값(캡 10s)만큼 대기한다(ADR-034).
+    slept = []
+
+    async def fake_sleep(delay):
+        slept.append(delay)
+
+    monkeypatch.setattr("app.services.odsay_client.asyncio.sleep", fake_sleep)
+    calls = {"n": 0}
+
+    async def handler(_):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(429, headers={"Retry-After": "3"}, text="Too Many Requests")
+        return httpx.Response(200, json=PATH_FIXTURE)
+
+    client = OdsayClient(
+        "KEY",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        retry_backoff=99,  # 지수 backoff는 크게 — Retry-After가 우선함을 대비
+    )
+    routes = await client.search_routes(1, 1, 2, 2)
+    assert calls["n"] == 2 and routes  # 재시도 후 성공
+    assert slept == [3.0]  # 지수(99)가 아니라 Retry-After(3s) 준수
+
+
+async def test_429_retry_after_capped(monkeypatch):
+    # 서버가 큰 Retry-After를 줘도 p99 방어를 위해 상한(10s)으로 캡한다.
+    slept = []
+
+    async def fake_sleep(delay):
+        slept.append(delay)
+
+    monkeypatch.setattr("app.services.odsay_client.asyncio.sleep", fake_sleep)
+    calls = {"n": 0}
+
+    async def handler(_):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(429, headers={"Retry-After": "99"}, text="Too Many Requests")
+        return httpx.Response(200, json=PATH_FIXTURE)
+
+    client = OdsayClient(
+        "KEY",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+    )
+    await client.search_routes(1, 1, 2, 2)
+    assert slept == [10.0]  # 99초 → 상한 10초로 캡
+
+
+async def test_429_exhausted_raises_rate_limit_error(monkeypatch):
+    # 재시도를 모두 소진해도 429가 지속되면 OdsayRateLimitError로 신호(도구가 잡아 graceful, ADR-034).
+    async def fake_sleep(_):
+        return None
+
+    monkeypatch.setattr("app.services.odsay_client.asyncio.sleep", fake_sleep)
+    calls = {"n": 0}
+
+    async def handler(_):
+        calls["n"] += 1
+        return httpx.Response(429, headers={"Retry-After": "2"}, text="Too Many Requests")
+
+    client = OdsayClient(
+        "KEY",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        max_retries=2,
+    )
+    with pytest.raises(OdsayRateLimitError) as exc:
+        await client.search_routes(1, 1, 2, 2)
+    assert exc.value.retry_after == 2.0  # 마지막 Retry-After 보존
+    assert calls["n"] == 3  # 최초 1 + 재시도 2 = 3회 시도 후 포기
 
 
 async def test_limits_concurrent_requests():

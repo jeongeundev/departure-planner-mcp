@@ -18,10 +18,9 @@ from app.models import ROUTE_DISCLAIMER, PlaceRef, RouteVisit, ScheduleEvent, We
 from app.service import TripService
 from app.services.kma_client import KmaApiError, KmaClient
 from app.services.odsay_client import (
-    BusLaneTimes,
     OdsayApiError,
+    OdsayRateLimitError,
     SubwayLastRun,
-    SubwayTimetable,
 )
 
 KMA_FIXTURE = json.loads(
@@ -111,6 +110,7 @@ def _service(
     weather=None,
     weather_budget_s=None,
     route_max_matrix_calls=None,
+    clock=None,
 ):
     kwargs = {} if weather_budget_s is None else {"weather_budget_s": weather_budget_s}
     if route_max_matrix_calls is not None:
@@ -119,7 +119,7 @@ def _service(
         geocoder=geocoder or FakeGeocoder({}),
         router=router or FakeRouter([]),
         weather=weather or FakeWeather(),
-        clock=lambda: CLOCK,
+        clock=clock or (lambda: CLOCK),
         **kwargs,
     )
     svc._planner._matrix_pace_seconds = 0  # 매트릭스 wave pacing 지연 제거(테스트 속도 — 로직은 유지)
@@ -541,8 +541,8 @@ async def test_plan_router_error_propagates():
         await svc.plan_departure("신정역", "신도림역", ARRIVE)
 
 
-async def test_plan_fills_briefing_and_calendar_suggestion():
-    # 추천 경로가 있으면 비서 문장 + 캘린더 재료를 채운다(ADR-017). 값은 기존 필드에서 파생.
+async def test_plan_fills_briefing_no_calendar_field():
+    # 추천 경로가 있으면 비서 문장을 채운다(ADR-017). 캘린더 등록 재료 필드는 제거됨(ADR-034).
     svc = _service(
         geocoder=FakeGeocoder({"신정역": [SINJEONG], "신도림역": [SINDORIM]}),
         router=FakeRouter([SUBWAY]),
@@ -550,20 +550,15 @@ async def test_plan_fills_briefing_and_calendar_suggestion():
     plan = await svc.plan_departure("신정역", "신도림역", ARRIVE)
     assert plan.briefing is not None
     assert "신도림역 도착 기준" in plan.briefing and "권해요" in plan.briefing
-    cs = plan.calendar_suggestion
-    assert cs is not None
-    assert cs.title == "이동: 신정역 → 신도림역"
-    assert cs.start == plan.recommended.recommended_departure  # 추천 출발과 동일(재계산 없음)
-    assert cs.end == plan.arrive_by
-    assert cs.location == "신도림역"
-    assert plan.recommended.timing_summary in cs.memo
+    assert plan.status == "ok"
+    assert not hasattr(plan, "calendar_suggestion")
 
 
 async def test_plan_unresolved_has_no_briefing():
-    # 추천 경로가 없으면(미해결) 비서 문장·캘린더 재료를 채우지 않는다.
+    # 추천 경로가 없으면(미해결) 비서 문장을 채우지 않는다.
     svc = _service(geocoder=FakeGeocoder({"신도림역": [SINDORIM]}), router=FakeRouter([SUBWAY]))
     plan = await svc.plan_departure("없는역", "신도림역", ARRIVE)
-    assert plan.briefing is None and plan.calendar_suggestion is None
+    assert plan.briefing is None
 
 
 async def test_plan_buffer_override():
@@ -1052,7 +1047,7 @@ async def test_route_happy_path_orders_and_timeline():
         "schedule", "travel", "schedule", "travel", "schedule"
     ]
     assert plan.total_travel_min == 38  # 19 + 19
-    assert len(plan.calendar_suggestions) == 3
+    assert not hasattr(plan, "calendar_suggestions")  # 캘린더 재료 필드 제거(ADR-034)
     assert plan.disclaimer == ROUTE_DISCLAIMER
     # 이동 칸은 RouteOption 조립(path_summary 스레딩)
     tv = plan.timeline[1]
@@ -1075,6 +1070,7 @@ async def test_route_measured_travel_overrides_heuristic_order():
     )
     assert plan.visit_order == ["A역", "C역", "B역"]
     assert plan.total_travel_min == 10  # 5 + 5
+    assert "가장 짧아요" in (plan.rationale or "")  # 비동률 — 우열 문구
 
 
 async def test_route_need_places_no_external_calls():
@@ -1150,15 +1146,15 @@ async def test_route_finish_by_exceeded_infeasible():
     assert plan.message is not None
 
 
-async def test_route_calendar_suggestions_match_stay_windows():
+async def test_route_schedule_timeline_stay_windows():
+    # 방문별 체류창(schedule 타임라인 start~end)이 stay_minutes와 일치한다(캘린더 재료는 제거됨).
     visits = [RouteVisit(place="A역", stay_minutes=30), RouteVisit(place="B역", stay_minutes=45)]
     svc = _service(geocoder=_route_geocoder(), router=CoordRouter(default=[_leg(19)]))
     plan = await svc.plan_route_schedule(visits, depart_at=CLOCK)
-    # 각 방문 = schedule 타임라인의 체류창과 calendar_suggestion이 일치
     schedules = [t for t in plan.timeline if t.kind.value == "schedule"]
-    assert len(plan.calendar_suggestions) == len(schedules) == 2
-    for cs, sc in zip(plan.calendar_suggestions, schedules):
-        assert cs.start == sc.start and cs.end == sc.end
+    assert len(schedules) == 2
+    assert schedules[0].end - schedules[0].start == timedelta(minutes=30)
+    assert schedules[1].end - schedules[1].start == timedelta(minutes=45)
 
 
 async def test_route_geocoding_deduped_across_start_from():
@@ -1202,8 +1198,8 @@ async def test_route_with_start_keeps_departure_phrase_no_nudge():
     assert "💡" not in plan.display  # 출발지 있으면 넛지 없음
 
 
-async def test_route_end_place_arrival_row_not_in_suggestions():
-    # end_place 도착 행은 display에만 — calendar_suggestions는 방문 수만큼(도착지 제외), 산식 불변.
+async def test_route_end_place_arrival_row_in_display():
+    # end_place 도착 행은 display에만 나오고 방문 schedule 타임라인엔 들어가지 않는다(산식 불변).
     RP_END = PlaceRef(name="식당", x=127.10, y=37.50)  # query와 이름 일치(단일특정)
     geo = _route_geocoder({"A역": [RP_A], "B역": [RP_B], "식당": [RP_END]})
     svc = _service(geocoder=geo, router=CoordRouter(default=[_leg(19)]))
@@ -1211,8 +1207,8 @@ async def test_route_end_place_arrival_row_not_in_suggestions():
         [RouteVisit(place="A역"), RouteVisit(place="B역")], end_place="식당", depart_at=CLOCK
     )
     assert "📍 식당 도착" in plan.display  # 종료지 도착 행 표시
-    assert len(plan.calendar_suggestions) == 2  # 방문 2곳만(식당 도착은 등록 대상 아님)
-    assert all(cs.title in ("A역", "B역") for cs in plan.calendar_suggestions)
+    schedules = [t for t in plan.timeline if t.kind.value == "schedule"]
+    assert [s.title for s in schedules] == ["A역", "B역"]  # 방문 2곳만(식당 도착은 방문 아님)
     # 출발지 없음 → A는 이동-in 없음. 실제 leg = A→B(19) + B→식당(19) = 38(산식 불변, 도착행은 표시만).
     assert plan.total_travel_min == 38
 
@@ -1354,12 +1350,13 @@ async def test_estimate_arrival_no_route():
     assert plan.recommended is None and plan.alternatives == []
 
 
-async def test_estimate_arrival_weather_degraded_isolated():
-    # 날씨 조회가 실패해도(순차) 경로 추천은 살아남는다(best-effort 격리).
+async def test_estimate_arrival_does_not_fetch_weather():
+    # 자동 날씨 조회 제거(ADR-034) — 날씨 소스가 죽어 있어도 무관하게 경로만 반환, weather=None.
     svc = _arrival_service([SUBWAY], weather=FakeWeather(exc=KmaApiError("99", "boom")))
     plan = await svc.estimate_arrival("신정역", "신도림역")
     assert plan.recommended is not None
-    assert plan.weather is None and plan.weather_status == WeatherStatus.UNAVAILABLE
+    assert plan.weather is None and plan.weather_status is None
+    assert plan.status == "ok"
 
 
 # --- plan_last_departure (막차 역산) ---
@@ -1435,54 +1432,36 @@ async def test_last_departure_subway_only_single_call():
     plan = await _last_service(router).plan_last_departure("강남역", "집")
     assert len(router.subway_calls) == 1  # 단일 콜 최적화
     assert router.subway_calls[0][:2] == (519, 234)  # 첫 승차역 → 마지막 하차역
-    assert plan.status == "resolved"
-    # 막차 00:40:50(익일) − 누적 5(도보) − 버퍼 5 = 00:30:50.
-    assert plan.depart_deadline == datetime(2026, 6, 30, 0, 30, 50)
-    assert plan.feasible is True
+    assert plan.resolution_status == "resolved"
+    # 막차 00:40:50(익일) − 누적 5(도보) − 버퍼 5 = 00:30:50 → 사용자 노출 시각은 분 내림 00:30:00.
+    assert plan.depart_deadline == datetime(2026, 6, 30, 0, 30)
+    assert plan.depart_deadline.second == 0  # 분 내림(초 노출 금지, ADR-034)
+    assert plan.departure_status == "available" and plan.can_depart_now is True
     assert plan.bottleneck == "5호선"
     assert plan.day_type == "weekday"
 
 
-async def test_last_departure_mixed_per_leg_approximate():
-    # 혼합 경로 → 구간별 해소. 버스는 기점 막차 근사(approximate). 가장 빡빡한 구간이 병목.
-    router = FakeTimetableRouter(
-        [MIXED_ROUTE],
-        subway_run=SubwayLastRun(board_time="00:40:50", first_station="신정", last_station="신도림"),
-        bus_times={1050: BusLaneTimes(last_time="24:05", first_time="04:00", bus_no="402")},
-    )
+async def test_last_departure_bus_route_unsupported():
+    # 버스 구간 포함 → 정류장별 막차 데이터가 없어 unsupported(시한 단정 안 함, ADR-034).
+    # 버스 감지 시 조기 반환하므로 시간표 콜(지하철·버스)은 아예 발생하지 않는다.
+    router = FakeTimetableRouter([MIXED_ROUTE])
     plan = await _last_service(router).plan_last_departure("강남역", "집")
-    assert plan.status == "approximate"
-    # 지하철 막차 00:40:50 − 누적 3 = 00:37:50 / 버스 00:05 − 누적 15 = 23:50(더 빡빡) → 병목.
-    assert plan.bottleneck == "버스 402"
-    assert plan.depart_deadline == datetime(2026, 6, 29, 23, 45)  # 23:50 − 버퍼 5
-    assert any(c.approximate for c in plan.constraints)
-    assert 1050 in router.bus_calls
+    assert plan.resolution_status == "unsupported"
+    assert plan.depart_deadline is None
+    assert router.subway_calls == [] and router.bus_calls == []  # 조기 반환 — 시간표 조회 없음
+    assert "버스" in plan.message
+    assert plan.route is not None  # 참조 경로는 실어 준다(사용자에게 경로는 보임)
 
 
 async def test_last_departure_unresolved_leg_forces_none():
-    # 버스 막차 미확인 → 그 구간이 min을 지배할 수 있어 deadline=None(단정 금지).
-    router = FakeTimetableRouter(
-        [MIXED_ROUTE],
-        subway_run=SubwayLastRun(board_time="00:40:50", first_station="신정", last_station="신도림"),
-        bus_times={},  # 버스 막차 없음
-    )
+    # subwayPathSchedule 단일 콜 실패 → 폴백 없이 미해소(deadline=None, 단정 금지, ADR-034).
+    # searchSubwaySchedule 폴백은 행선지 미검증이라 제거됨 — tt_calls 발생하면 안 된다.
+    router = FakeTimetableRouter([SUBWAY_ONLY], subway_run=None)
     plan = await _last_service(router).plan_last_departure("강남역", "집")
-    assert plan.status == "unresolved"
+    assert plan.resolution_status == "unresolved"
     assert plan.depart_deadline is None
+    assert router.tt_calls == []  # searchSubwaySchedule 폴백 미호출
     assert plan.briefing is None and plan.message is not None
-
-
-async def test_last_departure_subway_fallback_timetable():
-    # subwayPathSchedule 실패 → searchSubwaySchedule 폴백(approximate). 지하철 전용이어도 폴백은 per-leg.
-    router = FakeTimetableRouter(
-        [SUBWAY_ONLY],
-        subway_run=None,  # 단일 콜·per-leg 모두 실패
-        subway_tt=SubwayTimetable(last_by_day={1: "24:40"}, end_by_day={1: "방화"}),
-    )
-    plan = await _last_service(router).plan_last_departure("강남역", "집")
-    assert plan.status == "approximate"  # 폴백은 행선지 미검증 → 근사
-    assert router.tt_calls  # 시간표 폴백 호출됨
-    assert all(c.source == "searchSubwaySchedule" for c in plan.constraints)
 
 
 async def test_last_departure_unresolved_places():
@@ -1492,7 +1471,7 @@ async def test_last_departure_unresolved_places():
         router=router,
     )
     plan = await svc.plan_last_departure("강남역", "집")
-    assert plan.status == "unresolved_places"
+    assert plan.resolution_status == "unresolved_places"
     assert "강남역" in plan.unresolved
     assert len(router.subway_calls) == 0  # 지오코딩 실패 시 경로·시간표 조회 안 함
 
@@ -1500,17 +1479,153 @@ async def test_last_departure_unresolved_places():
 async def test_last_departure_no_route():
     router = FakeTimetableRouter([])
     plan = await _last_service(router).plan_last_departure("강남역", "집")
-    assert plan.status == "no_route"
+    assert plan.resolution_status == "no_route"
     assert plan.depart_deadline is None
 
 
 async def test_last_departure_infeasible_when_deadline_past():
-    # 막차 시한이 이미 지났으면 feasible=False.
+    # 막차 시한이 이미 지났으면 계산은 해소(resolved)됐지만 already_missed·can_depart_now=False.
     router = FakeTimetableRouter(
         [SUBWAY_ONLY],
         subway_run=SubwayLastRun(board_time="19:50", first_station="신정", last_station="신도림"),
     )
     plan = await _last_service(router).plan_last_departure("강남역", "집")
     # 막차 19:50(당일) − 5 − 5 = 19:40 < CLOCK(20:00) → 이미 지남.
-    assert plan.feasible is False
+    assert plan.resolution_status == "resolved"  # 시한은 확정 — 계산 자체는 해소
+    assert plan.departure_status == "already_missed" and plan.can_depart_now is False
     assert plan.depart_deadline == datetime(2026, 6, 29, 19, 40)
+
+
+# 환승 2회(지하철 3구간) — subwayPathSchedule 단일 콜이 중간 환승을 무시하고 전 구간을 해소하는지.
+SUBWAY_3LEG = RouteInput(
+    mode="subway", total_time_min=35, walk_min=9, transfer_count=2,
+    first_station="신정", last_station="왕십리",
+    path_summary="신정 -[5호선]- 까치산 -[2호선]- 신도림 -[1호선]- 왕십리",
+    legs=(
+        RouteLeg(kind="walk", section_time_min=4),
+        RouteLeg(kind="subway", section_time_min=8, start_id=519, end_id=518, way_code=1,
+                 start_name="신정", label="5호선"),
+        RouteLeg(kind="walk", section_time_min=2),
+        RouteLeg(kind="subway", section_time_min=10, start_id=264, end_id=234, way_code=1,
+                 start_name="까치산", label="2호선"),
+        RouteLeg(kind="walk", section_time_min=2),
+        RouteLeg(kind="subway", section_time_min=7, start_id=200, end_id=210, way_code=1,
+                 start_name="신도림", label="1호선"),
+        RouteLeg(kind="walk", section_time_min=2),
+    ),
+)
+
+
+async def test_last_departure_two_transfers_single_call():
+    # 환승 2회(지하철 3구간)여도 subwayPathSchedule 단일 콜로 전 구간을 한 번에 해소한다.
+    router = FakeTimetableRouter(
+        [SUBWAY_3LEG],
+        subway_run=SubwayLastRun(board_time="00:50", first_station="신정", last_station="왕십리"),
+    )
+    plan = await _last_service(router).plan_last_departure("강남역", "집")
+    assert len(router.subway_calls) == 1  # 환승 수와 무관하게 단일 콜
+    assert router.subway_calls[0][:2] == (519, 210)  # 첫 승차 → 마지막 하차(중간 환승 무시)
+    assert plan.resolution_status == "resolved"
+    assert plan.route.transfer_count == 2
+    # 막차 00:50(익일) − 누적 4(도보) − 버퍼 5 = 00:41.
+    assert plan.depart_deadline == datetime(2026, 6, 30, 0, 41)
+    assert plan.can_depart_now is True
+
+
+@pytest.mark.parametrize(
+    "clock_dt,expected_type,expected_day",
+    [
+        (datetime(2026, 7, 4, 20, 0), "saturday", 2),  # 토요일
+        (datetime(2026, 7, 5, 20, 0), "sunday", 3),  # 일요일
+    ],
+)
+async def test_last_departure_weekend_day_type(clock_dt, expected_type, expected_day):
+    # 토/일 통합 검증 — 주입 시계의 요일이 day_type과 subwayPathSchedule DAY 코드로 흐르는지.
+    router = FakeTimetableRouter(
+        [SUBWAY_ONLY],
+        subway_run=SubwayLastRun(board_time="00:40:50", first_station="신정", last_station="신도림"),
+    )
+    svc = _service(
+        geocoder=FakeGeocoder({"강남역": [GANGNAM], "집": [HOME]}),
+        router=router,
+        clock=lambda: clock_dt,
+    )
+    plan = await svc.plan_last_departure("강남역", "집")
+    assert plan.resolution_status == "resolved"
+    assert plan.day_type == expected_type
+    assert router.subway_calls[0][2] == expected_day  # ODsay DAY 코드(토=2·일=3) 전달
+
+
+# --- 429 과호출 graceful degrade (ADR-034) ---
+class RateLimitRouter:
+    """search_routes가 항상 OdsayRateLimitError를 던진다(재시도 소진 상황 시뮬)."""
+
+    def __init__(self):
+        self.calls = []
+
+    async def search_routes(self, sx, sy, ex, ey, *, search_path_type=0):
+        self.calls.append((sx, sy, ex, ey))
+        raise OdsayRateLimitError(retry_after=None)
+
+
+async def test_plan_departure_rate_limited_graceful():
+    svc = _service(
+        geocoder=FakeGeocoder({"강남역": [GANGNAM], "집": [HOME]}), router=RateLimitRouter()
+    )
+    plan = await svc.plan_departure("강남역", "집", ARRIVE)
+    assert plan.status == "rate_limited"  # 예외 전파 아닌 명확한 status
+    assert plan.recommended is None
+
+
+async def test_estimate_arrival_rate_limited_graceful():
+    svc = _service(
+        geocoder=FakeGeocoder({"강남역": [GANGNAM], "집": [HOME]}), router=RateLimitRouter()
+    )
+    plan = await svc.estimate_arrival("강남역", "집")
+    assert plan.status == "rate_limited"
+    assert plan.recommended is None
+
+
+async def test_last_departure_rate_limited_graceful():
+    svc = _service(
+        geocoder=FakeGeocoder({"강남역": [GANGNAM], "집": [HOME]}), router=RateLimitRouter()
+    )
+    plan = await svc.plan_last_departure("강남역", "집")
+    assert plan.resolution_status == "rate_limited"
+    assert plan.depart_deadline is None
+
+
+async def test_route_schedule_rate_limited_graceful():
+    svc = _service(geocoder=_route_geocoder(), router=RateLimitRouter())
+    plan = await svc.plan_route_schedule(
+        [RouteVisit(place="A역"), RouteVisit(place="B역")]
+    )
+    assert plan.status == "rate_limited"
+    assert plan.timeline == []  # 부분 결과로 순서를 날조하지 않음
+
+
+# --- plan_route_schedule N별 콜 예산 · 동률 rationale (ADR-030/034) ---
+@pytest.mark.parametrize("n", [2, 4, 5])
+async def test_route_various_n_respect_call_budget(n):
+    # N=2/4/5 최악 케이스(+start+end)에서도 ODsay 콜 ≤ 예산(8), 좌표쌍당 1회.
+    pts = _route_worst_case_points()
+    geo = FakeGeocoder({name: [ref] for name, ref in pts.items()})
+    router = CoordRouter(default=[_leg(20)])
+    svc = _service(geocoder=geo, router=router)
+    plan = await svc.plan_route_schedule(
+        [RouteVisit(place=f"V{i}") for i in range(n)],
+        start_from="HOME",
+        end_place="END",
+    )
+    assert plan.status == "ok" and len(plan.visit_order) == n
+    assert len(router.calls) <= 8  # N 무관 콜 예산 상한
+    assert len(router.calls) == len(set(router.calls))  # 좌표쌍당 1회(캐시·dedup)
+
+
+async def test_route_equivalent_orders_tie_rationale():
+    # 모든 간선이 같은 소요면 어떤 방문 순서든 총 이동이 동일 → 근거 없는 우열 금지(ADR-034).
+    visits = [RouteVisit(place="A역"), RouteVisit(place="B역"), RouteVisit(place="C역")]
+    svc = _service(geocoder=_route_geocoder(), router=CoordRouter(default=[_leg(20)]))
+    plan = await svc.plan_route_schedule(visits)
+    assert "동일" in (plan.rationale or "")  # '가장 짧아요' 아닌 동률 문구
+    assert plan.alternatives and all(a.equivalent for a in plan.alternatives)

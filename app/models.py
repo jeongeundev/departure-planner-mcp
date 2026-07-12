@@ -16,10 +16,11 @@ from pydantic import BaseModel, Field, PlainSerializer, WithJsonSchema
 DISCLAIMER = "시간표 기반 참고치이며 실시간 교통·연착·막차에 따라 다를 수 있으니 여유를 두세요."
 ROUTE_DISCLAIMER = DISCLAIMER + " 경로 정보 powered by ODsay."
 ODSAY_ATTRIBUTION = "powered by ODsay"  # ODsay ToS 출처 표기 의무 — display 블록 푸터용.
-# 막차 역산 전용 — 공휴일 미반영(요일 기준)·버스 기점 근사를 상시 고지(ADR-033, 단정 금지).
+# 막차 역산 전용 — 공휴일 미반영(요일 기준)·지하철 전용 지원을 상시 고지(ADR-034, 단정 금지).
+# 버스는 정류장별 통과 시각 데이터가 없어 막차를 계산하지 않는다(unsupported) — 근거 없는 근사 금지.
 LAST_TRAIN_DISCLAIMER = (
     "막차 시각은 시간표 기반이며 공휴일은 반영되지 않습니다(평일·토·일 기준). "
-    "버스 구간은 기점 막차 기준 근사라 실제 정류장 막차는 조금 이를 수 있으니 여유를 두세요. "
+    "지하철 전용 경로만 지원하며, 버스가 포함된 경로는 막차 시한을 제공하지 않습니다. "
     "경로 정보 powered by ODsay."
 )
 
@@ -133,7 +134,8 @@ class ArrivalPlan(BaseModel):
     """estimate_arrival 응답. '지금(또는 T시) 출발하면 몇 시 도착?' — 역산의 반대 방향.
 
     recommended = 가장 이르게 도착하는 경로. depart_at 미지정이면 now 기준. 좌표 특정 못 한
-    장소는 unresolved(임의 선택 금지). 날씨는 추천 경로 도착시각 기준 안내(실패 시 None).
+    장소는 unresolved(임의 선택 금지). 날씨는 조회하지 않는다(핵심 아님·p99 보호 — get_weather에
+    위임, ADR-034). weather/weather_status는 항상 None으로 유지(하위호환 필드).
     """
 
     depart_at: KstDateTime
@@ -141,9 +143,11 @@ class ArrivalPlan(BaseModel):
     destination: PlaceRef | None = None
     recommended: RouteOption | None = None
     alternatives: list[RouteOption] = Field(default_factory=list)
-    weather: WeatherInfo | None = None
-    weather_status: WeatherStatus | None = None
+    weather: WeatherInfo | None = None  # 항상 None(자동 날씨 미조회, ADR-034)
+    weather_status: WeatherStatus | None = None  # 항상 None
     briefing: str | None = None
+    # ok | rate_limited(외부 API 호출 제한, ADR-034).
+    status: str = "ok"
     unresolved: list[str] = Field(default_factory=list)
     disclaimer: str = ROUTE_DISCLAIMER
 
@@ -153,10 +157,9 @@ class LegConstraintInfo(BaseModel):
 
     leg_label: str
     boarding_point: str | None = None
-    last_time: KstDateTime | None = None  # 이 구간 승차 지점의 막차 시각
+    last_time: KstDateTime | None = None  # 이 구간 승차 지점의 막차 시각(분 내림)
     cumulative_min: int = 0  # 출발지→승차지점 누적 소요
-    latest_departure: KstDateTime | None = None  # 막차 − 누적(이 구간 기준 최종 출발)
-    approximate: bool = False  # 근사(버스 기점·폴백 방향 미확정)
+    latest_departure: KstDateTime | None = None  # 막차 − 누적(이 구간 기준 최종 출발, 분 내림)
     source: str | None = None  # 막차 시각 출처 API
     is_bottleneck: bool = False
 
@@ -164,16 +167,22 @@ class LegConstraintInfo(BaseModel):
 class LastDeparturePlan(BaseModel):
     """plan_last_departure 응답. 막차 안 끊기고 가려면 언제까지 출발? — min-제약 역산.
 
-    status: resolved(전 구간 확인) | approximate(버스 기점 등 일부 근사) |
-    unresolved(한 구간이라도 막차 미확인 → depart_deadline=None, 단정 금지) |
-    no_route(경로 없음) | unresolved_places(좌표 특정 실패).
+    두 축 분리(ADR-034): 계산 해소 여부(resolution_status)와 현재 출발 가능 여부
+    (departure_status·can_depart_now)를 나눈다.
+    resolution_status: resolved(지하철 전용·subwayPathSchedule 단일콜로 해소) |
+    unresolved(지하철인데 시간표 미해소 → depart_deadline=None, 단정 금지) |
+    unsupported(버스 포함 — 정류장별 막차 데이터 없음) | no_route(경로 없음) |
+    unresolved_places(좌표 특정 실패) | rate_limited(외부 API 호출 제한).
+    departure_status: available(시한 안 지남) | already_missed(시한 지남). 시한 없으면 None.
+    can_depart_now: 지금 나가도 막차를 탈 수 있는가. 시한 없으면 None.
     """
 
-    status: str = "resolved"
+    resolution_status: str = "resolved"
+    departure_status: str | None = None  # available | already_missed(시한 있을 때만)
+    can_depart_now: bool | None = None  # 시한 미확정(unresolved/unsupported 등)이면 None
     origin: PlaceRef | None = None
     destination: PlaceRef | None = None
-    depart_deadline: KstDateTime | None = None  # 최종 출발 시한(미해소면 None)
-    feasible: bool = False  # 시한이 아직 안 지났는가
+    depart_deadline: KstDateTime | None = None  # 최종 출발 시한(분 내림, 미해소면 None)
     route: RouteOption | None = None
     constraints: list[LegConstraintInfo] = Field(default_factory=list)
     bottleneck: str | None = None  # 가장 빡빡한 구간 라벨
@@ -185,18 +194,6 @@ class LastDeparturePlan(BaseModel):
     unresolved: list[str] = Field(default_factory=list)  # 좌표 특정 못 한 장소 query
     candidates: dict[str, list[PlaceRef]] = Field(default_factory=dict)
     disclaimer: str = LAST_TRAIN_DISCLAIMER
-
-
-# 서버는 직접 등록하지 않는다(읽기전용) — 등록은 호스트·캘린더 도구의 몫(ADR-012/017 소스/엔진 분리).
-class CalendarSuggestion(BaseModel):
-    """Material a host can use to offer registering an event or reminder via its own
-    calendar tool. The server does not register anything itself."""
-
-    title: str
-    start: KstDateTime
-    end: KstDateTime
-    location: str | None = None
-    memo: str
 
 
 class DeparturePlan(BaseModel):
@@ -212,8 +209,8 @@ class DeparturePlan(BaseModel):
     weather_status: WeatherStatus | None = None
     # 호스트 LLM이 거의 그대로 인용할 비서 문장(ADR-017). recommended 있을 때만 채움.
     briefing: str | None = None
-    # 호스트가 캘린더 도구로 등록을 제안할 재료(서버는 등록 안 함). recommended 있을 때만.
-    calendar_suggestion: CalendarSuggestion | None = None
+    # ok | rate_limited(외부 API 호출 제한으로 경로를 못 구함 — 근거 없이 완성하지 않음, ADR-034).
+    status: str = "ok"
     unresolved: list[str] = Field(default_factory=list)  # 좌표 특정 못 한 장소 query
     disclaimer: str = ROUTE_DISCLAIMER
 
@@ -282,15 +279,17 @@ class RouteAlternative(BaseModel):
 
     visit_order: list[str] = Field(default_factory=list)
     total_travel_min: int | None = None  # 모든 구간 실측 시 합, 미상 leg 있으면 None
+    # 추천 순서와 총 이동시간이 같은 동률 후보 표시 — 근거 없는 우열을 만들지 않기 위함(ADR-034).
+    equivalent: bool = False
 
 
 class RoutePlan(BaseModel):
     """plan_route_schedule response — a low-travel visit order plus a timeline (read-only).
 
     status: ok | need_places (fewer than 2 places) | too_many_places (more than 6) |
-    unresolved (a place could not be pinned down — asks again instead of a partial plan).
-    The server does not register anything; calendar_suggestions are material for the host to
-    register via its own calendar tool after the user approves.
+    unresolved (a place could not be pinned down — asks again instead of a partial plan) |
+    rate_limited (routing API call limit — no partial plan is fabricated).
+    The server does not touch any calendar; it only recommends a visit order.
     """
 
     status: str = "ok"
@@ -306,8 +305,6 @@ class RoutePlan(BaseModel):
     message: str | None = None
     briefing: str | None = None
     display: str | None = None
-    # 방문마다 1건 — 승인 시 호스트가 자기 캘린더 도구로 등록할 재료(ADR-032).
-    calendar_suggestions: list[CalendarSuggestion] = Field(default_factory=list)
     disclaimer: str = ROUTE_DISCLAIMER
 
 

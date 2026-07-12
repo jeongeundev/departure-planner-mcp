@@ -96,18 +96,21 @@ def test_server_is_stateless():
 
 
 def test_server_instructions_frame_assistant_without_kakao():
-    # 서버 수준 안내(ADR-017): 비서 프레이밍 + briefing 우선. "kakao"·특정 캘린더 제품명 금지.
+    # 서버 수준 안내(ADR-017): 비서 프레이밍 + briefing 우선. "kakao" 금지.
+    # 익명 읽기전용이라 캘린더 등록 재료(calendar_suggestion) 유도 문구는 없어야 한다(ADR-034).
     server = _server()
     assert server.instructions == SERVER_INSTRUCTIONS
     assert "kakao" not in SERVER_INSTRUCTIONS.lower()
-    assert "briefing" in SERVER_INSTRUCTIONS and "calendar_suggestion" in SERVER_INSTRUCTIONS
+    assert "briefing" in SERVER_INSTRUCTIONS
+    assert "calendar_suggestion" not in SERVER_INSTRUCTIONS
 
 
-def test_plan_description_leads_with_briefing_and_offers_calendar():
-    # plan_departure 설명이 briefing 우선 인용 + calendar_suggestion 제안을 유도해야 한다.
+def test_plan_description_leads_with_briefing_no_calendar():
+    # plan_departure 설명은 briefing 우선 인용을 유도하되, 캘린더 등록 재료는 언급하지 않는다.
     from app.server import _PLAN_DESC
 
-    assert "briefing" in _PLAN_DESC and "calendar_suggestion" in _PLAN_DESC
+    assert "briefing" in _PLAN_DESC
+    assert "calendar_suggestion" not in _PLAN_DESC
 
 
 def test_plan_description_asks_for_origin_and_forbids_placeholder():

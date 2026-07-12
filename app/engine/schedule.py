@@ -191,6 +191,11 @@ def recommend_forward(ranked: list[ArrivalRoute]) -> ArrivalRoute | None:
     return min(ranked, key=lambda r: (r.arrival, r.route.transfer_count))
 
 
+# 정방향(estimate_arrival) 전용 라벨 — 버퍼를 '안전 여유'가 아니라 예상 소요 구성요소(접근·대기)로
+# 표기한다. depart_at=출발지에서 이동을 시작한 시각 전제라, 도착까지 실제로 드는 시간의 분해다.
+_FORWARD_BUFFER_LABELS = {"base": "접근", "headway": "대기", "transfer": "환승"}
+
+
 def forward_timing_summary(
     depart_at: datetime,
     arrival: datetime,
@@ -198,15 +203,21 @@ def forward_timing_summary(
     buffer_min: int,
     buffer_breakdown: dict[str, int],
 ) -> str:
-    """정방향 한 줄: 출발 + 여유 + 이동 = 도착. 도착 날짜가 다르면(자정 넘김) '다음날' 표기."""
+    """정방향 한 줄(가산식): 출발 + 이동 + 예상 대기·접근 = 도착(ADR-034).
+
+    depart_at은 '출발지에서 이동을 시작한 시각'이고, buffer는 안전 여유가 아니라 도착까지 실제로
+    드는 예상 대기·접근 시간이다. 도착 날짜가 다르면(자정 넘김) '다음날' 표기.
+    """
     parts = [
-        f"{_BUFFER_LABELS[k]} {v}" for k, v in buffer_breakdown.items() if k in _BUFFER_LABELS
+        f"{_FORWARD_BUFFER_LABELS[k]} {v}"
+        for k, v in buffer_breakdown.items()
+        if k in _FORWARD_BUFFER_LABELS
     ]
     detail = f"({' + '.join(parts)})" if len(parts) > 1 else ""
     arr = arrival.strftime("%H:%M")
     if arrival.date() != depart_at.date():
         arr = f"다음날 {arr}"
     return (
-        f"{depart_at.strftime('%H:%M')} 출발 - 여유 {buffer_min}분{detail} "
-        f"- 이동 {total_time_min}분 = {arr} 도착"
+        f"{depart_at.strftime('%H:%M')} 출발 + 이동 {total_time_min}분 "
+        f"+ 예상 대기·접근 {buffer_min}분{detail} = {arr} 도착"
     )

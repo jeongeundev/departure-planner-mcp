@@ -169,10 +169,11 @@ def test_recommend_forward_none_when_empty():
 
 
 def test_forward_timing_summary_base_only():
+    # 정방향은 가산식(출발 + 이동 + 예상 대기·접근 = 도착), '여유'가 아니라 예상 소요다(ADR-034).
     s = forward_timing_summary(
         datetime(2026, 6, 29, 10, 0), datetime(2026, 6, 29, 10, 24), 19, 5, {"base": 5}
     )
-    assert s == "10:00 출발 - 여유 5분 - 이동 19분 = 10:24 도착"
+    assert s == "10:00 출발 + 이동 19분 + 예상 대기·접근 5분 = 10:24 도착"
 
 
 def test_forward_timing_summary_breaks_down_headway():
@@ -183,14 +184,14 @@ def test_forward_timing_summary_breaks_down_headway():
         20,
         {"base": 5, "headway": 15},
     )
-    assert s == "10:00 출발 - 여유 20분(기본 5 + 배차 대기 15) - 이동 18분 = 10:43 도착"
+    assert s == "10:00 출발 + 이동 18분 + 예상 대기·접근 20분(접근 5 + 대기 15) = 10:43 도착"
 
 
 def test_forward_timing_summary_marks_next_day_on_midnight_cross():
     s = forward_timing_summary(
         datetime(2026, 6, 29, 23, 50), datetime(2026, 6, 30, 0, 20), 20, 10, {"base": 10}
     )
-    assert s == "23:50 출발 - 여유 10분 - 이동 20분 = 다음날 00:20 도착"
+    assert s == "23:50 출발 + 이동 20분 + 예상 대기·접근 10분 = 다음날 00:20 도착"
 
 
 # --- RouteLeg (막차 역산용 구간 정보) ---

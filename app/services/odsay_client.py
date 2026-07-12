@@ -61,6 +61,33 @@ class OdsayApiError(RuntimeError):
         self.msg = msg
 
 
+class OdsayRateLimitError(RuntimeError):
+    """ODsay 429(과호출)가 재시도 후에도 지속될 때 — 도구가 잡아 rate_limited status로 응답한다.
+
+    무제한 재시도 대신, 재시도 소진 시 이 예외를 던져 도구 레벨에서 부분 결과를 날조하지 않고
+    명확한 일시 불가 응답을 돌려주게 한다(ADR-034).
+    """
+
+    def __init__(self, retry_after: float | None = None) -> None:
+        super().__init__("ODsay rate limit exceeded")
+        self.retry_after = retry_after
+
+
+# Retry-After 대기 상한(초) — 서버가 큰 값을 줘도 p99를 지키기 위한 안전 캡.
+_RETRY_AFTER_CAP_S = 10.0
+
+
+def _retry_after_seconds(resp: httpx.Response) -> float | None:
+    """Retry-After 헤더(초 단위 정수) → 초. 없거나 HTTP-date/파싱 실패면 None(지수 backoff 폴백)."""
+    raw = resp.headers.get("Retry-After")
+    if not raw:
+        return None
+    try:
+        return max(0.0, float(raw.strip()))
+    except ValueError:
+        return None  # HTTP-date 포맷 등은 지원 안 함 → 지수 backoff로 폴백
+
+
 class OdsayClient:
     """ODsay 대중교통 OpenAPI 비동기 클라이언트."""
 
@@ -196,9 +223,20 @@ class OdsayClient:
                     raise OdsayApiError(code, err.get("message") or err.get("msg") or "")
                 return data
             except (httpx.TransportError, httpx.HTTPStatusError) as exc:
-                # 4xx는 영구 오류라 즉시 전파하되, 429(과호출)·408(타임아웃)은 일시적 → 재시도.
                 status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
-                permanent = status is not None and status < 500 and status not in (408, 429)
+                if status == 429:  # 과호출 — Retry-After 존중, 재시도 소진 시 graceful 신호
+                    retry_after = _retry_after_seconds(exc.response)
+                    if attempt == self._max_retries:
+                        raise OdsayRateLimitError(retry_after) from exc
+                    delay = (
+                        min(retry_after, _RETRY_AFTER_CAP_S)
+                        if retry_after is not None
+                        else self._retry_backoff * (2**attempt)
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                # 4xx는 영구 오류라 즉시 전파하되, 408(타임아웃)·5xx는 일시적 → 재시도.
+                permanent = status is not None and status < 500 and status != 408
                 if permanent or attempt == self._max_retries:
                     raise
                 await asyncio.sleep(self._retry_backoff * (2**attempt))
