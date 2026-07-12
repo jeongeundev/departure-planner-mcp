@@ -9,8 +9,10 @@ from datetime import datetime, timedelta
 import pytest
 
 from app.models import (
+    ArrivalPlan,
     DeparturePlan,
     Itinerary,
+    LastDeparturePlan,
     PlaceRef,
     PlaceResult,
     RouteMode,
@@ -50,7 +52,7 @@ def _server():
 async def test_registers_expected_tools():
     tools = await _server().list_tools()
     assert {t.name for t in tools} == EXPECTED_TOOL_NAMES
-    assert len(tools) == 6  # 읽기 5 + plan_route_schedule(E1, read-only)
+    assert len(tools) == 8  # 읽기 6 + estimate_arrival + plan_last_departure(ADR-033)
 
 
 async def test_no_kakao_in_identifiers_or_descriptions():
@@ -197,6 +199,14 @@ class _EchoService:
     async def plan_departure(self, origin, destination, arrive_by, buffer_minutes=None):
         return DeparturePlan(arrive_by=arrive_by, unresolved=[origin, destination])
 
+    async def estimate_arrival(self, origin, destination, depart_at=None, buffer_minutes=None):
+        return ArrivalPlan(
+            depart_at=depart_at or datetime(2026, 7, 8, 10, 0), unresolved=[origin, destination]
+        )
+
+    async def plan_last_departure(self, origin, destination, buffer_minutes=None):
+        return LastDeparturePlan(status="no_route", message=f"{origin}->{destination}")
+
     async def get_weather(self, place, at_time):
         return WeatherResult(place=PlaceRef(name=place, x=1.0, y=2.0))
 
@@ -230,6 +240,14 @@ async def test_tools_invoke_service_and_pass_args():
         {"origin": "신정역", "destination": "신도림역", "arrive_by": "2026-06-30T01:00:00"},
     )
     assert "신정역" in str(plan) and "신도림역" in str(plan)
+    arr = await server.call_tool(
+        "estimate_arrival", {"origin": "신정역", "destination": "신도림역"}
+    )
+    assert "신정역" in str(arr) and "신도림역" in str(arr)
+    last = await server.call_tool(
+        "plan_last_departure", {"origin": "강남역", "destination": "집"}
+    )
+    assert "강남역" in str(last) and "집" in str(last)
     assert "여의도역" in str(await server.call_tool("get_weather", {"place": "여의도역", "at_time": "2026-06-30T01:00:00"}))
     assert "집" in str(await server.call_tool("review_schedule", {"start_from": "집"}))
     slot = await server.call_tool("find_available_slot", {"place": "신림역", "duration_minutes": 90})

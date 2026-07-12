@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PlayMCP 심사용 listTools JSON 생성 — 익명 빌드(읽기 6도구)를 PlayMCP 정규화 포맷으로 덤프.
+"""PlayMCP 심사용 listTools JSON 생성 — 익명 빌드(읽기 8도구)를 PlayMCP 정규화 포맷으로 덤프.
 
 PlayMCP 등록 화면에 붙여넣을 listTools JSON을 코드에서 생성한다(배포 서버가 반환하는 것과 동일
 스키마). 시크릿·외부호출 없음(더미 서비스). 익명 서버는 PlayMCP '정보 불러오기'가 tools/list를

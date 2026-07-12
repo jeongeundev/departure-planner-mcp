@@ -19,11 +19,15 @@ from typing import Callable, Protocol
 from app.engine.buffer import BufferPolicy, compute_buffer
 from app.engine.itinerary import PAST_DEPARTURE_NOTE, LegResult
 from app.engine.schedule import (
+    ArrivalRoute,
     RankedRoute,
     RouteInput,
     curate_routes,
+    forward_timing_summary,
     rank_routes,
+    rank_routes_forward,
     recommend,
+    recommend_forward,
     timing_summary,
 )
 from app.models import PlaceRef, RouteMode, RouteOption
@@ -87,6 +91,29 @@ class DeparturePlanner:
         alternatives: list[RouteOption] = []
         for rr, labels in zip(ranked, labels_by_route):
             option = _to_option(rr, policy, arrive_by, labels)
+            if rr is best:
+                recommended = option
+            else:
+                alternatives.append(option)
+        return recommended, alternatives
+
+    def plan_routes_forward(
+        self, routes: list[RouteInput], depart_at: datetime, policy: BufferPolicy | None
+    ) -> tuple[RouteOption | None, list[RouteOption]]:
+        """정방향(estimate_arrival) — 고정 출발시각에서 큐레이션·도착 추정·추천.
+
+        추천 = 가장 이르게 도착. plan_routes(역산)의 거울: feasibility 게이트 없이 도착만 추정한다.
+        심야 노선 필터는 출발 시각 기준(낮 출발이면 심야버스 제거) — curate_routes 재사용.
+        """
+        curated = curate_routes(depart_at, routes)
+        routes_only = [r for r, _ in curated]
+        labels_by_route = [labels for _, labels in curated]
+        ranked = rank_routes_forward(depart_at, routes_only, policy)
+        best = recommend_forward(ranked)
+        recommended: RouteOption | None = None
+        alternatives: list[RouteOption] = []
+        for rr, labels in zip(ranked, labels_by_route):
+            option = _to_forward_option(rr, policy, depart_at, labels)
             if rr is best:
                 recommended = option
             else:
@@ -204,6 +231,43 @@ def _to_option(
             past=not ranked.feasible,
             night_departure=_is_night_time(ranked.departure),
             include_headway=True,  # 배차대기 버퍼를 적용한 경로라 배차 안내도 함께
+        ),
+        transit_intervals=route.transit_intervals,
+    )
+
+
+def _to_forward_option(
+    ranked: ArrivalRoute, policy: BufferPolicy | None, depart_at: datetime, labels: list[str]
+) -> RouteOption:
+    """ArrivalRoute → RouteOption(정방향). estimated_arrival·forward timing_summary를 채운다.
+
+    정방향은 실현가능성 게이트가 없어 feasible=True(도착 추정). 심야 출발이면 막차 경고.
+    """
+    route = ranked.route
+    breakdown = compute_buffer(
+        route.transfer_count, policy, transit_intervals=route.transit_intervals
+    ).breakdown
+    return RouteOption(
+        mode=RouteMode(route.mode),
+        total_time_min=route.total_time_min,
+        walk_min=route.walk_min,
+        transfer_count=route.transfer_count,
+        estimated_arrival=ranked.arrival,
+        buffer_min=ranked.buffer_min,
+        buffer_breakdown=breakdown,
+        payment=route.payment,
+        first_station=route.first_station,
+        last_station=route.last_station,
+        path_summary=route.path_summary,
+        labels=labels,
+        timing_summary=forward_timing_summary(
+            depart_at, ranked.arrival, route.total_time_min, ranked.buffer_min, breakdown
+        ),
+        feasible=True,
+        note=_route_note(
+            route,
+            night_departure=_is_night_time(depart_at),
+            include_headway=True,
         ),
         transit_intervals=route.transit_intervals,
     )

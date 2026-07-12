@@ -70,6 +70,113 @@
       }
     },
     {
+      "name": "estimate_arrival",
+      "description": "Answer 'if I leave now (or at a given time), when will I ARRIVE?' using 언제나가 - AI 일정 비서 — the forward direction of plan_departure. From origin, destination, and optional depart_at it returns the recommended route (earliest arrival) plus alternatives, each with an estimated_arrival, labels, a path_summary, travel time, transfers, fare, and a buffer. Lead with the `briefing` sentence, then the details. weather (at arrival, info only) appears ONLY when notable. If the user did not say where they leave from, ASK for the origin first — never invent 'home' or a current location. Call this when the user asks when they will arrive if they leave at a given time (지금 나가면 몇 시 도착). Do NOT use to work backwards from a fixed arrival time (plan_departure), to catch the last train home (plan_last_departure), to plan a whole day (review_schedule), or for weather alone (get_weather). depart_at is KST, defaults to now; buffer_minutes overrides base. Timetable-based estimates. Routing powered by ODsay.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "origin": {
+            "type": "string",
+            "description": null,
+            "anyOf": null,
+            "enum": null
+          },
+          "destination": {
+            "type": "string",
+            "description": null,
+            "anyOf": null,
+            "enum": null
+          },
+          "depart_at": {
+            "type": null,
+            "description": null,
+            "anyOf": [
+              {
+                "type": "string",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              },
+              {
+                "type": "null",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              }
+            ],
+            "enum": null
+          },
+          "buffer_minutes": {
+            "type": null,
+            "description": null,
+            "anyOf": [
+              {
+                "type": "integer",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              },
+              {
+                "type": "null",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              }
+            ],
+            "enum": null
+          }
+        },
+        "required": [
+          "origin",
+          "destination"
+        ]
+      }
+    },
+    {
+      "name": "plan_last_departure",
+      "description": "Answer 'by when must I LEAVE to catch the LAST train or bus home?' using 언제나가 - AI 일정 비서. From origin and destination it finds a route home, resolves each transit leg's last-service time, and reverse-calculates the final departure deadline — the TIGHTEST leg, not the last one, sets the limit. Lead with the `briefing` sentence, then the details: depart_deadline, the bottleneck leg, per-leg constraints, and feasible (whether the deadline already passed). status is resolved, approximate (bus legs use origin-terminal last-bus times, so real stop times may be slightly earlier), unresolved (a leg's last time could not be confirmed — no deadline is asserted), no_route, or unresolved_places. day_type is weekday/Sat/Sun — public holidays are NOT reflected. Call this when the user asks about the last train or bus home late at night (막차·집에 언제 가). Do NOT use for a normal trip (plan_departure), a forward estimate (estimate_arrival), or a whole day (review_schedule). Timetable-based estimates. Routing powered by ODsay.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "origin": {
+            "type": "string",
+            "description": null,
+            "anyOf": null,
+            "enum": null
+          },
+          "destination": {
+            "type": "string",
+            "description": null,
+            "anyOf": null,
+            "enum": null
+          },
+          "buffer_minutes": {
+            "type": null,
+            "description": null,
+            "anyOf": [
+              {
+                "type": "integer",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              },
+              {
+                "type": "null",
+                "description": null,
+                "anyOf": null,
+                "enum": null
+              }
+            ],
+            "enum": null
+          }
+        },
+        "required": [
+          "origin",
+          "destination"
+        ]
+      }
+    },
+    {
       "name": "get_weather",
       "description": "Get the short-term forecast for a place at a specific time using 언제나가 - AI 일정 비서: precipitation probability/type, sky, and temperature. Lead with the briefing sentence, then details. Resolves the place name first; if ambiguous, returns candidates instead of guessing. Returns no weather when the time is outside the ~3-day forecast horizon (no fabrication). at_time is KST. Call this when the user asks about weather at a place/time on its own. Do NOT call for departure planning (plan_departure already includes arrival weather) or place lookup (search_place). Source: Korea Meteorological Administration.",
       "inputSchema": {

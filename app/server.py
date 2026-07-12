@@ -24,8 +24,10 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from app.models import (
+    ArrivalPlan,
     DeparturePlan,
     Itinerary,
+    LastDeparturePlan,
     PlaceResult,
     RoutePlan,
     RouteVisit,
@@ -63,11 +65,15 @@ SERVER_INSTRUCTIONS = (
     "When review_schedule or find_available_slot returns status=need_events, ask the user for the "
     "day's appointments (title, place, start, optional end) and call the tool again with them — "
     "never invent events. "
+    "For 'if I leave now, when will I arrive' use estimate_arrival; for 'when is the last train or bus "
+    "home' or getting home late at night use plan_last_departure. "
     "Never invent times or places the tools did not return."
 )
 EXPECTED_TOOL_NAMES = {
     "search_place",
     "plan_departure",
+    "estimate_arrival",
+    "plan_last_departure",
     "get_weather",
     "review_schedule",
     "find_available_slot",
@@ -96,6 +102,33 @@ _PLAN_DESC = (
     "(review_schedule), find free time (find_available_slot), or for weather alone (get_weather). "
     "arrive_by is KST; buffer_minutes overrides base. Timetable-based estimates. "
     "Routing powered by ODsay."
+)
+_ARRIVAL_DESC = (
+    "Answer 'if I leave now (or at a given time), when will I ARRIVE?' using 언제나가 - AI 일정 비서 "
+    "— the forward direction of plan_departure. From origin, destination, and optional depart_at it "
+    "returns the recommended route (earliest arrival) plus alternatives, each with an estimated_arrival, "
+    "labels, a path_summary, travel time, transfers, fare, and a buffer. Lead with the `briefing` "
+    "sentence, then the details. weather (at arrival, info only) "
+    "appears ONLY when notable. If the user did not say where they leave from, ASK for the origin first "
+    "— never invent 'home' or a current location. Call this when the user asks when they will arrive if "
+    "they leave at a given time (지금 나가면 몇 시 도착). Do NOT use to work backwards from a fixed "
+    "arrival time (plan_departure), to catch the last train home (plan_last_departure), to plan a whole "
+    "day (review_schedule), or for weather alone (get_weather). depart_at is KST, defaults to now; "
+    "buffer_minutes overrides base. Timetable-based estimates. Routing powered by ODsay."
+)
+_LAST_DESC = (
+    "Answer 'by when must I LEAVE to catch the LAST train or bus home?' using 언제나가 - AI 일정 비서. "
+    "From origin and destination it finds a route home, resolves each transit leg's last-service time, "
+    "and reverse-calculates the final departure deadline — the TIGHTEST leg, not the last one, sets the "
+    "limit. Lead with the `briefing` sentence, then the details: depart_deadline, the bottleneck leg, "
+    "per-leg constraints, and feasible (whether the deadline already passed). status is resolved, "
+    "approximate (bus legs use origin-terminal last-bus times, so real stop times may be slightly "
+    "earlier), unresolved (a leg's last time could not be confirmed — no deadline is asserted), "
+    "no_route, or unresolved_places. day_type is weekday/Sat/Sun — public holidays are NOT "
+    "reflected. Call this when the user asks about the last train or bus home late at night "
+    "(막차·집에 언제 가). Do NOT use for a normal trip (plan_departure), a forward estimate "
+    "(estimate_arrival), or a whole day (review_schedule). Timetable-based estimates. Routing powered by "
+    "ODsay."
 )
 _WEATHER_DESC = (
     "Get the short-term forecast for a place at a specific time using 언제나가 - AI 일정 비서: "
@@ -192,6 +225,38 @@ def build_server(service: TripService) -> FastMCP:
         buffer_minutes: int | None = None,
     ) -> DeparturePlan:
         return await service.plan_departure(origin, destination, arrive_by, buffer_minutes)
+
+    @server.tool(
+        name="estimate_arrival",
+        description=_ARRIVAL_DESC,
+        annotations=ToolAnnotations(
+            title="Estimate arrival from departure", **_read_only_kwargs()
+        ),
+    )
+    async def estimate_arrival(
+        origin: str,
+        destination: str,
+        depart_at: Annotated[
+            datetime | None,
+            Field(description="When the user leaves (KST). Defaults to now when omitted."),
+        ] = None,
+        buffer_minutes: int | None = None,
+    ) -> ArrivalPlan:
+        return await service.estimate_arrival(origin, destination, depart_at, buffer_minutes)
+
+    @server.tool(
+        name="plan_last_departure",
+        description=_LAST_DESC,
+        annotations=ToolAnnotations(
+            title="Plan last-train departure deadline", **_read_only_kwargs()
+        ),
+    )
+    async def plan_last_departure(
+        origin: str,
+        destination: str,
+        buffer_minutes: int | None = None,
+    ) -> LastDeparturePlan:
+        return await service.plan_last_departure(origin, destination, buffer_minutes)
 
     @server.tool(
         name="get_weather",
