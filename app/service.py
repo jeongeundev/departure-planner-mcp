@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Callable, Protocol
 from zoneinfo import ZoneInfo
 
@@ -118,31 +118,6 @@ class WeatherSource(Protocol):
     ) -> list[dict]: ...
 
 
-class CalendarSource(Protocol):
-    """일정 이벤트 공급 포트(읽기, ADR-025 ⓑ). events 인자 미제공 시 이 소스가 채운다.
-
-    구현체: `ManualCalendarSource`(고정 events 어댑터) / (Phase C)`KakaoTalkCalendarSource`
-    (톡캘린더 REST). travel block은 `fetch_events`에서 기본 제외(되먹임 방지, ADR-025 ⓓ) —
-    구현체 책임이다. 쓰기(`CalendarWriter`)는 별도 Protocol로 Phase D에서 정의한다.
-    """
-
-    async def fetch_events(self, day: date | None = None) -> list[ScheduleEvent]: ...
-
-
-class ManualCalendarSource:
-    """명시적으로 넘긴 일정 리스트를 CalendarSource로 감싸는 어댑터(수동·익명 모드).
-
-    day는 무시하고 보관한 events를 그대로 돌려준다 — '호스트가 events 인자로 준 일정'과
-    '소스가 공급한 일정'을 동일 엔진에 태우는 이음매(ADR-012/025)의 최소 구현이다.
-    """
-
-    def __init__(self, events: list[ScheduleEvent]) -> None:
-        self._events = events
-
-    async def fetch_events(self, day: date | None = None) -> list[ScheduleEvent]:
-        return self._events
-
-
 def _now_kst() -> datetime:
     """현재 시각을 KST naive로(엔진 규약: naive=KST)."""
     return datetime.now(KST).replace(tzinfo=None)
@@ -153,42 +128,6 @@ def _as_naive_kst(dt: datetime) -> datetime:
     if dt.tzinfo is not None:
         dt = dt.astimezone(KST)
     return dt.replace(tzinfo=None)
-
-
-def _norm_title(title: str | None) -> str:
-    """dedup 키용 제목 정규화(None→''·공백 제거)."""
-    return (title or "").strip()
-
-
-def _merge_events(
-    manual: list[ScheduleEvent], calendar: list[ScheduleEvent]
-) -> list[ScheduleEvent]:
-    """manual events + 캘린더 이벤트를 병합한다(ADR-027 ⓓ, 결정론적).
-
-    - 제목+시작시각 완전 일치 → 중복 제거(캘린더 쪽 제거, manual 우선).
-    - 시작시각이 같은 time-only(제목 없음)와 manual → time-only drop(manual 우선).
-    - 같은 일정인데 manual에 장소가 없고 캘린더엔 있으면 place만 보강.
-    시작시각 오름차순 정렬. 유사도 판정 없음(오탐 회피).
-    """
-    cal_by_key = {}
-    for c in calendar:
-        cal_by_key.setdefault((_norm_title(c.title), _as_naive_kst(c.start)), c)
-    manual_keys = {(_norm_title(e.title), _as_naive_kst(e.start)) for e in manual}
-    manual_starts = {_as_naive_kst(e.start) for e in manual}
-    result: list[ScheduleEvent] = []
-    for m in manual:
-        c = cal_by_key.get((_norm_title(m.title), _as_naive_kst(m.start)))
-        if c is not None and not m.place and c.place:  # 같은 일정, manual 장소 없음 → 보강
-            m = m.model_copy(update={"place": c.place})
-        result.append(m)
-    for c in calendar:
-        key = (_norm_title(c.title), _as_naive_kst(c.start))
-        if key in manual_keys:
-            continue  # 제목+시작 완전 일치 → 중복
-        if c.title is None and _as_naive_kst(c.start) in manual_starts:
-            continue  # time-only + 같은 시작 manual 존재 → time-only drop(manual 우선)
-        result.append(c)
-    return sorted(result, key=lambda e: _as_naive_kst(e.start))
 
 
 def _subtract_busy(
@@ -261,16 +200,12 @@ class TripService:
         clock: Callable[[], datetime] = _now_kst,
         weather_budget_s: float = _HOTPATH_WEATHER_BUDGET_S,
         route_max_matrix_calls: int = _ROUTE_MAX_MATRIX_CALLS,
-        calendar_source: CalendarSource | None = None,
     ) -> None:
         self._geocoder = geocoder
         self._router = router
         self._weather = weather
         self._clock = clock
         self._weather_budget_s = weather_budget_s
-        # 일정 이벤트 소스(ADR-025 ⓑ). None이면 events 인자만 쓰는 익명 모드(기존 계약). 주입되면
-        # events 미제공 시 이 소스가 채운다 — Phase C에서 KakaoTalkCalendarSource로 실연동.
-        self._calendar_source = calendar_source
         # 이동 계산/route option 조립은 공통 레이어에 위임(ADR-025 ⓗ) — router·시계를 공유한다.
         # 날씨 병렬·격리(return_exceptions)는 이동 계산이 아니라 여기(TripService) 몫으로 남긴다.
         self._planner = DeparturePlanner(router=router, clock=clock)
@@ -390,17 +325,13 @@ class TripService:
         events: list[ScheduleEvent] | None = None,
         start_from: str | None = None,
         buffer_minutes: int | None = None,
-        date: date | None = None,
     ) -> Itinerary:
         """하루 일정 → 이동 구간 끼운 타임라인(구간별 추천 출발시각·실현가능성).
 
         events는 옵션(듀얼모드): 없으면 need_events로 호스트가 채워 재호출하도록 안내.
-        ⓐ익명: 사용자가 말한 일정 ⓑ호스트 캘린더MCP ⓒ(본선)서버 OAuth — 소스 무관, 동일 처리.
-        (확장점: 인증 세션이면 CalendarSource가 events를 채워 동일 엔진에 주입 — ADR-012.)
-        date는 CalendarSource 조회 날짜(없으면 오늘, KST). events를 명시하면 무시된다(호스트가
-        고른 일정이 우선). 함수 스코프 내 `date`는 이 파라미터(모듈 date 타입은 미사용).
+        일정의 출처는 사용자의 말(대화 입력) 또는 호스트 자신의 캘린더 도구 — 서버는 계산 엔진일
+        뿐 캘린더를 읽지 않는다(ADR-012 소스/엔진 분리).
         """
-        events = await self._events_or_fetch(events, day=date, merge=True)  # 병합(ADR-027 ⓓ)
         if not events:
             return Itinerary(
                 status="need_events",
@@ -485,10 +416,10 @@ class TripService:
             )
         if start_from is None:
             parts.append("출발지(start_from)를 알려주시면 첫 일정까지의 이동도 계산해 드려요.")
-        # 제목·장소 없는 time-only 일정(캘린더가 내용을 숨긴 사용자 일정) → 등록 넛지(결정 ③).
+        # 제목·장소 없는 time-only 일정 → 장소를 채워 그 구간 이동까지 계산하도록 유도(결정 ③).
         if any(e.title is None and e.place is None for e in ordered):
             parts.append(
-                "제목·장소 없는 일정이 있어요 — 언제나가로 등록하면 이동·알림까지 함께 챙겨드려요."
+                "제목·장소 없는 일정이 있어요 — 장소를 알려주시면 그 구간 이동까지 계산해드려요."
             )
         message = " ".join(parts) or None
         return Itinerary(
@@ -512,16 +443,12 @@ class TripService:
         duration_minutes: int,
         events: list[ScheduleEvent] | None = None,
         buffer_minutes: int | None = None,
-        date: date | None = None,
     ) -> SlotResult:
         """기존 일정 사이에서 새 약속(place·duration)을 끼울 수 있는 빈 시간대를 찾는다.
 
         각 인접 일정 빈틈마다 직전 장소→place·place→다음 장소 이동을 역산해 가능한 창을 구한다.
-        events 없으면 need_events. place 특정 실패면 unresolved.
-        date는 review_schedule과 **동일 규칙** — CalendarSource 조회 날짜(없으면 오늘, KST),
-        events 명시 시 무시. 함수 스코프 내 `date`는 이 파라미터(모듈 date 타입은 미사용).
+        events 없으면 need_events(호스트가 사용자에게 일정을 물어 채워 재호출). place 특정 실패면 unresolved.
         """
-        events = await self._events_or_fetch(events, day=date, merge=True)  # 병합(ADR-027 ⓓ)
         if not events:
             return SlotResult(
                 status="need_events",
@@ -817,33 +744,6 @@ class TripService:
             feasible=feasible,
             note=note,
         )
-
-    async def _events_or_fetch(
-        self,
-        events: list[ScheduleEvent] | None,
-        day: date | None = None,
-        *,
-        merge: bool = False,
-    ) -> list[ScheduleEvent] | None:
-        """events와 CalendarSource를 결합한다. day는 소스 조회 날짜(없으면 오늘, KST).
-
-        merge=True(review/find_slot, ADR-027 ⓓ): 소스를 조회해 manual events와 **병합**(제목+시작
-        완전중복 제거·time-only 같은 시작 drop·manual 우선·place 보강, `_merge_events`).
-        merge=False(sync 등, **D4 계약 불변**): events 있으면 그대로(소스 미조회), 없으면 소스가 채운다.
-        **익명(소스 없음)은 두 경우 모두 events-only 그대로** — 회귀 0.
-        """
-        if events and not merge:  # sync 등 — events 우선, 소스 미조회(D4 pre-D5 계약 그대로)
-            return events
-        fetched = (
-            await self._calendar_source.fetch_events(day)
-            if self._calendar_source is not None
-            else []
-        )
-        if events and fetched:
-            return _merge_events(events, fetched)
-        if events:
-            return events  # 소스 없음/빈 결과 — events-only 보존
-        return fetched  # 소스만(비었으면 [] → 호출부가 need_events)
 
     async def _match_place(self, query: str) -> MatchResult:
         """geocoder 검색 + 매칭 — 단일특정/후보 판정을 한 곳에서. query 단위 메모이즈.

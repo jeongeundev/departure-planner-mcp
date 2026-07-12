@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import date, datetime
+from datetime import datetime
 from typing import Annotated
 
 from mcp.server.fastmcp import FastMCP
@@ -212,16 +212,8 @@ def build_server(service: TripService) -> FastMCP:
             )),
         ] = None,
         buffer_minutes: int | None = None,
-        date: Annotated[
-            date | None,
-            Field(description=(
-                "The KST calendar date to review, e.g. 2026-07-08. Defaults to today "
-                "when omitted. Only used when events are read from a connected calendar; "
-                "ignored if you pass events explicitly."
-            )),
-        ] = None,
     ) -> Itinerary:
-        return await service.review_schedule(events, start_from, buffer_minutes, date)
+        return await service.review_schedule(events, start_from, buffer_minutes)
 
     @server.tool(
         name="find_available_slot",
@@ -233,17 +225,9 @@ def build_server(service: TripService) -> FastMCP:
         duration_minutes: int,
         events: list[ScheduleEvent] | None = None,
         buffer_minutes: int | None = None,
-        date: Annotated[
-            date | None,
-            Field(description=(
-                "The KST calendar date to search, e.g. 2026-07-08. Defaults to today "
-                "when omitted. Only used when events are read from a connected calendar; "
-                "ignored if you pass events explicitly."
-            )),
-        ] = None,
     ) -> SlotResult:
         return await service.find_available_slot(
-            place, duration_minutes, events, buffer_minutes, date
+            place, duration_minutes, events, buffer_minutes
         )
 
     @server.tool(

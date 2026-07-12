@@ -7,7 +7,7 @@
 import asyncio
 import json
 import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -15,7 +15,7 @@ import pytest
 
 from app.engine.schedule import RouteInput
 from app.models import ROUTE_DISCLAIMER, PlaceRef, RouteVisit, ScheduleEvent, WeatherStatus
-from app.service import ManualCalendarSource, TripService, _merge_events
+from app.service import TripService
 from app.services.kma_client import KmaApiError, KmaClient
 from app.services.odsay_client import OdsayApiError
 
@@ -105,7 +105,6 @@ def _service(
     router=None,
     weather=None,
     weather_budget_s=None,
-    calendar_source=None,
     route_max_matrix_calls=None,
 ):
     kwargs = {} if weather_budget_s is None else {"weather_budget_s": weather_budget_s}
@@ -116,7 +115,6 @@ def _service(
         router=router or FakeRouter([]),
         weather=weather or FakeWeather(),
         clock=lambda: CLOCK,
-        calendar_source=calendar_source,
         **kwargs,
     )
     svc._planner._matrix_pace_seconds = 0  # 매트릭스 wave pacing 지연 제거(테스트 속도 — 로직은 유지)
@@ -983,182 +981,12 @@ async def test_find_slot_when_place_equals_event_location():
     assert res.slots[0].end == datetime(2026, 6, 30, 16, 33)
 
 
-# --- CalendarSource seam (ADR-025 ⓑ) — events 인자 미제공 시 주입된 소스가 채운다 ---
-async def test_manual_calendar_source_returns_events():
-    events = [ScheduleEvent(title="A", place="신림역", start=datetime(2026, 6, 30, 13, 0))]
-    src = ManualCalendarSource(events)
-    assert await src.fetch_events() == events
-    assert await src.fetch_events(day=None) == events  # day는 무시하는 어댑터
-
-
-async def test_review_schedule_uses_calendar_source_when_no_events():
-    # events 미제공이어도 주입된 CalendarSource가 채우면 need_events 대신 타임라인을 낸다.
-    events = [
-        ScheduleEvent(title="신림 미팅", place="신림역",
-                      start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0)),
-        ScheduleEvent(title="판교 미팅", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
-    ]
-    svc = _service(
-        geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]),
-        calendar_source=ManualCalendarSource(events),
-    )
-    plan = await svc.review_schedule(None, start_from="집")
-    assert plan.status == "ok" and len(plan.items) == 2
-    assert [t.kind.value for t in plan.timeline] == ["travel", "schedule", "travel", "schedule"]
-
-
-async def test_review_schedule_merges_events_with_source():
-    # ADR-027 ⓓ: events + 캘린더를 병합(배타 아님). 다른 일정이면 둘 다 시간순으로 나온다.
-    passed = [ScheduleEvent(title="신림 미팅", place="신림역", start=datetime(2026, 6, 30, 13, 0))]
-    src_events = [ScheduleEvent(title="딴 일정", place="강남역", start=datetime(2026, 6, 30, 15, 0))]
-    svc = _service(
-        geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]),
-        calendar_source=ManualCalendarSource(src_events),
-    )
-    plan = await svc.review_schedule(passed, start_from="집")
-    assert [it.title for it in plan.items] == ["신림 미팅", "딴 일정"]  # 13:00, 15:00 병합
-
-
-async def test_review_schedule_merge_dedups_title_and_start():
-    # 제목+시작 완전 일치는 중복 제거(manual 우선). 캘린더의 같은 일정은 한 번만.
-    passed = [ScheduleEvent(title="신림 미팅", place="신림역", start=datetime(2026, 6, 30, 13, 0))]
-    src = [ScheduleEvent(title="신림 미팅", place="신림역", start=datetime(2026, 6, 30, 13, 0))]
-    svc = _service(
-        geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]),
-        calendar_source=ManualCalendarSource(src),
-    )
-    plan = await svc.review_schedule(passed, start_from="집")
-    assert [it.title for it in plan.items] == ["신림 미팅"]  # 중복 1건만
-
-
-# --- _merge_events dedup 규칙 (순수) ---------------------------------------------
-
-
-def test_merge_drops_time_only_with_same_start_as_manual():
-    manual = [ScheduleEvent(title="회의", place="강남역", start=datetime(2026, 6, 30, 13, 0))]
-    calendar = [ScheduleEvent(title=None, place=None,
-                              start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0))]
-    merged = _merge_events(manual, calendar)
-    assert len(merged) == 1 and merged[0].title == "회의"  # time-only drop(manual 우선)
-
-
-def test_merge_augments_manual_place_from_calendar():
-    manual = [ScheduleEvent(title="회의", place=None, start=datetime(2026, 6, 30, 13, 0))]  # 장소 없음
-    calendar = [ScheduleEvent(title="회의", place="강남역", start=datetime(2026, 6, 30, 13, 0))]
-    merged = _merge_events(manual, calendar)
-    assert len(merged) == 1 and merged[0].place == "강남역"  # 같은 일정 → 캘린더 장소 보강
-
-
-def test_merge_keeps_time_only_at_distinct_start():
-    manual = [ScheduleEvent(title="회의", place="강남역", start=datetime(2026, 6, 30, 13, 0))]
-    calendar = [ScheduleEvent(title=None, place=None,
-                              start=datetime(2026, 6, 30, 15, 0), end=datetime(2026, 6, 30, 16, 0))]
-    merged = _merge_events(manual, calendar)
-    assert [e.title for e in merged] == ["회의", None]  # 다른 시각 time-only는 busy로 유지
-
-
-async def test_review_nudges_registration_for_titleless_events():
-    # time-only busy(제목·장소 없음)가 있으면 등록 넛지 메시지(결정 ③).
+async def test_review_nudges_place_for_titleless_events():
+    # time-only(제목·장소 없음) 일정이 있으면 장소를 유도하는 넛지 메시지(결정 ③).
     events = [ScheduleEvent(title=None, place=None,
                             start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0))]
     plan = await _service().review_schedule(events)
-    assert plan.status == "ok" and "등록" in (plan.message or "")
-
-
-async def test_find_slot_uses_calendar_source_when_no_events():
-    # find_available_slot도 동일 dual source — events 미제공 시 소스에서 채워 계산한다.
-    events = [
-        ScheduleEvent(title="신림", place="신림역",
-                      start=datetime(2026, 6, 30, 10, 0), end=datetime(2026, 6, 30, 11, 0)),
-        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
-    ]
-    svc = _service(
-        geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]),
-        calendar_source=ManualCalendarSource(events),
-    )
-    res = await svc.find_available_slot("강남역", 60, events=None)
-    assert res.status == "ok"  # need_events가 아니라 실제 계산
-    assert res.place is not None and res.place.name == "강남역"
-
-
-# --- review_schedule date 파라미터 → CalendarSource 조회 날짜(C2 ③) -------------
-class _SpyCalendarSource:
-    """fetch_events에 넘어온 day를 기록하는 스파이(date 스레딩·events 우선 계약 검증용)."""
-
-    def __init__(self, events):
-        self._events = events
-        self.days = []
-
-    async def fetch_events(self, day=None):
-        self.days.append(day)
-        return self._events
-
-
-def _spy_svc(spy):
-    return _service(geocoder=_schedule_geocoder(), router=FakeRouter([SUBWAY]), calendar_source=spy)
-
-
-async def test_review_schedule_threads_date_to_calendar_source():
-    events = [ScheduleEvent(title="신림", place="신림역",
-                            start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0))]
-    spy = _SpyCalendarSource(events)
-    await _spy_svc(spy).review_schedule(None, start_from="집", date=date(2026, 7, 10))
-    assert spy.days == [date(2026, 7, 10)]  # 지정 날짜가 소스로 그대로 전달
-
-
-async def test_review_schedule_date_defaults_none_to_source():
-    events = [ScheduleEvent(title="신림", place="신림역",
-                            start=datetime(2026, 6, 30, 13, 0), end=datetime(2026, 6, 30, 14, 0))]
-    spy = _SpyCalendarSource(events)
-    await _spy_svc(spy).review_schedule(None, start_from="집")
-    assert spy.days == [None]  # 미지정 → 소스가 오늘로 기본 처리(day=None)
-
-
-async def test_review_schedule_merges_source_even_with_explicit_events():
-    # ADR-027 ⓓ: events가 있어도 소스를 조회해 병합한다(date 전달). 배타→병합 동작 변경.
-    passed = [ScheduleEvent(title="신림 미팅", place="신림역", start=datetime(2026, 6, 30, 13, 0))]
-    spy = _SpyCalendarSource(
-        [ScheduleEvent(title="딴 일정", place="강남역", start=datetime(2026, 6, 30, 15, 0))]
-    )
-    plan = await _spy_svc(spy).review_schedule(passed, date=date(2026, 7, 10))
-    assert spy.days == [date(2026, 7, 10)]  # 병합 위해 소스 조회(지정 날짜)
-    assert [it.title for it in plan.items] == ["신림 미팅", "딴 일정"]
-
-
-async def test_find_slot_threads_date_to_calendar_source():
-    # find_available_slot도 review_schedule과 동일 규칙 — date를 소스 조회 날짜로 전달.
-    events = [
-        ScheduleEvent(title="신림", place="신림역",
-                      start=datetime(2026, 6, 30, 10, 0), end=datetime(2026, 6, 30, 11, 0)),
-        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
-    ]
-    spy = _SpyCalendarSource(events)
-    await _spy_svc(spy).find_available_slot("강남역", 60, events=None, date=date(2026, 7, 10))
-    assert spy.days == [date(2026, 7, 10)]
-
-
-async def test_find_slot_date_defaults_none_to_source():
-    events = [
-        ScheduleEvent(title="신림", place="신림역",
-                      start=datetime(2026, 6, 30, 10, 0), end=datetime(2026, 6, 30, 11, 0)),
-        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
-    ]
-    spy = _SpyCalendarSource(events)
-    await _spy_svc(spy).find_available_slot("강남역", 60, events=None)
-    assert spy.days == [None]  # 미지정 → 오늘(소스 기본)
-
-
-async def test_find_slot_merges_source_even_with_explicit_events():
-    # ADR-027 ⓓ: find_available_slot도 events+소스 병합(소스 조회). 소스 일정은 창 밖(20:00)이라 무영향.
-    events = [
-        ScheduleEvent(title="신림", place="신림역",
-                      start=datetime(2026, 6, 30, 10, 0), end=datetime(2026, 6, 30, 11, 0)),
-        ScheduleEvent(title="판교", place="판교역", start=datetime(2026, 6, 30, 17, 0)),
-    ]
-    spy = _SpyCalendarSource([ScheduleEvent(title="딴거", place="강남역", start=datetime(2026, 6, 30, 20, 0))])
-    res = await _spy_svc(spy).find_available_slot("강남역", 60, events=events, date=date(2026, 7, 10))
-    assert spy.days == [date(2026, 7, 10)]  # 병합 위해 소스 조회
-    assert res.status == "ok"
+    assert plan.status == "ok" and "장소" in (plan.message or "")
 
 
 async def test_find_slot_placeless_busy_blocks_slot():
