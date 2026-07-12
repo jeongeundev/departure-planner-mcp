@@ -79,6 +79,15 @@ async def test_descriptions_bounded_and_branded():
         assert "언제나가 - AI 일정 비서" in t.description
 
 
+def test_no_removed_write_tool_references():
+    # 익명 회귀(ADR-032): 삭제된 쓰기 도구를 instructions·description이 참조하지 않는다.
+    from app.server import _PLAN_DESC, _REVIEW_DESC, _ROUTE_DESC, _SLOT_DESC
+
+    for text in (SERVER_INSTRUCTIONS, _PLAN_DESC, _REVIEW_DESC, _SLOT_DESC, _ROUTE_DESC):
+        assert "create_calendar_event" not in text
+        assert "sync_travel_blocks" not in text
+
+
 def test_server_is_stateless():
     # PlayMCP는 무상태 요구.
     assert _server().settings.stateless_http is True
