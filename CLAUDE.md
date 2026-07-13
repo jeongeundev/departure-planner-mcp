@@ -37,7 +37,7 @@
 - **서버명·tool명에 "kakao" 포함 금지** (위치·대소문자 무관). 내부에서 카카오 로컬/톡캘린더 API를 쓰는 것은 무방 — 식별자·설명에만 노출 금지(내부 클래스·파일명은 예외, ADR-024 ⓕ).
 - tool 이름: `[A-Za-z0-9_-]`, 고유, case-sensitive. tool **3~10개 권장**(현재 8개, 전부 읽기전용). **툴 이름엔 서비스명(언제나가/Eonjenaga) 포함 불필요** — 카카오가 PlayMCP 지정 prefix를 자동 부여(단 description엔 병기, 아래).
 - 각 tool에 `name`/`description`/`inputSchema`/`annotations` 필수. **annotations 5종 모두 지정** — 읽기전용이므로 `readOnlyHint=true`, `destructiveHint=false`, `idempotentHint=true`, `openWorldHint=true`, `title`.
-- `description`은 영문 권장 + **모든 도구에 서비스명 정확히 `언제나가 - AI 일정 비서` 병기**(PlayMCP 심사 필수 — 2026-07 이 문구 누락으로 8도구 전건 반려. `(Eonjenaga)` 로마자 병기는 불필요, 안 붙임), **1,024자(문자 기준) 이내**. **description에 "언제 호출 / 언제 비호출"을 명시**해 호스트 LLM의 툴 선택을 유도.
+- `description`은 영문 권장 + **모든 도구에 서비스명 정확히 `언제나가` 병기**(PlayMCP 심사 필수 — 2026-07 서비스명 누락으로 8도구 전건 반려. 서비스명은 `언제나가`로 확정, `- AI 일정 비서` 서술어·`(Eonjenaga)` 로마자 병기는 불필요, 안 붙임), **1,024자(문자 기준) 이내**. **description에 "언제 호출 / 언제 비호출"을 명시**해 호스트 LLM의 툴 선택을 유도.
 - **익명 서버는 PlayMCP "정보 불러오기"가 tools/list를 자동 조회**한다(수동 listTools JSON 입력 불필요). `scripts/gen_playmcp_listtools.py` 산출물(`playmcp_listTools.json`)은 기록·수동 폴백용이며 **서버 실제 `tools/list`와 일치**해야 한다(description을 코드에서 바꾸면 재추출).
 - **tool 응답은 정제(구조화/마크다운)로 최소화** — ODsay/KMA/카카오 raw JSON을 그대로 반환 금지(불필요 데이터가 답변 품질 저하), result 크기 최소화.
 - **광고 노출 유도 금지.** (단, ODsay ToS상 "powered by ODsay" 표기 의무는 별도 — 응답/문서에 출처로 표기)

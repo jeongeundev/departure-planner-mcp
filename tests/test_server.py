@@ -77,8 +77,8 @@ async def test_annotations_all_five_set():
 async def test_descriptions_bounded_and_branded():
     for t in await _server().list_tools():
         assert t.description and len(t.description) <= 1024
-        # PlayMCP 심사 요구(2026-07): 모든 도구 description에 서비스명+서술어 정확 병기.
-        assert "언제나가 - AI 일정 비서" in t.description
+        # PlayMCP 심사 요구(2026-07): 모든 도구 description에 서비스명 병기.
+        assert "언제나가" in t.description
 
 
 def test_no_removed_write_tool_references():
