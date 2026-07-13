@@ -31,6 +31,9 @@ class RouteLeg:
     start_name: str | None = None
     end_name: str | None = None
     label: str | None = None
+    # 승차역 이후 경유역명(ODsay passStopList 순서, 지하철 실시간 방향 매칭용 — ADR-035).
+    # 기본 빈 튜플이라 기존 도구·막차는 무영향. frozen 동등성 참여(dedup 정밀도).
+    next_stations: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

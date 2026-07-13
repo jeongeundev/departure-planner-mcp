@@ -47,13 +47,15 @@ from app.engine.last_train import (
     SATURDAY,
     SUNDAY_HOLIDAY,
     WEEKDAY,
+    LastDeparture,
     LegConstraint,
     compute_last_departure,
     day_code,
     parse_timetable_time,
     service_date,
 )
-from app.engine.schedule import RouteInput, curate_routes
+from app.engine.realtime import SubwayArrival, departure_guidance, match_next_trains
+from app.engine.schedule import RouteInput, RouteLeg, curate_routes
 from app.engine.routing import (
     END,
     START,
@@ -70,6 +72,7 @@ from app.models import (
     AvailableSlot,
     DISCLAIMER,
     DeparturePlan,
+    FirstLegRealtime,
     Itinerary,
     ItineraryItem,
     LastDeparturePlan,
@@ -92,7 +95,8 @@ from app.models import (
 )
 from app.planner import DeparturePlanner, Router
 from app.services.kma_client import KmaApiError
-from app.services.odsay_client import OdsayRateLimitError, SubwayLastRun
+from app.services.odsay_client import OdsayRateLimitError, SubwayLastRun, SubwaySegment
+from app.services.seoul_subway_client import SeoulSubwayApiError
 
 KST = ZoneInfo("Asia/Seoul")
 
@@ -151,6 +155,17 @@ class WeatherSource(Protocol):
     ) -> list[dict]: ...
 
 
+class SeoulSubwaySource(Protocol):
+    """역명 → 서울 지하철 실시간 도착(첫-leg enrichment, ADR-035). 주입 없으면 실시간 미사용."""
+
+    async def realtime_arrivals(self, station_name: str) -> list[SubwayArrival]: ...
+
+
+# 첫-leg 실시간을 붙일 '임박' 창(분) — 출발이 지금부터 이 시간 안일 때만 실시간이 의미 있다.
+# 미래(예: 내일 2시) 질의엔 지금의 다음 열차가 무의미하므로 붙이지 않는다(배차평균 유지, ADR-035).
+_REALTIME_IMMINENT_MIN = 15
+
+
 def _now_kst() -> datetime:
     """현재 시각을 KST naive로(엔진 규약: naive=KST)."""
     return datetime.now(KST).replace(tzinfo=None)
@@ -167,6 +182,38 @@ def _as_naive_kst(dt: datetime) -> datetime:
     if dt.tzinfo is not None:
         dt = dt.astimezone(KST)
     return dt.replace(tzinfo=None)
+
+
+def _ceil_minutes(seconds: int | None) -> int | None:
+    """도착 예정 초 → 올림 분(대기 안내는 보수적으로 올림). 0·음수는 0, None은 None(ADR-035)."""
+    if seconds is None:
+        return None
+    return (seconds + 59) // 60 if seconds > 0 else 0
+
+
+def _first_subway_leg(route: RouteInput | None) -> RouteLeg | None:
+    """첫 대중교통 leg이 서울 실시간 대상(지하철·승차역명·경유역 있음)이면 그 leg, 아니면 None.
+
+    첫 탑승 leg이 버스면 None(v1은 지하철만 — 버스는 ws.bus.go.kr 복구 후, ADR-035). 도보 leg은
+    건너뛰고 첫 탑승 leg만 본다(환승 이후 leg은 실시간 대상 아님 — 도착 전 값이 바뀜).
+    """
+    if route is None:
+        return None
+    transit = next((lg for lg in route.legs if lg.kind in ("subway", "bus")), None)
+    if transit is None or transit.kind != "subway":
+        return None
+    if not transit.start_name or not transit.next_stations:
+        return None
+    return transit
+
+
+def _is_realtime_imminent(when: datetime, now: datetime) -> bool:
+    """출발(when)이 지금부터 임박 창(_REALTIME_IMMINENT_MIN) 안이면 True — 실시간이 의미 있는 구간.
+
+    미래(내일 2시 등) 질의엔 지금의 다음 열차가 무의미하므로 False → 배차평균 유지(ADR-035).
+    """
+    delta_min = (when - now).total_seconds() / 60
+    return -2 <= delta_min <= _REALTIME_IMMINENT_MIN
 
 
 def _subtract_busy(
@@ -248,12 +295,15 @@ class TripService:
         clock: Callable[[], datetime] = _now_kst,
         weather_budget_s: float = _HOTPATH_WEATHER_BUDGET_S,
         route_max_matrix_calls: int = _ROUTE_MAX_MATRIX_CALLS,
+        realtime: SeoulSubwaySource | None = None,
     ) -> None:
         self._geocoder = geocoder
         self._router = router
         self._weather = weather
         self._clock = clock
         self._weather_budget_s = weather_budget_s
+        # 서울 지하철 실시간 도착(첫-leg enrichment, ADR-035). 미주입이면 실시간 미사용(배차평균 유지).
+        self._realtime = realtime
         # 이동 계산/route option 조립은 공통 레이어에 위임(ADR-025 ⓗ) — router·시계를 공유한다.
         # 날씨 병렬·격리(return_exceptions)는 이동 계산이 아니라 여기(TripService) 몫으로 남긴다.
         self._planner = DeparturePlanner(router=router, clock=clock)
@@ -262,6 +312,60 @@ class TripService:
         # 지오코딩 메모이즈(ADR-003): query→MatchResult 프로세스 캐시. 다이벤트 중복 좌표 0콜.
         # 세션·사용자 상태 아님(좌표는 안정) → 무상태 위배 아님.
         self._geocode_cache: dict[str, MatchResult] = {}
+
+    async def _first_leg_realtime(self, leg: RouteLeg) -> FirstLegRealtime | None:
+        """첫 지하철 leg의 실시간 다음 열차 → FirstLegRealtime. 실패·무매칭이면 None(best-effort).
+
+        API 오류·timeout·예상 못한 예외는 모두 삼켜 None을 돌려준다 — 실시간은 부가 오버레이라
+        실패가 경로 계산을 무너뜨리면 안 된다(ADR-035 성공기준 #4). 우리 방향(방면역 ∈ 경유역)
+        열차가 없으면 None → 서비스가 배차평균으로 degrade.
+        """
+        assert self._realtime is not None and leg.start_name is not None
+        try:
+            arrivals = await self._realtime.realtime_arrivals(leg.start_name)
+        except SeoulSubwayApiError:
+            return None
+        except Exception:  # noqa: BLE001 — 실시간 부가 조회 실패가 도구 전체를 깨지 않게 격리
+            return None
+        trains = match_next_trains(leg.next_stations, arrivals)
+        if not trains:
+            return None
+        line = leg.label or "지하철"
+        following = _ceil_minutes(trains[1].wait_seconds) if len(trains) > 1 else None
+        return FirstLegRealtime(
+            boarding=leg.start_name,
+            line=line,
+            toward=trains[0].toward,
+            next_wait_minutes=_ceil_minutes(trains[0].wait_seconds),
+            next_message=trains[0].msg,
+            following_wait_minutes=following,
+            data_time=trains[0].data_time,
+            guidance=departure_guidance(trains, line_label=line, boarding=leg.start_name),
+        )
+
+    async def _with_first_leg_realtime(
+        self,
+        option: RouteOption | None,
+        chosen_route: RouteInput | None,
+        briefing: str | None,
+        when: datetime,
+        now: datetime,
+    ) -> tuple[RouteOption | None, str | None]:
+        """조건 충족 시 첫 지하철 leg 실시간을 option·briefing에 반영(원시 도착 나열이 아니라 출발
+        타이밍 문구, ADR-035). 실시간 미주입·비임박·비지하철·미매핑·실패면 원본 그대로.
+        """
+        if self._realtime is None or option is None or not _is_realtime_imminent(when, now):
+            return option, briefing
+        leg = _first_subway_leg(chosen_route)
+        if leg is None:
+            return option, briefing
+        rt = await self._first_leg_realtime(leg)
+        if rt is None:
+            return option, briefing
+        option = option.model_copy(update={"first_leg_realtime": rt})
+        if rt.guidance:
+            briefing = f"{briefing} {rt.guidance}" if briefing else rt.guidance
+        return option, briefing
 
     async def search_place(self, query: str) -> PlaceResult:
         """장소명으로 좌표 후보를 조회·순위화하고 단일특정 여부를 돌려준다."""
@@ -339,6 +443,19 @@ class TripService:
                 recommended=recommended,
                 weather=weather,
             )
+        # 추천 출발이 임박(지금 나가야 함)이면 첫 지하철 leg 실시간으로 출발 타이밍 보강(ADR-035).
+        dep_at = recommended.recommended_departure if recommended is not None else None
+        chosen = (
+            self._planner.recommended_route(routes, arrive, policy)
+            if self._realtime is not None
+            and dep_at is not None
+            and _is_realtime_imminent(dep_at, self._clock())
+            else None
+        )
+        if chosen is not None:
+            recommended, briefing = await self._with_first_leg_realtime(
+                recommended, chosen, briefing, dep_at, self._clock()
+            )
         return DeparturePlan(
             arrive_by=arrive,
             origin=origin_ref,
@@ -362,7 +479,8 @@ class TripService:
         depart_at 미지정이면 now 기준. 좌표 특정 못 한 장소는 unresolved(임의 선택 금지).
         추천 = 가장 이르게 도착하는 경로. 날씨는 추천 경로 도착시각 기준 순차 조회(실패 시 None).
         """
-        depart = _as_naive_kst(depart_at) if depart_at is not None else self._clock()
+        now = self._clock()
+        depart = _as_naive_kst(depart_at) if depart_at is not None else now
         o_match, d_match = await asyncio.gather(
             self._match_place(origin), self._match_place(destination)
         )
@@ -399,6 +517,17 @@ class TripService:
             )
             if recommended is not None
             else None
+        )
+        # 임박 출발이면 첫 지하철 leg 실시간 다음 열차로 출발 타이밍을 보강(서울, best-effort, ADR-035).
+        chosen = (
+            self._planner.recommended_forward_route(routes, depart, policy)
+            if self._realtime is not None
+            and recommended is not None
+            and _is_realtime_imminent(depart, now)
+            else None
+        )
+        recommended, briefing = await self._with_first_leg_realtime(
+            recommended, chosen, briefing, depart, now
         )
         return ArrivalPlan(
             depart_at=depart,
@@ -472,7 +601,7 @@ class TripService:
                         "막차 시한을 계산하지 않았어요. 지하철 전용 경로라면 계산해 드릴게요."
                     ),
                 )
-            constraints = await self._resolve_leg_constraints(ref_route, svc_date, day)
+            constraints, segments = await self._resolve_leg_constraints(ref_route, svc_date, day)
         except OdsayRateLimitError:
             return LastDeparturePlan(
                 resolution_status="rate_limited",
@@ -487,23 +616,9 @@ class TripService:
         result = compute_last_departure(constraints, buffer_total)
 
         deadline = _floor_minute(result.deadline)  # 사용자 노출 시한은 분 내림(늦게 보내지 않음)
-        infos = [
-            LegConstraintInfo(
-                leg_label=o.constraint.label,
-                boarding_point=o.constraint.boarding_point,
-                last_time=_floor_minute(o.constraint.last_time),
-                cumulative_min=o.constraint.cumulative_min,
-                latest_departure=_floor_minute(o.latest_departure),
-                source=o.constraint.source,
-                is_bottleneck=(idx == result.bottleneck_index),
-            )
-            for idx, o in enumerate(result.outcomes)
-        ]
-        bottleneck = (
-            constraints[result.bottleneck_index].label
-            if result.bottleneck_index is not None
-            else None
-        )
+        # 구간별 막차·병목은 segments(같은 응답, 추가 콜 0)로 표면화한다. 병목 = 환승 여유 최소 구간
+        # (약한 고리) — segments 없으면(구파싱 실패) 단일 제약으로 폴백(ADR-035).
+        infos, bottleneck = self._last_leg_infos(segments, result, constraints, svc_date)
         if deadline is None:
             resolution_status = "unresolved"
             departure_status: str | None = None
@@ -540,18 +655,21 @@ class TripService:
 
     async def _resolve_leg_constraints(
         self, ref_route: RouteInput, svc_date: date, day: int
-    ) -> list[LegConstraint]:
+    ) -> tuple[list[LegConstraint], tuple[SubwaySegment, ...]]:
         """지하철 전용 경로의 막차 제약 — subwayPathSchedule 단일 콜로만 해소한다(ADR-034).
 
         단일 콜은 환승 실시간표까지 ODsay가 반영해 전 구간의 실현 가능한 막차를 한 번에 준다.
         실패하면 미해소(last_time=None)로 두어 시한을 단정하지 않는다 — 역·방면 시간표 폴백은
         행선지(중간 종착) 미검증 근사라 쓰지 않는다(단정 금지). 호출부가 버스 포함 경로를 먼저
         걸러내므로 여기 도달하는 건 지하철 leg뿐이다.
+
+        (시한 계산용 단일 제약, 구간별 segments)를 함께 돌려준다 — segments는 환승역별 막차·병목
+        표면화용(같은 응답 재사용, 추가 콜 0, ADR-035). 딜라인은 여전히 첫 승차 막차 하나로 계산.
         """
         legs = ref_route.legs
         transit_idx = [i for i, lg in enumerate(legs) if lg.kind == "subway"]
         if not transit_idx:
-            return []
+            return [], ()
         first, last = legs[transit_idx[0]], legs[transit_idx[-1]]
         cum0 = sum(legs[j].section_time_min for j in range(transit_idx[0]))  # 승차 지점까지 누적
         label = first.label or "지하철"
@@ -568,7 +686,7 @@ class TripService:
                         cumulative_min=cum0,
                         source="subwayPathSchedule",
                     )
-                ]
+                ], run.segments
         # 단일 콜 실패 → 미해소(폴백 근사 없음). deadline=None으로 강등해 단정하지 않는다.
         return [
             LegConstraint(
@@ -578,7 +696,54 @@ class TripService:
                 cumulative_min=cum0,
                 source=None,
             )
+        ], ()
+
+    def _last_leg_infos(
+        self,
+        segments: tuple[SubwaySegment, ...],
+        result: LastDeparture,
+        constraints: list[LegConstraint],
+        svc_date: date,
+    ) -> tuple[list[LegConstraintInfo], str | None]:
+        """구간별 LegConstraintInfo + 병목 라벨. segments가 있으면 환승 여유 최소 구간이 병목
+        (약한 고리, ADR-035) — 각 환승역 막차를 표면화한다. 없으면(구파싱 실패·미해소) result 폴백.
+        """
+        if segments and result.deadline is not None:
+            slacks = [(i, s.slack_min) for i, s in enumerate(segments) if s.slack_min is not None]
+            bn_idx = min(slacks, key=lambda x: x[1])[0] if slacks else len(segments) - 1
+            infos = [
+                LegConstraintInfo(
+                    leg_label=s.line or "지하철",
+                    boarding_point=s.start_name,
+                    last_time=_floor_minute(parse_timetable_time(svc_date, s.board_time)),
+                    slack_min=s.slack_min,
+                    source="subwayPathSchedule",
+                    is_bottleneck=(i == bn_idx),
+                )
+                for i, s in enumerate(segments)
+            ]
+            bn = segments[bn_idx]
+            bottleneck = f"{bn.start_name} {bn.line}".strip() if bn.start_name else bn.line
+            return infos, bottleneck
+        # 폴백(segments 없음·미해소): 단일 제약 기반(기존 동작).
+        infos = [
+            LegConstraintInfo(
+                leg_label=o.constraint.label,
+                boarding_point=o.constraint.boarding_point,
+                last_time=_floor_minute(o.constraint.last_time),
+                cumulative_min=o.constraint.cumulative_min,
+                latest_departure=_floor_minute(o.latest_departure),
+                source=o.constraint.source,
+                is_bottleneck=(idx == result.bottleneck_index),
+            )
+            for idx, o in enumerate(result.outcomes)
         ]
+        bottleneck = (
+            constraints[result.bottleneck_index].label
+            if result.bottleneck_index is not None
+            else None
+        )
+        return infos, bottleneck
 
     def _last_route_option(
         self, ref_route: RouteInput, deadline: datetime | None

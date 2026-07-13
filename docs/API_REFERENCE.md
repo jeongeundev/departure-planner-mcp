@@ -20,7 +20,7 @@
 | **기상청** | 격자 변환만 **swap** 필요: `dfs_xy_conv(lat=y, lon=x)` | `service._safe_weather` |
 | **시간** | 전부 **KST(Asia/Seoul)**. 내부 계산은 **naive=KST**. 입력 datetime은 `_as_naive_kst`로 정규화, JSON 출력만 `+09:00` 오프셋 부여 | `models.KstDateTime`, `service._as_naive_kst` |
 | **인증 위치** | 카카오=**헤더** `Authorization: KakaoAK {키}` · ODsay=**쿼리** `apiKey` · 기상청=**쿼리** `serviceKey` | 각 client |
-| **환경변수** | `KAKAO_REST_KEY` · `ODSAY_API_KEY` · `KMA_SERVICE_KEY` (`.env`, 자동로드 없음) | `server.create_service` |
+| **환경변수** | `KAKAO_REST_KEY` · `ODSAY_API_KEY` · `KMA_SERVICE_KEY` (필수) + `SEOUL_SUBWAY_KEY`(선택, 지하철 첫-leg 실시간 ADR-035) (`.env`, 자동로드 없음) | `server.create_service` |
 
 재시도 공통(3종 동일): 4xx는 즉시 전파, **단 408·429·5xx·연결오류는 지수백오프 재시도**(`max_retries=3`, `backoff=0.5·2^n`).
 
@@ -363,6 +363,19 @@ RoutePlan {
 | `timing_summary` | str? | `"21:00 도착 - 이동 19분 - 여유 5분 = 20:36 출발"` |
 | `feasible` | bool | 출발 ≥ 현재인가 |
 | `note` | str? | 과거·심야·저빈도·배차 경고 |
+| `first_leg_realtime` | `FirstLegRealtime`? | 첫 지하철 leg 실시간 다음 열차(서울·임박 시만, ADR-035). 없으면 배차평균(degrade) |
+
+### `FirstLegRealtime` — 첫 승차 지하철 실시간(ADR-035, estimate_arrival·plan_departure 임박)
+| 필드 | 타입 | 의미 |
+|---|---|---|
+| `boarding` / `line` | str | 승차역 / 노선 라벨 |
+| `toward` | str? | 우리 방향 방면역(방향 매칭 키) |
+| `next_wait_minutes` | int? | 다음 열차까지(분, 올림) |
+| `next_message` | str? | 실시간 표시 메시지(`arvlMsg2`, 예 "전역 도착") |
+| `following_wait_minutes` | int? | 그다음 열차까지(놓쳤을 때 추가 대기) |
+| `data_time` | str? | 데이터 생성 시각(`recptnDt`, 실시간 시각 보존) |
+| `guidance` | str? | 출발 타이밍 조언 문구(원시 나열 아님) |
+> ⚠️ **실시간이라 호출마다 달라진다**(`data_time`에 기준 시각 보존). `estimated_arrival`(시간표)와 별개 오버레이 — 첫 leg만 실시간, 나머지는 배차평균.
 
 ### `WeatherInfo` — 예보 한 슬롯 (안내용, 가산 아님)
 | 필드 | 타입 | 의미 |
@@ -387,7 +400,7 @@ RoutePlan {
 §4-6·4-7·4-8의 응답 스키마 참조. 모두 `disclaimer` 포함(막차는 `LAST_TRAIN_DISCLAIMER` — 지하철 전용·공휴일 미반영 상시 고지).
 
 ### `LegConstraintInfo` — 막차 역산 구간별 내역
-`{ leg_label, boarding_point?, last_time?(분 내림), cumulative_min, latest_departure?(분 내림), source?, is_bottleneck }` — 어느 구간이 병목인지 설명(모든 분은 추적 가능).
+`{ leg_label, boarding_point?, last_time?(분 내림), cumulative_min, latest_departure?(분 내림), slack_min?, source?, is_bottleneck }` — **환승역별 막차를 낱개로** 표면화(예 "여의도 5호선 막차 00:28"). `slack_min` = 직전 구간 도착→이 열차까지 환승 여유(분); **최소인 구간이 병목**(약한 고리, ADR-035). subwayPathSchedule 응답의 구간별 시각을 추가 콜 없이 파싱.
 
 ### `RouteAlternative` — plan_route_schedule 대안 순서
 `{ visit_order: string[], total_travel_min: int|null, equivalent: bool }` — `equivalent=true`면 추천과 총 이동이 같은 동률(ADR-034 ⓖ).

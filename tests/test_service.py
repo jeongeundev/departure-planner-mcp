@@ -21,6 +21,7 @@ from app.services.odsay_client import (
     OdsayApiError,
     OdsayRateLimitError,
     SubwayLastRun,
+    SubwaySegment,
 )
 
 KMA_FIXTURE = json.loads(
@@ -111,10 +112,13 @@ def _service(
     weather_budget_s=None,
     route_max_matrix_calls=None,
     clock=None,
+    realtime=None,
 ):
     kwargs = {} if weather_budget_s is None else {"weather_budget_s": weather_budget_s}
     if route_max_matrix_calls is not None:
         kwargs["route_max_matrix_calls"] = route_max_matrix_calls
+    if realtime is not None:
+        kwargs["realtime"] = realtime
     svc = TripService(
         geocoder=geocoder or FakeGeocoder({}),
         router=router or FakeRouter([]),
@@ -1359,6 +1363,147 @@ async def test_estimate_arrival_does_not_fetch_weather():
     assert plan.status == "ok"
 
 
+# --- 첫-leg 지하철 실시간 enrichment (ADR-035) ---
+from app.engine.realtime import SubwayArrival  # noqa: E402
+
+# 강남→잠실 지하철(2호선) — 경유역으로 방향 매칭. estimate_arrival/plan_departure 실시간 대상.
+SUBWAY_RT = RouteInput(
+    mode="subway", total_time_min=19, walk_min=5, transfer_count=0,
+    first_station="강남", last_station="잠실",
+    path_summary="강남 -[수도권 2호선]- 잠실",
+    legs=(
+        RouteLeg(kind="walk", section_time_min=3),
+        RouteLeg(kind="subway", section_time_min=14, start_id=222, end_id=216, way_code=1,
+                 start_name="강남", label="수도권 2호선",
+                 next_stations=("역삼", "선릉", "삼성", "종합운동장", "잠실새내", "잠실")),
+        RouteLeg(kind="walk", section_time_min=2),
+    ),
+)
+BUS_FIRST = RouteInput(
+    mode="mixed", total_time_min=25, walk_min=6, transfer_count=1,
+    first_station="강남", last_station="잠실",
+    legs=(
+        RouteLeg(kind="walk", section_time_min=2),
+        RouteLeg(kind="bus", section_time_min=20, start_id=111, bus_ids=(1,), start_name="강남",
+                 label="버스 402"),
+    ),
+)
+
+
+class FakeSubway:
+    """역명→실시간 도착 목록. exc를 주면 raise(best-effort degrade 검증)."""
+
+    def __init__(self, by_station=None, exc=None):
+        self.by_station = by_station or {}
+        self.exc = exc
+        self.calls = []
+
+    async def realtime_arrivals(self, station_name):
+        self.calls.append(station_name)
+        if self.exc is not None:
+            raise self.exc
+        return self.by_station.get(station_name, [])
+
+
+def _sarr(toward, wait, msg="", line="1002"):
+    return SubwayArrival(line_id=line, toward=toward, headsign=f"성수행 - {toward}방면",
+                         terminal="성수", wait_seconds=wait, msg=msg,
+                         data_time="2026-06-29 20:00:00")
+
+
+JAMSIL = PlaceRef(name="잠실역", x=127.100, y=37.513)
+
+
+def _rt_service(routes, subway, *, clock=None):
+    return _service(
+        geocoder=FakeGeocoder({"강남역": [GANGNAM], "잠실역": [JAMSIL]}),
+        router=FakeRouter(routes),
+        realtime=subway,
+        clock=clock,
+    )
+
+
+async def test_estimate_arrival_attaches_first_leg_realtime():
+    # 임박(depart=now) + 첫 지하철 leg → 우리 방향(역삼방면) 다음 열차를 first_leg_realtime에 반영.
+    subway = FakeSubway({"강남": [_sarr("교대", 60), _sarr("역삼", 180, "3분 후"),
+                                  _sarr("역삼", 600, "10분 후")]})
+    plan = await _rt_service([SUBWAY_RT], subway).estimate_arrival("강남역", "잠실역")
+    assert subway.calls == ["강남"]  # 승차역으로 조회
+    rt = plan.recommended.first_leg_realtime
+    assert rt is not None
+    assert rt.boarding == "강남" and rt.toward == "역삼"  # 우리 방향(교대 아님)
+    assert rt.next_wait_minutes == 3 and rt.following_wait_minutes == 10
+    assert rt.data_time == "2026-06-29 20:00:00"  # 실시간 시각 보존
+    assert plan.briefing and "실시간" in plan.briefing  # 출발 타이밍 문구 병합
+
+
+async def test_estimate_arrival_realtime_skipped_when_future():
+    # depart_at이 먼 미래면 지금의 다음 열차가 무의미 → 실시간 미사용(배차평균 유지).
+    subway = FakeSubway({"강남": [_sarr("역삼", 180, "3분 후")]})
+    plan = await _rt_service([SUBWAY_RT], subway).estimate_arrival(
+        "강남역", "잠실역", depart_at=datetime(2026, 6, 29, 23, 0)  # 3시간 뒤
+    )
+    assert subway.calls == []  # 조회조차 안 함
+    assert plan.recommended.first_leg_realtime is None
+
+
+async def test_estimate_arrival_realtime_degrades_on_api_error():
+    # 실시간 API 실패는 경로 계산을 무너뜨리지 않는다(성공기준 #4) — 경로는 살고 실시간만 None.
+    subway = FakeSubway(exc=RuntimeError("boom"))
+    plan = await _rt_service([SUBWAY_RT], subway).estimate_arrival("강남역", "잠실역")
+    assert plan.recommended is not None  # 경로 살아있음
+    assert plan.recommended.first_leg_realtime is None
+    assert plan.status == "ok"
+
+
+async def test_estimate_arrival_realtime_degrades_when_no_direction_match():
+    # 우리 방향(경유역) 열차가 없으면(전부 반대) 실시간 미부착 — 근거 없는 단정 금지.
+    subway = FakeSubway({"강남": [_sarr("교대", 60), _sarr("서초", 120)]})
+    plan = await _rt_service([SUBWAY_RT], subway).estimate_arrival("강남역", "잠실역")
+    assert plan.recommended.first_leg_realtime is None
+
+
+async def test_estimate_arrival_realtime_skipped_for_bus_first_leg():
+    # 첫 탑승 leg이 버스면 v1은 실시간 미대상(지하철만) → 조회 안 함.
+    subway = FakeSubway({"강남": [_sarr("역삼", 180)]})
+    plan = await _rt_service([BUS_FIRST], subway).estimate_arrival("강남역", "잠실역")
+    assert subway.calls == []
+    assert plan.recommended.first_leg_realtime is None
+
+
+async def test_estimate_arrival_realtime_degrades_non_seoul_empty():
+    # 비서울 역명 등은 API가 빈 리스트(INFO-200) → 매칭 없음 → degrade(별도 지역 판정 불필요).
+    subway = FakeSubway({})  # 강남 조회 시 빈 리스트
+    plan = await _rt_service([SUBWAY_RT], subway).estimate_arrival("강남역", "잠실역")
+    assert subway.calls == ["강남"]
+    assert plan.recommended.first_leg_realtime is None
+
+
+async def test_estimate_arrival_no_realtime_source_unchanged():
+    # realtime 미주입이면 기존 동작 그대로(첫-leg 실시간 없음).
+    plan = await _arrival_service([SUBWAY_RT]).estimate_arrival("신정역", "신도림역")
+    assert plan.recommended.first_leg_realtime is None
+
+
+async def test_plan_departure_attaches_realtime_when_imminent():
+    # 추천 출발이 임박(지금 나가야)이면 plan_departure도 첫 지하철 실시간을 붙인다.
+    subway = FakeSubway({"강남": [_sarr("역삼", 120, "2분 후")]})
+    # arrive_by = now + 이동19 + 버퍼5 = 20:24 → 추천 출발 ≈ now(임박).
+    svc = _rt_service([SUBWAY_RT], subway)
+    plan = await svc.plan_departure("강남역", "잠실역", datetime(2026, 6, 29, 20, 24))
+    assert plan.recommended.first_leg_realtime is not None
+    assert plan.recommended.first_leg_realtime.next_wait_minutes == 2
+
+
+async def test_plan_departure_realtime_skipped_when_departure_far():
+    # 추천 출발이 한참 뒤(도착 목표가 밤)면 지금 실시간 무의미 → 미부착.
+    subway = FakeSubway({"강남": [_sarr("역삼", 120)]})
+    svc = _rt_service([SUBWAY_RT], subway)
+    plan = await svc.plan_departure("강남역", "잠실역", datetime(2026, 6, 29, 23, 30))
+    assert subway.calls == []
+    assert plan.recommended.first_leg_realtime is None
+
+
 # --- plan_last_departure (막차 역산) ---
 class FakeTimetableRouter(FakeRouter):
     """FakeRouter + 시간표 조회 3종(호출 기록). subway_run은 dict{(sid,eid):run} 또는 단일."""
@@ -1514,6 +1659,35 @@ SUBWAY_3LEG = RouteInput(
         RouteLeg(kind="walk", section_time_min=2),
     ),
 )
+
+
+async def test_last_departure_surfaces_per_transfer_bottleneck_by_slack():
+    # 구간별 막차 표면화 + 병목 = 환승 여유 최소(약한 고리, ADR-035). 강남→신정 실측 구조 재현.
+    router = FakeTimetableRouter(
+        [SUBWAY_ONLY],
+        subway_run=SubwayLastRun(
+            board_time="23:58:47", first_station="강남", last_station="신정",
+            segments=(
+                SubwaySegment(line="신분당선", start_name="강남", board_time="23:58:47",
+                              arrive_time="23:59:54", slack_min=None),
+                SubwaySegment(line="9호선", start_name="신논현", board_time="00:11:00",
+                              arrive_time="00:25:00", slack_min=8),
+                SubwaySegment(line="5호선", start_name="여의도", board_time="00:28:40",
+                              arrive_time="00:40:30", slack_min=2),
+            ),
+        ),
+    )
+    plan = await _last_service(router).plan_last_departure("강남역", "집")
+    assert plan.resolution_status == "resolved"
+    assert len(plan.constraints) == 3  # 각 환승역 막차가 낱개로 실림
+    # 병목 = 여유 최소 구간(여의도 5호선, slack 2) — 신논현(8)·강남(None) 아님
+    assert plan.bottleneck == "여의도 5호선"
+    bn = next(c for c in plan.constraints if c.is_bottleneck)
+    assert bn.leg_label == "5호선" and bn.boarding_point == "여의도" and bn.slack_min == 2
+    assert bn.last_time == datetime(2026, 6, 30, 0, 28)  # 여의도 5호선 막차(분 내림)
+    assert [c.is_bottleneck for c in plan.constraints] == [False, False, True]
+    # 각 구간 막차 시각·환승 여유 노출
+    assert [c.slack_min for c in plan.constraints] == [None, 8, 2]
 
 
 async def test_last_departure_two_transfers_single_call():

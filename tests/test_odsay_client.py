@@ -326,6 +326,21 @@ async def test_subway_path_schedule_returns_board_time():
     assert seen["SID"] == "519" and seen["EID"] == "234" and seen["MODE"] == "4" and seen["DAY"] == "1"
 
 
+async def test_subway_path_schedule_parses_segments():
+    # 구간별 막차·환승 여유 파싱(ADR-035) — fixture: 신정 5호선(00:40:50) → 까치산 환승 → 2호선(00:53:00).
+    async def handler(_):
+        return httpx.Response(200, json=SUBWAY_SCHED_FIXTURE)
+
+    run = await _client(handler).subway_path_schedule(519, 234, day=1, mode=4)
+    assert len(run.segments) == 2
+    s0, s1 = run.segments
+    assert s0.line == "5호선" and s0.start_name == "신정" and s0.board_time == "00:40:50"
+    assert s0.slack_min is None  # 첫 구간은 환승 여유 없음
+    assert s1.line == "2호선" and s1.start_name == "까치산" and s1.board_time == "00:53:00"
+    # 까치산 환승 준비 00:44:20 → 2호선 막차 00:53:00 = 여유 8분
+    assert s1.slack_min == 8
+
+
 async def test_subway_path_schedule_no_path_returns_none():
     async def handler(_):
         return httpx.Response(200, json={"error": {"code": "-98", "msg": "결과 없음"}})

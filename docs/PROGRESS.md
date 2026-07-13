@@ -5,7 +5,16 @@
 > 프로젝트 지침은 루트 `CLAUDE.md`. 문제 해결 서사·과거 실측 기록은 `docs/DEVLOG.md`.
 > 기능 업그레이드 후보(경쟁 공백 리서치)는 `docs/RESEARCH-features.md`.
 
-## ✅ 현재 상태 (2026-07-13 — ADR-034 제출 전 안정성 감사 반영·익명 읽기전용 8도구·새 세션은 여기부터)
+## ✅ 현재 상태 (2026-07-13 — ADR-035 지하철 첫-leg 실시간 구현·익명 읽기전용 8도구·새 세션은 여기부터)
+
+**최신(ADR-035, 2026-07-13)**: `estimate_arrival`·`plan_departure`에 **서울 지하철 첫-leg 실시간 대기 enrichment** 추가(새 도구 없음, 8도구 유지). 임박(≤15분)·서울 지하철 첫 leg일 때만 `realtimeStationArrival`로 다음 열차를 조회해 **출발 타이밍 문구**(`RouteOption.first_leg_realtime`)로 병합, 그 외/실패면 배차평균으로 graceful degrade. `SEOUL_SUBWAY_KEY`(선택 env). **394 tests green·ruff clean·playmcp JSON diff 0·실 API 스모크 PASS.** 방향 매칭=ODsay `passStopList` 방면역 규칙(외부 테이블 불요, 라이브 검증). **버스(막차 resolved + 실시간)는 `ws.bus.go.kr` 전역 장애로 Deferred** — 아래 게이트 기록.
+
+### 🚌 ADR-035 실측 게이트 결과 (2026-07-13, 라이브)
+- 🟢 **G3 ODsay↔서울 매핑 PASS**: ODsay가 버스 `startArsID`·`busLocalBlID`·cityCode=1000, 지하철 `passStopList`(경유역 순서) 직접 제공 → 매핑 계층 불요.
+- 🟢 **G4 지하철 실시간 PASS**: `realtimeStationArrival` 200·**10~89ms**·키 즉시 유효·서울 1~9호선+경전철+**코레일(경의중앙·수인분당)**+신분당 커버·필드완비(`barvlDt`·`recptnDt`). 방면역 방향매칭 라이브 검증. ⚠️ 일부 역명(예 신정) INFO-200 → degrade.
+- 🟢 **G5 상업이용 PASS**: 공공누리 제1유형(출처표시). 🟡 **G0 rate limit**: 개발 1,000/일·운영 증가.
+- ⚫ **G1 버스 막차 per-stop / G2 버스 실시간 BLOCKED**: `ws.bus.go.kr/api/rest` 전역 503(새벽·대낮 동일, **무키·공식샘플·브라우저 모두 503**, 응답헤더 백엔드 무가용 신호 → 서버 장애 확정, 우리 키/코드 무관). 🔲 **미완**: 서버 복구 후 버스 재프로브(G1 lastBusTm per-stop 여부 2정류소 비교·G2 커버리지/응답속도). per-stop 전제는 문서상 "정류소마다 다름" 시사이나 **라이브 미확정**.
+
 
 **배경**: 카카오 톡캘린더 API가 **사업자 등록(사업자등록번호)을 요구**해 write 불가로 판명 → 쓰기 2도구·OAuth AS·Supabase UserStore·Fernet·익명 discovery 게이트를 **전부 제거**하고 **익명 읽기 6도구**로 회귀(ADR-032). 이후 write 폐기로 약해진 사용자 스토리를 보완하려 **읽기 2도구를 추가**(ADR-033) → **익명 읽기 8도구**. 제출 전 안정성 감사로 계약·정확성·429 안정성을 정비(ADR-034).
 
@@ -22,7 +31,7 @@
 
 ### ⏭️ 다음 작업 — 재배포·재등록 (사용자 수동 단계)
 
-1. [ ] **KC 콘솔 env 정리** — 유지: `KAKAO_REST_KEY`·`ODSAY_API_KEY`·`KMA_SERVICE_KEY`. 제거: `MCP_ISSUER_URL` 외 auth 전부(OAuth client id/secret·JWT·Fernet(`MCP_TOKEN_CIPHER_KEY`)·redirect·`KAKAO_ADMIN_KEY`·`USERSTORE_DB_URL`). 구 코드도 `MCP_ISSUER_URL` 미설정 시 익명으로 뜨므로 push 전에 해도 안전(폴백 검증 겸함).
+1. [ ] **KC 콘솔 env 정리** — 유지: `KAKAO_REST_KEY`·`ODSAY_API_KEY`·`KMA_SERVICE_KEY` (+ 선택 `SEOUL_SUBWAY_KEY` — 설정 시 지하철 첫-leg 실시간, 미설정 시 배차평균 degrade, ADR-035). 제거: `MCP_ISSUER_URL` 외 auth 전부(OAuth client id/secret·JWT·Fernet(`MCP_TOKEN_CIPHER_KEY`)·redirect·`KAKAO_ADMIN_KEY`·`USERSTORE_DB_URL`). 구 코드도 `MCP_ISSUER_URL` 미설정 시 익명으로 뜨므로 push 전에 해도 안전(폴백 검증 겸함).
 2. [ ] **push → KC rebuild** — `git push origin feat/anon-discovery-gate`.
 3. [ ] **라이브 검증** — `GET /health` 200 / MCP Inspector `tools/list` 무인증·정확히 8도구 / `/.well-known/oauth-authorization-server` 404 / `tools/call`(`search_place`·`plan_departure`(ODsay IP 허용목록 유효 확인)·`get_weather`·`estimate_arrival`·`plan_last_departure`(막차 시한·병목 구간)).
 4. [ ] **PlayMCP 재등록**(mcpId `65773741535198597`) — 기존 항목 수정 우선(인증 OAuth→없음, authorize/token URL 제거). 콘솔이 인증 방식 전환을 막으면 삭제 후 신규 등록. '정보 불러오기'가 `tools/list` 자동 조회 → 8도구 반영 확인 → 임시 등록 → AI 채팅 시나리오(단일 출발 / 정방향 도착 / 막차 역산 / events 직행 / 일정 없이 요청→`need_events` 재질의 왕복 / 동선 추천) → 심사 제출.

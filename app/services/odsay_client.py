@@ -27,12 +27,32 @@ _PATH_MODE = {1: RouteMode.SUBWAY, 2: RouteMode.BUS, 3: RouteMode.MIXED}
 
 
 @dataclass(frozen=True)
+class SubwaySegment:
+    """막차 경로의 지하철 구간 1개(subPath) — 그 구간 승차 막차·도착·환승 여유(ADR-035).
+
+    board_time = 이 구간을 타는 막차 출발(예 여의도 5호선 00:28:40). slack_min = 직전 구간
+    도착 후 이 열차까지의 여유(첫 구간은 None) — 최소인 구간이 병목(약한 고리).
+    """
+
+    line: str | None  # laneName "5호선"
+    start_name: str | None
+    board_time: str  # departureTime "00:28:40"
+    arrive_time: str | None  # arrivalTime
+    slack_min: int | None  # 환승 여유(분, 첫 구간 None)
+
+
+@dataclass(frozen=True)
 class SubwayLastRun:
-    """subwayPathSchedule(MODE=4) 결과 — 첫 승차역 막차 출발시각(원문 문자열, 자정 넘김 미정규화)."""
+    """subwayPathSchedule(MODE=4) 결과 — 첫 승차역 막차 출발시각(원문 문자열, 자정 넘김 미정규화).
+
+    segments = 구간별 승차 막차 내역(환승역별 막차 표면화·병목 판정용, ADR-035). ODsay가 전
+    구간을 한 응답으로 주므로 추가 콜 없이 파싱한다. 비어 있으면(구파싱 실패) 단일 시각만 사용.
+    """
 
     board_time: str  # info.departureTime — SID에서 막차 타는 시각 "00:40:50"
     first_station: str | None
     last_station: str | None
+    segments: tuple[SubwaySegment, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -154,6 +174,7 @@ class OdsayClient:
             board_time=board,
             first_station=info.get("firstStartStationName"),
             last_station=info.get("lastEndStationName"),
+            segments=_parse_segments(paths[0].get("subPath") or []),
         )
 
     async def search_subway_schedule(
@@ -243,6 +264,52 @@ class OdsayClient:
         raise AssertionError("unreachable")
 
 
+def _hhmmss_to_sec(t: str | None) -> int | None:
+    """"HH:MM:SS"/"HH:MM" → 자정 기준 초. 파싱 실패 None."""
+    if not t:
+        return None
+    parts = t.split(":")
+    try:
+        h, m = int(parts[0]), int(parts[1])
+        s = int(parts[2]) if len(parts) > 2 else 0
+    except ValueError:
+        return None
+    return h * 3600 + m * 60 + s
+
+
+def _slack_min(ready: str | None, board: str | None) -> int | None:
+    """환승 준비(직전 도착) → 승차 막차까지 여유(분, 내림). 자정 넘김(음수) 보정. 실패 None."""
+    a, b = _hhmmss_to_sec(ready), _hhmmss_to_sec(board)
+    if a is None or b is None:
+        return None
+    diff = b - a
+    if diff < 0:
+        diff += 24 * 3600  # 23:59 → 00:11 같은 자정 넘김
+    return diff // 60
+
+
+def _parse_segments(subpaths: list[dict]) -> tuple[SubwaySegment, ...]:
+    """막차 subPath → 지하철 구간별 (노선·승차역·막차·도착·환승 여유). 지하철 leg(laneName)만,
+    환승/도보(laneName 없음)의 arrivalTime을 다음 구간 여유 계산의 준비 시각으로 쓴다(ADR-035)."""
+    segs: list[SubwaySegment] = []
+    prev_ready: str | None = None  # 직전 환승 도착(승차 준비) 시각
+    for sp in subpaths:
+        if sp.get("laneName"):  # 지하철 구간
+            board = sp.get("departureTime")
+            segs.append(
+                SubwaySegment(
+                    line=sp.get("laneName"),
+                    start_name=sp.get("startName"),
+                    board_time=board,
+                    arrive_time=sp.get("arrivalTime"),
+                    slack_min=_slack_min(prev_ready, board) if prev_ready else None,
+                )
+            )
+        else:  # 환승/도보 — 도착 시각이 다음 승차 준비 시각
+            prev_ready = sp.get("arrivalTime")
+    return tuple(segs)
+
+
 def _to_route(path: dict) -> RouteInput:
     """ODsay path 후보 → RouteInput(정규화). 도보는 subPath 합산, 환승은 탑승수-1."""
     info = path["info"]
@@ -280,6 +347,9 @@ def _to_leg(sp: dict) -> RouteLeg:
         return RouteLeg(kind="walk", section_time_min=section)
     lanes = sp.get("lane") or []
     bus_ids = tuple(int(o["busID"]) for o in lanes if o.get("busID") is not None)
+    # 승차역 이후 경유역(passStopList 순서에서 첫 역=승차역 제외) — 지하철 실시간 방향 매칭용(ADR-035).
+    stations = (sp.get("passStopList") or {}).get("stations") or []
+    next_stations = tuple(s.get("stationName") for s in stations[1:] if s.get("stationName"))
     return RouteLeg(
         kind=kind,
         section_time_min=section,
@@ -290,6 +360,7 @@ def _to_leg(sp: dict) -> RouteLeg:
         start_name=sp.get("startName"),
         end_name=sp.get("endName"),
         label=_leg_label(sp),
+        next_stations=next_stations,
     )
 
 

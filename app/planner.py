@@ -120,6 +120,28 @@ class DeparturePlanner:
                 alternatives.append(option)
         return recommended, alternatives
 
+    def recommended_route(
+        self, routes: list[RouteInput], arrive_by: datetime, policy: BufferPolicy | None
+    ) -> RouteInput | None:
+        """plan_routes가 추천으로 고른 RouteInput을 돌려준다(첫-leg 실시간 enrichment용). 없으면 None.
+
+        plan_routes와 같은 순수 엔진(큐레이션·순위·recommend)을 재적용해 승자 route를 식별한다 —
+        RouteOption엔 leg 정보가 없어 실시간 조회에 필요한 첫 지하철 leg를 여기서 되찾는다.
+        """
+        curated = curate_routes(arrive_by, routes)
+        ranked = rank_routes(self._clock(), arrive_by, [r for r, _ in curated], policy)
+        best = recommend(ranked)
+        return best.route if best else None
+
+    def recommended_forward_route(
+        self, routes: list[RouteInput], depart_at: datetime, policy: BufferPolicy | None
+    ) -> RouteInput | None:
+        """plan_routes_forward가 추천으로 고른 RouteInput(정방향). 없으면 None."""
+        curated = curate_routes(depart_at, routes)
+        ranked = rank_routes_forward(depart_at, [r for r, _ in curated], policy)
+        best = recommend_forward(ranked)
+        return best.route if best else None
+
     async def leg_route(
         self, frm: PlaceRef | None, to: PlaceRef | None, arrive_by: datetime
     ) -> RouteInput | None:

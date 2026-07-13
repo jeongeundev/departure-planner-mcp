@@ -107,6 +107,25 @@ class WeatherResult(BaseModel):
     disclaimer: str = DISCLAIMER
 
 
+class FirstLegRealtime(BaseModel):
+    """첫 승차 지하철 leg의 실시간 다음 열차(서울, ADR-035). estimated_arrival(시간표)과 별개 오버레이.
+
+    ⚠️ 이 값은 실시간이라 호출마다 달라진다(멱등 아님) — data_time에 조회 기준 시각을 보존한다.
+    원시 도착 나열이 아니라 '지금 나갈지' 출발 타이밍 판단(guidance)에 쓰라고 싣는다. 서울 지하철
+    첫 leg가 임박(depart≈now)일 때만 채워지며, 비서울·미매핑·API 실패면 None(배차평균으로 degrade).
+    """
+
+    boarding: str  # 승차역
+    line: str  # 노선 라벨(예: "수도권 2호선")
+    toward: str | None = None  # 우리 방향 방면역
+    next_wait_minutes: int | None = None  # 다음 열차까지(분, 보수적 올림)
+    next_message: str | None = None  # 실시간 표시 메시지(arvlMsg2)
+    following_wait_minutes: int | None = None  # 그다음 열차까지(놓쳤을 때 추가 대기)
+    data_time: str | None = None  # recptnDt 데이터 생성 시각(실시간 시각 보존)
+    guidance: str | None = None  # 출발 타이밍 조언 문구
+    source: str = "서울 실시간 지하철 도착"
+
+
 class RouteOption(BaseModel):
     """경로 후보 1개 + 역산 결과. buffer_breakdown으로 모든 여유 분(分)을 설명."""
 
@@ -128,6 +147,8 @@ class RouteOption(BaseModel):
     note: str | None = None  # 심야·저빈도 경고 등
     # 대중교통 leg별 배차간격(분, ODsay intervalTime 유래) — 조언 근거용(버퍼 계산엔 미사용).
     transit_intervals: tuple[int, ...] = ()
+    # 첫 승차 지하철 leg의 실시간 다음 열차(서울·임박 시만, ADR-035). 없으면 배차평균 기준(degrade).
+    first_leg_realtime: FirstLegRealtime | None = None
 
 
 class ArrivalPlan(BaseModel):
@@ -160,6 +181,7 @@ class LegConstraintInfo(BaseModel):
     last_time: KstDateTime | None = None  # 이 구간 승차 지점의 막차 시각(분 내림)
     cumulative_min: int = 0  # 출발지→승차지점 누적 소요
     latest_departure: KstDateTime | None = None  # 막차 − 누적(이 구간 기준 최종 출발, 분 내림)
+    slack_min: int | None = None  # 직전 구간 도착→이 열차까지 환승 여유(분). 최소가 병목(ADR-035)
     source: str | None = None  # 막차 시각 출처 API
     is_bottleneck: bool = False
 
