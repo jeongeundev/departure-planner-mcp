@@ -113,12 +113,15 @@ def _service(
     route_max_matrix_calls=None,
     clock=None,
     realtime=None,
+    bus=None,
 ):
     kwargs = {} if weather_budget_s is None else {"weather_budget_s": weather_budget_s}
     if route_max_matrix_calls is not None:
         kwargs["route_max_matrix_calls"] = route_max_matrix_calls
     if realtime is not None:
         kwargs["realtime"] = realtime
+    if bus is not None:
+        kwargs["bus"] = bus
     svc = TripService(
         geocoder=geocoder or FakeGeocoder({}),
         router=router or FakeRouter([]),
@@ -1561,10 +1564,11 @@ MIXED_ROUTE = RouteInput(
 )
 
 
-def _last_service(router):
+def _last_service(router, *, bus=None):
     return _service(
         geocoder=FakeGeocoder({"강남역": [GANGNAM], "집": [HOME]}),
         router=router,
+        bus=bus,
     )
 
 
@@ -1596,6 +1600,122 @@ async def test_last_departure_bus_route_unsupported():
     assert router.subway_calls == [] and router.bus_calls == []  # 조기 반환 — 시간표 조회 없음
     assert "버스" in plan.message
     assert plan.route is not None  # 참조 경로는 실어 준다(사용자에게 경로는 보임)
+
+
+# --- plan_last_departure 서울 버스 (혼합/버스-only resolved, ADR-035) ---
+from app.engine.last_train import BusRouteStop  # noqa: E402
+from app.services.seoul_bus_client import SeoulBusApiError  # noqa: E402
+
+
+class FakeBusSource:
+    """서울 버스 막차/실시간 페이크. stops={busRouteId:[BusRouteStop]}, fail이면 API 오류."""
+
+    def __init__(self, *, stops=None, arrivals=None, fail=False):
+        self._stops = stops or {}
+        self._arrivals = arrivals or {}
+        self.fail = fail
+        self.route_calls = []
+        self.arr_calls = []
+
+    async def route_stops(self, bus_route_id):
+        self.route_calls.append(bus_route_id)
+        if self.fail:
+            raise SeoulBusApiError("boom")
+        return self._stops.get(bus_route_id, [])
+
+    async def stop_arrivals(self, ars_id):
+        self.arr_calls.append(ars_id)
+        if self.fail:
+            raise SeoulBusApiError("boom")
+        return self._arrivals.get(ars_id, [])
+
+
+def _seoul_bus_leg(**over):
+    base = dict(
+        kind="bus", section_time_min=15, start_id=111, end_id=222, bus_ids=(1050,),
+        start_name="신도림역", label="버스 402",
+        bus_local_bl_id="100100402", start_ars_id="17001", bus_city_code=1000,
+    )
+    base.update(over)
+    return RouteLeg(**base)
+
+
+def _bus_stops(route_id, ars, last):
+    return {route_id: [BusRouteStop(seq=5, ars_id=ars, st_id="100000001",
+                                    station_name="정류소", last_time=last, first_time="05:00")]}
+
+
+SEOUL_MIXED = RouteInput(
+    mode="mixed", total_time_min=30, walk_min=5, transfer_count=1,
+    first_station="신정", last_station="집",
+    legs=(
+        RouteLeg(kind="walk", section_time_min=3),
+        RouteLeg(kind="subway", section_time_min=10, start_id=519, end_id=234, way_code=1,
+                 start_name="신정", label="5호선"),
+        RouteLeg(kind="walk", section_time_min=2),
+        _seoul_bus_leg(),
+    ),
+)
+
+SEOUL_BUS_ONLY = RouteInput(
+    mode="bus", total_time_min=23, walk_min=3, transfer_count=0,
+    first_station="강남", last_station="집",
+    legs=(
+        RouteLeg(kind="walk", section_time_min=2),
+        _seoul_bus_leg(section_time_min=20, start_name="강남역", label="버스 640",
+                       bus_local_bl_id="100100640", start_ars_id="23001"),
+        RouteLeg(kind="walk", section_time_min=1),
+    ),
+)
+
+
+async def test_last_departure_mixed_seoul_bus_resolved():
+    # 혼합(지하철+서울버스): 각 leg 막차 조립 → min-역산. 버스가 병목이면 버스 leg가 병목.
+    router = FakeTimetableRouter(
+        [SEOUL_MIXED],
+        subway_run=SubwayLastRun(board_time="24:20", first_station="신정", last_station="집"),
+    )
+    bus = FakeBusSource(stops=_bus_stops("100100402", "17001", "23:50"))
+    plan = await _last_service(router, bus=bus).plan_last_departure("강남역", "집")
+    assert plan.resolution_status == "resolved"
+    # 지하철 막차 00:20(익일)−누적3=00:17 / 버스 막차 23:50−누적15=23:35 → min=버스 23:35 −버퍼5 = 23:30
+    assert plan.depart_deadline == datetime(2026, 6, 29, 23, 30)
+    assert plan.bottleneck == "버스 402"
+    assert router.subway_calls[0][:2] == (519, 234)  # 지하철 leg per-leg 조회
+    assert bus.route_calls == ["100100402"]  # 버스 노선 정류소 조회
+
+
+async def test_last_departure_bus_only_seoul_resolved():
+    router = FakeTimetableRouter([SEOUL_BUS_ONLY])
+    bus = FakeBusSource(stops=_bus_stops("100100640", "23001", "23:40"))
+    plan = await _last_service(router, bus=bus).plan_last_departure("강남역", "집")
+    assert plan.resolution_status == "resolved"
+    # 버스 막차 23:40 − 누적2(도보) − 버퍼5 = 23:33
+    assert plan.depart_deadline == datetime(2026, 6, 29, 23, 33)
+    assert plan.bottleneck == "버스 640"
+    assert router.subway_calls == []  # 지하철 leg 없음
+
+
+async def test_last_departure_non_seoul_bus_unsupported():
+    # 비서울 버스(busCityCode≠1000)는 정류소별 막차 데이터가 없어 unsupported(ADR-034 보존).
+    gyeonggi = RouteInput(
+        mode="bus", total_time_min=23, walk_min=3, transfer_count=0,
+        legs=(RouteLeg(kind="walk", section_time_min=2),
+              _seoul_bus_leg(bus_city_code=2000, start_name="수원역", label="버스 3000"),
+              RouteLeg(kind="walk", section_time_min=1)),
+    )
+    bus = FakeBusSource(stops=_bus_stops("100100402", "17001", "23:50"))
+    plan = await _last_service(FakeTimetableRouter([gyeonggi]), bus=bus).plan_last_departure("강남역", "집")
+    assert plan.resolution_status == "unsupported"
+    assert bus.route_calls == []  # 조기 반환 — 조회 없음
+
+
+async def test_last_departure_seoul_bus_api_failure_unresolved():
+    # 버스 소스는 있으나 API 실패 → 그 leg 막차 미상 → deadline=None(unresolved, 단정 금지).
+    bus = FakeBusSource(fail=True)
+    plan = await _last_service(FakeTimetableRouter([SEOUL_BUS_ONLY]), bus=bus).plan_last_departure("강남역", "집")
+    assert plan.resolution_status == "unresolved"
+    assert plan.depart_deadline is None
 
 
 async def test_last_departure_unresolved_leg_forces_none():

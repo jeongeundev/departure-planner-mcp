@@ -97,6 +97,7 @@ from app.models import (
 from app.planner import DeparturePlanner, Router
 from app.services.kma_client import KmaApiError
 from app.services.odsay_client import OdsayRateLimitError, SubwayLastRun, SubwaySegment
+from app.services.seoul_bus_client import SeoulBusApiError
 from app.services.seoul_subway_client import SeoulSubwayApiError
 
 KST = ZoneInfo("Asia/Seoul")
@@ -186,6 +187,12 @@ def _floor_minute(dt: datetime | None) -> datetime | None:
     """사용자 노출 시각을 분 단위 내림(초·마이크로초=0). 막차 시한은 사용자를 늦게 보내지 않도록
     반올림·올림이 아니라 반드시 내림한다(ADR-034). None은 그대로 통과."""
     return dt.replace(second=0, microsecond=0) if dt is not None else None
+
+
+def _seoul_bus_mappable(leg: RouteLeg) -> bool:
+    """서울 버스 leg를 정류소별 막차(getStaionByRoute)로 조회 가능한가 — 서울(city=1000)이고
+    busLocalBlID(=busRouteId)·startArsID(=arsId)가 다 있어야 한다. 아니면 unsupported(ADR-035)."""
+    return leg.bus_city_code == 1000 and bool(leg.bus_local_bl_id) and bool(leg.start_ars_id)
 
 
 def _as_naive_kst(dt: datetime) -> datetime:
@@ -558,12 +565,13 @@ class TripService:
         destination: str,
         buffer_minutes: int | None = None,
     ) -> LastDeparturePlan:
-        """막차 역산(지하철 전용) — 막차 안 끊기고 가려면 언제까지 출발? min_i(막차_i − 누적_i) − 버퍼.
+        """막차 역산 — 막차 안 끊기고 가려면 언제까지 출발? min_i(막차_i − 누적_i) − 버퍼.
 
-        지하철 전 구간을 subwayPathSchedule 단일 콜로 해소하면 resolution_status=resolved. 버스가
-        포함되면 정류장별 막차 데이터가 없어 unsupported(단정 금지, ADR-034). 시간표 미해소면
-        unresolved. 출발 가능 여부는 departure_status/can_depart_now로 분리한다. 노출 시각은 분 내림.
-        공휴일은 요일로만 매핑(미반영).
+        지하철 전용은 subwayPathSchedule 단일 콜로 해소. 서울 버스 포함(혼합/버스-only)은 leg별
+        막차(버스=getStaionByRoute 정류소 lastTm·지하철=subwayPathSchedule)를 조립해 resolved
+        (ADR-035). 서울 밖·미매핑 버스, 버스 키 미설정이면 정류장별 막차 데이터가 없어 unsupported
+        (단정 금지, ADR-034). 시간표 미해소면 unresolved. 출발 가능 여부는 departure_status/
+        can_depart_now로 분리한다. 노출 시각은 분 내림. 공휴일은 요일로만 매핑(미반영).
         """
         o_match, d_match = await asyncio.gather(
             self._match_place(origin), self._match_place(destination)
@@ -602,8 +610,10 @@ class TripService:
                     message="집으로 가는 대중교통 경로를 찾지 못했어요. 출발지·도착지를 확인해 주세요.",
                 )
             ref_route = curated[0][0]  # fastest 대표 1개(v1 — 콜 절제)
-            # 버스 포함 경로: 정류장별 버스 막차 데이터가 없어 시한을 단정하지 않는다(ADR-034).
-            if any(lg.kind == "bus" for lg in ref_route.legs):
+            bus_legs = [lg for lg in ref_route.legs if lg.kind == "bus"]
+            # 서울 버스만 정류소별 막차(getStaionByRoute)로 resolved 확장(ADR-035). 버스 소스 미주입·
+            # 비서울(city≠1000)·미매핑이면 정류장별 막차 데이터가 없어 unsupported(단정 안 함, ADR-034).
+            if bus_legs and (self._bus is None or not all(_seoul_bus_mappable(lg) for lg in bus_legs)):
                 return LastDeparturePlan(
                     resolution_status="unsupported",
                     origin=origin_ref,
@@ -611,11 +621,14 @@ class TripService:
                     route=self._last_route_option(ref_route, None),
                     day_type=day_type,
                     message=(
-                        "이 경로는 버스 구간을 포함해요. 정류장별 버스 막차 시각은 제공되지 않아 "
-                        "막차 시한을 계산하지 않았어요. 지하철 전용 경로라면 계산해 드릴게요."
+                        "이 경로의 버스 구간은 정류장별 막차 시각을 제공하지 못했어요(서울 버스·지하철만 "
+                        "지원). 막차 시한을 계산하지 않았어요. 서울 버스·지하철 경로라면 계산해 드릴게요."
                     ),
                 )
-            constraints, segments = await self._resolve_leg_constraints(ref_route, svc_date, day)
+            if bus_legs:  # 서울 버스 포함(혼합/버스-only) — leg별 막차 조립(ADR-035)
+                constraints, segments = await self._resolve_leg_constraints_mixed(ref_route, svc_date, day)
+            else:  # 지하철 전용 — 단일 subwayPathSchedule(환승 실시간표 반영, 콜 절제)
+                constraints, segments = await self._resolve_leg_constraints(ref_route, svc_date, day)
         except OdsayRateLimitError:
             return LastDeparturePlan(
                 resolution_status="rate_limited",
@@ -711,6 +724,64 @@ class TripService:
                 source=None,
             )
         ], ()
+
+    async def _resolve_leg_constraints_mixed(
+        self, ref_route: RouteInput, svc_date: date, day: int
+    ) -> tuple[list[LegConstraint], tuple[SubwaySegment, ...]]:
+        """혼합(서울버스+지하철) 경로 — transit leg별 막차 제약을 조립한다(ADR-035).
+
+        각 지하철 leg=subwayPathSchedule(leg 승하차 ID), 각 버스 leg=getStaionByRoute의 승차 정류소
+        lastTm. min-역산은 leg-agnostic 엔진(compute_last_departure)이 한다. 조회는 병렬(gather).
+        segments=()라 표면화는 per-leg fallback(_last_leg_infos)이 맡는다. 한 leg라도 조회 실패·미상이면
+        그 last_time=None → deadline None(단정 금지, ADR-034). 호출부가 비서울·미매핑 버스를 미리
+        unsupported로 걸러내므로 여기 버스는 서울·매핑된 것뿐이다.
+        """
+        legs = ref_route.legs
+        transit: list[RouteLeg] = []
+        cums: list[int] = []
+        running = 0
+        for lg in legs:
+            if lg.kind in ("subway", "bus"):
+                transit.append(lg)
+                cums.append(running)  # 이 leg 승차까지 누적(도보·앞 leg 포함)
+            running += lg.section_time_min
+        last_times = await asyncio.gather(
+            *(self._leg_last_time(lg, day, svc_date) for lg in transit)
+        )
+        constraints = [
+            LegConstraint(
+                label=lg.label or ("버스" if lg.kind == "bus" else "지하철"),
+                boarding_point=lg.start_name,
+                last_time=lt,
+                cumulative_min=cum,
+                source=("getStaionByRoute" if lg.kind == "bus" else "subwayPathSchedule"),
+            )
+            for lg, cum, lt in zip(transit, cums, last_times)
+        ]
+        return constraints, ()
+
+    async def _leg_last_time(
+        self, leg: RouteLeg, day: int, svc_date: date
+    ) -> datetime | None:
+        """한 transit leg 승차 지점의 막차 시각(KST naive). 미상이면 None(단정 금지)."""
+        if leg.kind == "bus":
+            return await self._bus_leg_last_time(leg, svc_date)
+        if leg.start_id is None or leg.end_id is None:
+            return None
+        run = await self._router.subway_path_schedule(leg.start_id, leg.end_id, day=day, mode=4)
+        return parse_timetable_time(svc_date, run.board_time) if run is not None else None
+
+    async def _bus_leg_last_time(self, leg: RouteLeg, svc_date: date) -> datetime | None:
+        """서울 버스 leg 승차 정류소(startArsID)의 막차 시각. API 실패·미상이면 None(best-effort)."""
+        assert self._bus is not None and leg.bus_local_bl_id is not None
+        try:
+            stops = await self._bus.route_stops(leg.bus_local_bl_id)
+        except SeoulBusApiError:
+            return None
+        stop = next((s for s in stops if s.ars_id == leg.start_ars_id), None)
+        if stop is None or stop.last_time is None:
+            return None
+        return parse_timetable_time(svc_date, stop.last_time)
 
     def _last_leg_infos(
         self,
