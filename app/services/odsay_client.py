@@ -350,6 +350,9 @@ def _to_leg(sp: dict) -> RouteLeg:
     # 승차역 이후 경유역(passStopList 순서에서 첫 역=승차역 제외) — 지하철 실시간 방향 매칭용(ADR-035).
     stations = (sp.get("passStopList") or {}).get("stations") or []
     next_stations = tuple(s.get("stationName") for s in stations[1:] if s.get("stationName"))
+    # 서울 버스 막차/실시간용 BIS ID(ADR-035) — 버스 leg만. 대표(첫) lane의 busLocalBlID·busCityCode +
+    # subPath의 승차정류소 arsID/localStationID. ODsay가 그대로 BIS 식별자라 변환 없음.
+    lane0 = lanes[0] if lanes else {}
     return RouteLeg(
         kind=kind,
         section_time_min=section,
@@ -357,6 +360,10 @@ def _to_leg(sp: dict) -> RouteLeg:
         end_id=sp.get("endID"),
         way_code=sp.get("wayCode"),
         bus_ids=bus_ids,
+        bus_local_bl_id=lane0.get("busLocalBlID") if kind == "bus" else None,
+        start_ars_id=sp.get("startArsID") if kind == "bus" else None,
+        start_local_station_id=sp.get("startLocalStationID") if kind == "bus" else None,
+        bus_city_code=lane0.get("busCityCode") if kind == "bus" else None,
         start_name=sp.get("startName"),
         end_name=sp.get("endName"),
         label=_leg_label(sp),

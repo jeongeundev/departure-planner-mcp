@@ -47,6 +47,7 @@ from app.engine.last_train import (
     SATURDAY,
     SUNDAY_HOLIDAY,
     WEEKDAY,
+    BusRouteStop,
     LastDeparture,
     LegConstraint,
     compute_last_departure,
@@ -54,7 +55,7 @@ from app.engine.last_train import (
     parse_timetable_time,
     service_date,
 )
-from app.engine.realtime import SubwayArrival, departure_guidance, match_next_trains
+from app.engine.realtime import BusArrival, SubwayArrival, departure_guidance, match_next_trains
 from app.engine.schedule import RouteInput, RouteLeg, curate_routes
 from app.engine.routing import (
     END,
@@ -159,6 +160,16 @@ class SeoulSubwaySource(Protocol):
     """역명 → 서울 지하철 실시간 도착(첫-leg enrichment, ADR-035). 주입 없으면 실시간 미사용."""
 
     async def realtime_arrivals(self, station_name: str) -> list[SubwayArrival]: ...
+
+
+class SeoulBusSource(Protocol):
+    """서울 버스 막차(route_stops)·실시간(stop_arrivals) 소스(ADR-035). 주입 없으면 버스 미지원.
+
+    ODsay 버스 leg의 busLocalBlID→busRouteId, startArsID→arsId를 그대로 넣는다(변환 없음).
+    """
+
+    async def route_stops(self, bus_route_id: str) -> list[BusRouteStop]: ...
+    async def stop_arrivals(self, ars_id: str) -> list[BusArrival]: ...
 
 
 # 첫-leg 실시간을 붙일 '임박' 창(분) — 출발이 지금부터 이 시간 안일 때만 실시간이 의미 있다.
@@ -296,6 +307,7 @@ class TripService:
         weather_budget_s: float = _HOTPATH_WEATHER_BUDGET_S,
         route_max_matrix_calls: int = _ROUTE_MAX_MATRIX_CALLS,
         realtime: SeoulSubwaySource | None = None,
+        bus: SeoulBusSource | None = None,
     ) -> None:
         self._geocoder = geocoder
         self._router = router
@@ -304,6 +316,8 @@ class TripService:
         self._weather_budget_s = weather_budget_s
         # 서울 지하철 실시간 도착(첫-leg enrichment, ADR-035). 미주입이면 실시간 미사용(배차평균 유지).
         self._realtime = realtime
+        # 서울 버스 막차/실시간(ADR-035). 미주입이면 버스 막차=unsupported·버스 첫-leg 실시간 미사용.
+        self._bus = bus
         # 이동 계산/route option 조립은 공통 레이어에 위임(ADR-025 ⓗ) — router·시계를 공유한다.
         # 날씨 병렬·격리(return_exceptions)는 이동 계산이 아니라 여기(TripService) 몫으로 남긴다.
         self._planner = DeparturePlanner(router=router, clock=clock)

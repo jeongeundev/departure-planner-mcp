@@ -312,6 +312,20 @@ async def test_route_parses_bus_leg_bus_ids():
     assert bus_legs and bus_legs[0].bus_ids == (1482,)
 
 
+async def test_route_parses_bus_leg_bis_ids():
+    # 서울 버스 막차/실시간(ADR-035)용 BIS 매핑 ID를 ODsay 버스 leg에서 그대로 노출한다:
+    # busLocalBlID=BIS busRouteId, startArsID=arsId, startLocalStationID=stId, busCityCode(1000=서울).
+    async def handler(_):
+        return httpx.Response(200, json=PATH_FIXTURE)
+
+    routes = await _client(handler).search_routes(126.8556, 37.5246, 126.8912, 37.5088)
+    bus = next(lg for lg in routes[2].legs if lg.kind == "bus")
+    assert bus.bus_local_bl_id == "116900018"
+    assert bus.start_ars_id == "15249"
+    assert bus.start_local_station_id == "114000146"
+    assert bus.bus_city_code == 1000
+
+
 async def test_subway_path_schedule_returns_board_time():
     seen = {}
 

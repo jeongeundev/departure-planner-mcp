@@ -39,6 +39,7 @@ from app.service import TripService
 from app.services.kakao_client import KakaoClient
 from app.services.kma_client import KmaClient
 from app.services.odsay_client import OdsayClient
+from app.services.seoul_bus_client import SeoulBusClient
 from app.services.seoul_subway_client import SeoulSubwayClient
 
 logger = logging.getLogger(__name__)
@@ -357,17 +358,21 @@ def create_service() -> TripService:
     - KMA_SERVICE_KEY: 기상청 단기예보(날씨)
     - SEOUL_SUBWAY_KEY(선택): 서울 지하철 실시간 도착 — 임박 출발 첫-leg 대기 보강(ADR-035).
       미설정이면 실시간 없이 배차평균으로 동작(graceful degrade).
+    - SEOUL_BIS_KEY(선택): 서울 버스 막차(정류소별)·첫-leg 실시간(ADR-035). 미설정이면 버스
+      막차=unsupported·버스 첫-leg 실시간 미사용(graceful degrade).
     로컬 DB 없음 — 경로·날씨·실시간은 라이브, 지오코딩만 인메모리 메모이즈(추후).
     """
     missing = [k for k in ("KAKAO_REST_KEY", "ODSAY_API_KEY", "KMA_SERVICE_KEY") if not os.environ.get(k)]
     if missing:
         raise RuntimeError(f"API 키가 설정되지 않았습니다(.env 확인): {', '.join(missing)}")
     subway_key = os.environ.get("SEOUL_SUBWAY_KEY")
+    bus_key = os.environ.get("SEOUL_BIS_KEY")
     return TripService(
         geocoder=KakaoClient(os.environ["KAKAO_REST_KEY"]),
         router=OdsayClient(os.environ["ODSAY_API_KEY"]),
         weather=KmaClient(os.environ["KMA_SERVICE_KEY"]),
         realtime=SeoulSubwayClient(subway_key) if subway_key else None,
+        bus=SeoulBusClient(bus_key) if bus_key else None,
     )
 
 

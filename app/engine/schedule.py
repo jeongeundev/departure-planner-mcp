@@ -28,6 +28,13 @@ class RouteLeg:
     end_id: int | None = None
     way_code: int | None = None
     bus_ids: tuple[int, ...] = ()
+    # 서울 버스 막차/실시간(ADR-035)용 BIS 매핑 ID — ODsay가 직접 제공, 변환 없이 그대로 BIS에 투입.
+    # busLocalBlID=BIS busRouteId, startArsID=arsId, startLocalStationID=stId, busCityCode(1000=서울).
+    # 대표(첫) lane 기준. 기본 None이라 지하철·기존 도구 무영향.
+    bus_local_bl_id: str | None = None
+    start_ars_id: str | None = None
+    start_local_station_id: str | None = None
+    bus_city_code: int | None = None
     start_name: str | None = None
     end_name: str | None = None
     label: str | None = None

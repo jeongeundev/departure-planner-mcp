@@ -68,6 +68,23 @@ def parse_timetable_time(
 
 
 @dataclass(frozen=True)
+class BusRouteStop:
+    """서울 버스 노선의 한 정류소(getStaionByRoute 항목, ADR-035). 막차 역산용.
+
+    last_time/first_time = 이 정류소를 막차/첫차가 지나는 시각 "HH:MM" 원문(자정 넘김 미정규화 —
+    parse_timetable_time로 정규화). 기점 등 공백(":")은 None(막차 미상 → 단정 금지).
+    seq = 노선 순서(= getArrInfoByRoute ord). ars_id=BIS arsId, st_id=BIS station(stId).
+    """
+
+    seq: int
+    ars_id: str
+    st_id: str
+    station_name: str | None
+    last_time: str | None
+    first_time: str | None
+
+
+@dataclass(frozen=True)
 class LegConstraint:
     """한 대중교통 구간의 막차 제약. last_time=None이면 미해소(막차 시각 확인 불가).
 

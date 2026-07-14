@@ -27,6 +27,20 @@ class SubwayArrival:
     data_time: str | None  # recptnDt 데이터 생성 시각(실시간 시각 보존)
 
 
+@dataclass(frozen=True)
+class BusArrival:
+    """getArrInfoByRoute·getStationByUid 1건 — 정류소에 접근 중인 다음 버스(클라이언트가 파싱).
+
+    arrival_message = arrmsg1 원문("8분44초후[4번째 전]"·"곧 도착"·"운행종료"). is_last = 이 버스가
+    막차인지(isLast1). bus_route_id로 ODsay busLocalBlID와 매칭한다. 소요(초) 파싱은 Phase 3.
+    """
+
+    bus_route_id: str
+    route_name: str | None  # rtNm "271"
+    arrival_message: str | None
+    is_last: bool
+
+
 def _toward(headsign: str | None) -> str | None:
     """trainLineNm "{종착}행 - {방면}방면 (급행?)" → 방면역명. 방면 없으면 None.
 
