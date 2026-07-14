@@ -7,13 +7,21 @@
 
 ## ✅ 현재 상태 (2026-07-13 — ADR-035 지하철 첫-leg 실시간 구현·익명 읽기전용 8도구·새 세션은 여기부터)
 
-**최신(ADR-035, 2026-07-13)**: `estimate_arrival`·`plan_departure`에 **서울 지하철 첫-leg 실시간 대기 enrichment** 추가(새 도구 없음, 8도구 유지). 임박(≤15분)·서울 지하철 첫 leg일 때만 `realtimeStationArrival`로 다음 열차를 조회해 **출발 타이밍 문구**(`RouteOption.first_leg_realtime`)로 병합, 그 외/실패면 배차평균으로 graceful degrade. `SEOUL_SUBWAY_KEY`(선택 env). **394 tests green·ruff clean·playmcp JSON diff 0·실 API 스모크 PASS.** 방향 매칭=ODsay `passStopList` 방면역 규칙(외부 테이블 불요, 라이브 검증). **버스(막차 resolved + 실시간)는 `ws.bus.go.kr` 전역 장애로 Deferred** — 아래 게이트 기록.
+**최신(ADR-035, 2026-07-13)**: `estimate_arrival`·`plan_departure`에 **서울 지하철 첫-leg 실시간 대기 enrichment** 추가(새 도구 없음, 8도구 유지). 임박(≤15분)·서울 지하철 첫 leg일 때만 `realtimeStationArrival`로 다음 열차를 조회해 **출발 타이밍 문구**(`RouteOption.first_leg_realtime`)로 병합, 그 외/실패면 배차평균으로 graceful degrade. `SEOUL_SUBWAY_KEY`(선택 env). **394 tests green·ruff clean·playmcp JSON diff 0·실 API 스모크 PASS.** 방향 매칭=ODsay `passStopList` 방면역 규칙(외부 테이블 불요, 라이브 검증). **버스(막차 resolved + 실시간)는 2026-07-13 `ws.bus.go.kr` 전역 장애로 Deferred였으나 2026-07-14 서버 복구로 G1·G2 게이트 UNBLOCKED**(구현은 `feat/seoul-bus-realtime` 브랜치에서 진행) — 아래 게이트 기록.
 
 ### 🚌 ADR-035 실측 게이트 결과 (2026-07-13, 라이브)
 - 🟢 **G3 ODsay↔서울 매핑 PASS**: ODsay가 버스 `startArsID`·`busLocalBlID`·cityCode=1000, 지하철 `passStopList`(경유역 순서) 직접 제공 → 매핑 계층 불요.
 - 🟢 **G4 지하철 실시간 PASS**: `realtimeStationArrival` 200·**10~89ms**·키 즉시 유효·서울 1~9호선+경전철+**코레일(경의중앙·수인분당)**+신분당 커버·필드완비(`barvlDt`·`recptnDt`). 방면역 방향매칭 라이브 검증. ⚠️ 일부 역명(예 신정) INFO-200 → degrade.
 - 🟢 **G5 상업이용 PASS**: 공공누리 제1유형(출처표시). 🟡 **G0 rate limit**: 개발 1,000/일·운영 증가.
-- ⚫ **G1 버스 막차 per-stop / G2 버스 실시간 BLOCKED**: `ws.bus.go.kr/api/rest` 전역 503(새벽·대낮 동일, **무키·공식샘플·브라우저 모두 503**, 응답헤더 백엔드 무가용 신호 → 서버 장애 확정, 우리 키/코드 무관). 🔲 **미완**: 서버 복구 후 버스 재프로브(G1 lastBusTm per-stop 여부 2정류소 비교·G2 커버리지/응답속도). per-stop 전제는 문서상 "정류소마다 다름" 시사이나 **라이브 미확정**.
+- ⚫ **G1 버스 막차 per-stop / G2 버스 실시간 BLOCKED**(2026-07-13): `ws.bus.go.kr/api/rest` 전역 503(새벽·대낮 동일, **무키·공식샘플·브라우저 모두 503**, 응답헤더 백엔드 무가용 신호 → 서버 장애 확정, 우리 키/코드 무관). ✅ **2026-07-14 재프로브 완료 — G1·G2 UNBLOCKED**(아래 블록). per-stop 전제 라이브 확정.
+
+### 🚌 버스 재프로브 결과 (2026-07-14, 라이브) — G1·G2 UNBLOCKED
+**서버 복구 확인**: `ws.bus.go.kr` 무키 요청이 **401 "serviceKey 파라미터가 필요합니다"**(2026-07-13엔 무키도 503) → 서버 정상화. `SEOUL_BIS_KEY`(64자·특수문자 없음, raw 그대로 사용) 즉시 유효, 프로브 전건 **HTTP 200·0.03~0.39s**.
+- 🟢 **G1 버스 막차 per-stop PASS**: **`busRouteInfo/getStaionByRoute`**(busRouteId → 정류소 전체, 6020=57개)가 **정류소별 `lastTm`·`beginTm`을 직접** 준다. `lastTm` 53/57 고유·노선순 **단조 증가**(강남역12번출구 20:09 → 인천공항T2 22:35 → 종점 역삼역 00:00) = "막차가 각 정류소를 지나는 시각". **per-stop 전제 라이브 확정.** → 막차 역산 소스 = 이 엔드포인트(단일 콜로 노선 전 정류소 확보).
+- ⚠️ **엔드포인트 의미 차이(설계 직결·측정으로 규명)**: `stationinfo/getStationByUid.lastTm/firstTm`은 **노선 기점 막차/첫차 출발시각(전 정류소 동일값, 6020=2010/0400 고정)**이라 per-stop 막차가 **아니다** — 막차 역산에 쓰면 전 정류소에 터미널 시각을 꽂아 **오답**. ADR-035 초안이 지목한 `getBustimeByStation`은 불요, **`getStaionByRoute`로 대체.**
+- 🟢 **G2 버스 실시간 PASS**: `arrive/getArrInfoByRoute`(stId+busRouteId+ord → `arrmsg1/2`·`isLast1/2`·`vehId`·다음정류소)·`stationinfo/getStationByUid`(arsId → arrmsg·isLast) 모두 200. 예: 강남역 6020 "13분5초후[5번째 전]".
+- **구현에 반영할 데이터 특성**: ⓐ터미널(seq 1) `lastTm` 공백(":") → skip ⓑ"가상" 회전구간 정류소는 `arsId` 없음 → skip ⓒ왕복 노선은 같은 arsId가 다른 seq에 재등장(역삼역 23812=seq1·57) → **seq/ord로 방향 구분**(= `getArrInfoByRoute`가 `ord`를 요구하는 이유).
+- 🔲 **남은 미완**: 막차 시각 **정확성 수동 대조**(공식 시간표 대비)는 미실시 — 자동 프로브는 필드 존재·per-stop 변동 확인이지 시각 정확성 보증 아님.
 
 
 **배경**: 카카오 톡캘린더 API가 **사업자 등록(사업자등록번호)을 요구**해 write 불가로 판명 → 쓰기 2도구·OAuth AS·Supabase UserStore·Fernet·익명 discovery 게이트를 **전부 제거**하고 **익명 읽기 6도구**로 회귀(ADR-032). 이후 write 폐기로 약해진 사용자 스토리를 보완하려 **읽기 2도구를 추가**(ADR-033) → **익명 읽기 8도구**. 제출 전 안정성 감사로 계약·정확성·429 안정성을 정비(ADR-034).

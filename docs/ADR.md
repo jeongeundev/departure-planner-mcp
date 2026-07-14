@@ -320,9 +320,9 @@
 
 ## ADR-035: 실시간 첫-leg 대기 융합으로 '지금 나가면' 출발 타이밍 정확화 (+ 서울 버스 막차 resolved 동반) [Accepted(지하철 구현·검증) · 버스 Deferred(서버 장애)]
 
-> ✅ **상태: Accepted — 지하철 첫-leg 실시간만 구현·검증(2026-07-13).** 버스(막차 resolved + 실시간)는 서울 버스 API(`ws.bus.go.kr`) 전역 장애로 실측 게이트를 닫지 못해 **Deferred**(서버 복구 후 재개, 도구·엔진 프레임은 그대로 재사용). 8도구·계약 불변(응답 필드만 추가) — PlayMCP 제출 무영향.
+> ✅ **상태: Accepted — 지하철 첫-leg 실시간만 구현·검증(2026-07-13).** 버스(막차 resolved + 실시간)는 2026-07-13엔 `ws.bus.go.kr` 전역 장애로 Deferred였으나 **2026-07-14 서버 복구 확인 → G1·G2 게이트 라이브 UNBLOCKED**(아래). 이제 Deferred 사유는 서버 장애가 아니라 **구현 미착수**(제출 후 v-next, 도구·엔진 프레임 재사용). 8도구·계약 불변(응답 필드만 추가) — PlayMCP 제출 무영향.
 >
-> **실측 게이트 결과(2026-07-13):** G3 ODsay↔서울 매핑 **PASS**(arsID·busLocalBlID·passStopList 직결) · G4 지하철 실시간 **PASS**(200·10~89ms·코레일/신분당 포함·방면역 방향매칭 라이브 검증) · G5 상업이용 **PASS**(공공누리 1유형) · G1 버스 막차 per-stop / G2 버스 실시간 **BLOCKED**(ws.bus.go.kr 전역 503, 무키·공식샘플·브라우저 모두 동일 → 서버 장애 확정). 상세 `docs/PROGRESS.md`.
+> **실측 게이트 결과:** G3 ODsay↔서울 매핑 **PASS**(arsID·busLocalBlID·passStopList 직결) · G4 지하철 실시간 **PASS**(200·10~89ms·코레일/신분당 포함·방면역 방향매칭 라이브 검증) · G5 상업이용 **PASS**(공공누리 1유형) · G1 버스 막차 per-stop / G2 버스 실시간 **2026-07-13 BLOCKED(503) → 2026-07-14 PASS**(서버 복구·`getStaionByRoute` per-stop `lastTm` 라이브 확정·실시간 200). 상세 `docs/PROGRESS.md`.
 >
 > **구현 범위(지하철):** `SeoulSubwayClient`(realtimeStationArrival) + 순수 엔진 `engine/realtime.py`(방향 매칭·문구) + `RouteOption.first_leg_realtime`(`FirstLegRealtime`). `estimate_arrival`·`plan_departure`가 **임박(≤15분)·서울 지하철 첫 leg**일 때만 조회해 출발 타이밍 문구로 병합. `SEOUL_SUBWAY_KEY` 미설정·비임박·비지하철·미매핑·API실패·무데이터면 **배차평균으로 degrade**. 방향 매칭 = 실시간 열차 방면역 ∈ ODsay passStopList 경유역(외부 노선 테이블 불요, 라이브 검증).
 >
@@ -339,8 +339,8 @@
   - ⓕ **핫패스**: 실시간은 경로검색으로 승차 정류장을 확정한 **뒤** 질의라 순차 콜 추가 → p99 압박(공식 기준 리스크 이미 인지). 예산·timeout 격리(날씨 격리 패턴 재사용), 실패·지연 시 배차평균 폴백. 실시간 지하철·버스 두 콜은 승차지점 확정 후 `asyncio.gather` 병렬.
   - ⓖ **무상태 유지**: 실시간은 라이브 read(저장 안 함), 좌표·매핑만 메모이즈 → statelessness·익명 위배 없음. 서울 키 1종(`SEOUL_BIS_KEY` 등) 추가 — API 키 3종→4종.
 - **실측 게이트 결과(2026-07-13, 라이브)**:
-  - ⚫ 게이트 1 — **`getBustimeByStation.lastBusTm` 정류소별 여부: BLOCKED** — `ws.bus.go.kr` API 전역 503(새벽·대낮 동일, 무키·공식샘플·브라우저 모두 503, 응답 헤더가 백엔드 무가용 신호). 서버 장애로 측정 불가 → 버스 막차 착수 보류. per-stop 전제 미확정(문서는 "정류소마다 다름" 시사이나 라이브 미확인).
-  - 🟢 게이트 2 — **실시간 도착: 지하철 PASS / 버스 BLOCKED.** 지하철(`realtimeStationArrival`): 200·응답 **10~89ms**·서울 1~9호선+서울경전철+**코레일 광역전철(경의중앙 1063·수인분당 1075)**+신분당(1077) 커버(라이브)·필드완비(`barvlDt`·`recptnDt`). 버스(`getArrInfoByRoute`): ws.bus.go.kr 503로 BLOCKED. **방향 매칭**은 ODsay `passStopList` 방면역 규칙으로 라이브 검증(순환/상하행 공통, 외부 테이블 불요).
+  - 🟢 게이트 1 — **버스 막차 per-stop: 2026-07-13 BLOCKED(503) → 2026-07-14 PASS.** 서버 복구(무키 401). per-stop 소스는 초안이 지목한 `getBustimeByStation`이 아니라 **`busRouteInfo/getStaionByRoute`**(busRouteId → 정류소 전체, 정류소별 `lastTm`·`beginTm` 동봉)로 확정 — 6020 노선 57정류소에서 `lastTm` 53/57 고유·노선순 단조증가로 **per-stop 전제 라이브 확정.** ⚠️ `getStationByUid.lastTm/firstTm`은 **노선 기점 막차/첫차(전 정류소 동일값)**라 per-stop 아님 → 막차 역산엔 `getStaionByRoute` 사용(측정으로 규명, 상세 PROGRESS 2026-07-14).
+  - 🟢 게이트 2 — **실시간 도착: 지하철 PASS(2026-07-13) / 버스 PASS(2026-07-14).** 지하철(`realtimeStationArrival`): 200·응답 **10~89ms**·서울 1~9호선+서울경전철+**코레일 광역전철(경의중앙 1063·수인분당 1075)**+신분당(1077) 커버(라이브)·필드완비(`barvlDt`·`recptnDt`). 버스(`getArrInfoByRoute` stId+busRouteId+ord → `arrmsg`·`isLast`·`vehId`, `getStationByUid` arsId → arrmsg·isLast): 서버 복구 후 200 라이브 확인. **방향 매칭**은 ODsay `passStopList` 방면역 규칙으로 라이브 검증(순환/상하행 공통, 외부 테이블 불요).
   - 게이트 상세·미완(버스 재프로브·막차 실시간표 수동 대조)은 `docs/PROGRESS.md`(자동 통과로 과장 금지).
 - **관계**: **ADR-034 ⓒ 버스 unsupported를 서울 한정 부분 supersede**(서울 밖·미매핑은 unsupported 유지). **ADR-033**(정방향 도착)·**ADR-014**(배차대기 버퍼 — 첫 leg만 실측으로 교체)·**ADR-008**(시간대 후처리) 확장. 무상태·익명(ADR-032)·단정 금지(ADR-034) 원칙 불변.
 - **트레이드오프/미결**: ⓐ **서울만이라 커버리지 절벽** — 경기·인천·지방은 배차평균/unsupported로 남아 "여긴 실시간, 저긴 아님" 경계 UX 필요. ⓑ **지도앱 실시간과 겹칠 위험** — 원시 도착이 아니라 "출발 타이밍 조언"으로 프레이밍해야 차별 유지(설계 원칙으로 못박음). ⓒ **새 키·새 API·매핑·라이브 검증 = 새 기능 범위** → 제출 후 v-next(현 8도구 제출 라인 아님). ⓓ 실시간 지하철 API 정확 엔드포인트·커버(1~9호선/코레일)·인증키 계열 미확정. ⓔ 멱등성 저하(실시간 필드 한정). ⓕ 전국 버스 실시간은 각 지자체 BIS 파편화라 범위 밖.
