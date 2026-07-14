@@ -21,6 +21,9 @@
 - ⚠️ **엔드포인트 의미 차이(설계 직결·측정으로 규명)**: `stationinfo/getStationByUid.lastTm/firstTm`은 **노선 기점 막차/첫차 출발시각(전 정류소 동일값, 6020=2010/0400 고정)**이라 per-stop 막차가 **아니다** — 막차 역산에 쓰면 전 정류소에 터미널 시각을 꽂아 **오답**. ADR-035 초안이 지목한 `getBustimeByStation`은 불요, **`getStaionByRoute`로 대체.**
 - 🟢 **G2 버스 실시간 PASS**: `arrive/getArrInfoByRoute`(stId+busRouteId+ord → `arrmsg1/2`·`isLast1/2`·`vehId`·다음정류소)·`stationinfo/getStationByUid`(arsId → arrmsg·isLast) 모두 200. 예: 강남역 6020 "13분5초후[5번째 전]".
 - **구현에 반영할 데이터 특성**: ⓐ터미널(seq 1) `lastTm` 공백(":") → skip ⓑ"가상" 회전구간 정류소는 `arsId` 없음 → skip ⓒ왕복 노선은 같은 arsId가 다른 seq에 재등장(역삼역 23812=seq1·57) → **seq/ord로 방향 구분**(= `getArrInfoByRoute`가 `ord`를 요구하는 이유).
+- 🟢 **ID 매핑 게이트 PASS**(271번 실측): ODsay 버스 leg가 `busLocalBlID`(=BIS `busRouteId`)·`startArsID`(=`arsId`)·`startLocalStationID`(=`station`/stId)·`busCityCode`(1000=서울)를 직접 제공 → **BIS에 그대로 투입, 퍼지 매칭·외부 노선 테이블 불요.** (광화문역 seq34·lastTm 23:12·실시간 200 교차 확인)
+- 🟢 **지하철 sub-구간 게이트 PASS**: 혼합 경로(부평→노량진 1호선 + 640 버스)에서 지하철 sub-구간 `subwayPathSchedule(152→136)`=board_time 23:40·segments 3 → **혼합 경로도 지하철 부분 막차 조회 가능.**
+- **설계 확정(A+B·혼합 resolved)**: 순수 엔진 `compute_last_departure`가 이미 leg-agnostic → **혼합 지원은 서비스 계층(leg별 `LegConstraint` 조립)만.** 막차 소스=버스 leg `getStaionByRoute.lastTm`+지하철 run `subwayPathSchedule`. 실시간=`getStationByUid(arsId)` busRouteId 필터. 8도구 계약 불변. 브랜치 `feat/seoul-bus-realtime`.
 - 🔲 **남은 미완**: 막차 시각 **정확성 수동 대조**(공식 시간표 대비)는 미실시 — 자동 프로브는 필드 존재·per-stop 변동 확인이지 시각 정확성 보증 아님.
 
 
