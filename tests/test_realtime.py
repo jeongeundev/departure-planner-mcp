@@ -4,9 +4,12 @@
 목록에 있으면 우리 방향. 순환선(내/외선)·상하행 모두 동일 규칙(외부 노선 테이블 불요).
 """
 from app.engine.realtime import (
+    BusArrival,
     SubwayArrival,
+    bus_departure_guidance,
     departure_guidance,
     match_next_trains,
+    parse_bus_arrival_seconds,
 )
 
 
@@ -60,3 +63,34 @@ def test_guidance_two_trains_notes_next_wait():
 
 def test_guidance_none_when_no_trains():
     assert departure_guidance([], line_label="수도권 2호선", boarding="강남") is None
+
+
+# --- 버스 실시간(ADR-035) ---
+def test_parse_bus_arrival_seconds():
+    assert parse_bus_arrival_seconds("8분44초후[4번째 전]") == 524
+    assert parse_bus_arrival_seconds("13분후[5번째 전]") == 780
+    assert parse_bus_arrival_seconds("곧 도착") == 0
+    assert parse_bus_arrival_seconds("운행종료") is None  # 막차 끊김 → 실시간 신호 없음
+    assert parse_bus_arrival_seconds("출발대기") is None
+    assert parse_bus_arrival_seconds(None) is None
+    assert parse_bus_arrival_seconds("") is None
+
+
+def _bus_arr(msg, following=None, is_last=False):
+    return BusArrival(bus_route_id="100100047", route_name="271",
+                      arrival_message=msg, is_last=is_last, following_message=following)
+
+
+def test_bus_guidance_next_and_following():
+    g = bus_departure_guidance(_bus_arr("8분44초후[4번째 전]", following="15분후[7번째 전]"), boarding="신도림역")
+    assert "신도림역" in g and "271번 버스" in g
+    assert "8분44초후" in g and "그다음" in g
+
+
+def test_bus_guidance_marks_last_bus():
+    g = bus_departure_guidance(_bus_arr("곧 도착", is_last=True), boarding="신도림역")
+    assert "막차" in g
+
+
+def test_bus_guidance_none_when_no_message():
+    assert bus_departure_guidance(_bus_arr(None), boarding="신도림역") is None

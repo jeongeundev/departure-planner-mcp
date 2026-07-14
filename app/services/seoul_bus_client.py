@@ -94,6 +94,7 @@ def _to_arrival(it: dict) -> BusArrival:
         route_name=it.get("rtNm"),
         arrival_message=it.get("arrmsg1"),
         is_last=str(it.get("isLast1") or "0") == "1",
+        following_message=it.get("arrmsg2"),
     )
 
 

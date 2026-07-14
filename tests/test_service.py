@@ -1417,12 +1417,13 @@ def _sarr(toward, wait, msg="", line="1002"):
 JAMSIL = PlaceRef(name="잠실역", x=127.100, y=37.513)
 
 
-def _rt_service(routes, subway, *, clock=None):
+def _rt_service(routes, subway, *, clock=None, bus=None):
     return _service(
         geocoder=FakeGeocoder({"강남역": [GANGNAM], "잠실역": [JAMSIL]}),
         router=FakeRouter(routes),
         realtime=subway,
         clock=clock,
+        bus=bus,
     )
 
 
@@ -1716,6 +1717,57 @@ async def test_last_departure_seoul_bus_api_failure_unresolved():
     plan = await _last_service(FakeTimetableRouter([SEOUL_BUS_ONLY]), bus=bus).plan_last_departure("강남역", "집")
     assert plan.resolution_status == "unresolved"
     assert plan.depart_deadline is None
+
+
+# --- estimate_arrival/plan_departure 버스 첫-leg 실시간 (ADR-035) ---
+from app.engine.realtime import BusArrival  # noqa: E402
+
+SEOUL_BUS_FIRST = RouteInput(
+    mode="mixed", total_time_min=25, walk_min=4, transfer_count=1,
+    first_station="신도림", last_station="잠실",
+    legs=(
+        RouteLeg(kind="walk", section_time_min=2),
+        _seoul_bus_leg(start_name="신도림역", end_name="잠실역", label="버스 271",
+                       bus_local_bl_id="100100047", start_ars_id="17001"),
+    ),
+)
+
+
+def _bus_arrivals(ars, route_id, msg, following=None, is_last=False):
+    return {ars: [BusArrival(bus_route_id=route_id, route_name="271",
+                             arrival_message=msg, is_last=is_last, following_message=following)]}
+
+
+async def test_estimate_arrival_attaches_bus_first_leg_realtime():
+    # 첫 승차 leg이 서울 버스 + 임박 → getStationByUid로 다음 버스를 first_leg_realtime에 반영.
+    bus = FakeBusSource(arrivals=_bus_arrivals("17001", "100100047", "8분44초후[4번째 전]",
+                                               following="15분후[7번째 전]"))
+    plan = await _rt_service([SEOUL_BUS_FIRST], FakeSubway({}), bus=bus).estimate_arrival("강남역", "잠실역")
+    rt = plan.recommended.first_leg_realtime
+    assert rt is not None
+    assert rt.boarding == "신도림역" and rt.next_wait_minutes == 9  # 524초 → 올림 9분
+    assert rt.following_wait_minutes == 15
+    assert bus.arr_calls == ["17001"]  # arsId로 조회
+    assert rt.guidance and "271번 버스" in rt.guidance
+
+
+async def test_estimate_arrival_bus_realtime_degrades_when_route_gone():
+    # 운행종료 → 실시간 신호 없음 → degrade(first_leg_realtime None, 배차평균 유지).
+    bus = FakeBusSource(arrivals=_bus_arrivals("17001", "100100047", "운행종료"))
+    plan = await _rt_service([SEOUL_BUS_FIRST], FakeSubway({}), bus=bus).estimate_arrival("강남역", "잠실역")
+    assert plan.recommended.first_leg_realtime is None
+
+
+async def test_estimate_arrival_bus_realtime_degrades_on_api_error():
+    bus = FakeBusSource(fail=True)
+    plan = await _rt_service([SEOUL_BUS_FIRST], FakeSubway({}), bus=bus).estimate_arrival("강남역", "잠실역")
+    assert plan.recommended.first_leg_realtime is None
+
+
+async def test_estimate_arrival_bus_realtime_skipped_without_bus_source():
+    # 버스 소스 미주입이면 버스 첫-leg도 실시간 없이 배차평균(기존 동작 보존).
+    plan = await _rt_service([SEOUL_BUS_FIRST], FakeSubway({})).estimate_arrival("강남역", "잠실역")
+    assert plan.recommended.first_leg_realtime is None
 
 
 async def test_last_departure_unresolved_leg_forces_none():

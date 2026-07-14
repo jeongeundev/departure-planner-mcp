@@ -55,7 +55,14 @@ from app.engine.last_train import (
     parse_timetable_time,
     service_date,
 )
-from app.engine.realtime import BusArrival, SubwayArrival, departure_guidance, match_next_trains
+from app.engine.realtime import (
+    BusArrival,
+    SubwayArrival,
+    bus_departure_guidance,
+    departure_guidance,
+    match_next_trains,
+    parse_bus_arrival_seconds,
+)
 from app.engine.schedule import RouteInput, RouteLeg, curate_routes
 from app.engine.routing import (
     END,
@@ -209,20 +216,15 @@ def _ceil_minutes(seconds: int | None) -> int | None:
     return (seconds + 59) // 60 if seconds > 0 else 0
 
 
-def _first_subway_leg(route: RouteInput | None) -> RouteLeg | None:
-    """첫 대중교통 leg이 서울 실시간 대상(지하철·승차역명·경유역 있음)이면 그 leg, 아니면 None.
+def _first_transit_leg(route: RouteInput | None) -> RouteLeg | None:
+    """첫 대중교통 leg(지하철·버스, 도보 제외). 없으면 None.
 
-    첫 탑승 leg이 버스면 None(v1은 지하철만 — 버스는 ws.bus.go.kr 복구 후, ADR-035). 도보 leg은
-    건너뛰고 첫 탑승 leg만 본다(환승 이후 leg은 실시간 대상 아님 — 도착 전 값이 바뀜).
+    실시간은 이 첫 탑승 leg만 대상이다(환승 이후 leg은 도착 전 값이 바뀌어 무의미). 지하철·버스
+    판정과 대상 적격(역명·경유역/서울 매핑)은 호출부(_first_leg_realtime_any)가 한다(ADR-035).
     """
     if route is None:
         return None
-    transit = next((lg for lg in route.legs if lg.kind in ("subway", "bus")), None)
-    if transit is None or transit.kind != "subway":
-        return None
-    if not transit.start_name or not transit.next_stations:
-        return None
-    return transit
+    return next((lg for lg in route.legs if lg.kind in ("subway", "bus")), None)
 
 
 def _is_realtime_imminent(when: datetime, now: datetime) -> bool:
@@ -364,6 +366,55 @@ class TripService:
             guidance=departure_guidance(trains, line_label=line, boarding=leg.start_name),
         )
 
+    async def _first_bus_leg_realtime(self, leg: RouteLeg) -> FirstLegRealtime | None:
+        """첫 서울 버스 leg의 실시간 다음 버스 → FirstLegRealtime. 실패·미상이면 None(best-effort).
+
+        getStationByUid(승차 정류소 arsID)에서 우리 노선(busLocalBlID)만 골라 다음/그다음 버스를
+        출발 타이밍 문구로 만든다(원시 나열 금지, ADR-035). 운행종료 등 숫자 없는 메시지는 None →
+        배차평균 degrade. API 오류·예외는 삼켜 도구 전체를 깨지 않는다(성공기준 #4).
+        """
+        assert self._bus is not None and leg.start_ars_id is not None and leg.start_name is not None
+        try:
+            arrivals = await self._bus.stop_arrivals(leg.start_ars_id)
+        except SeoulBusApiError:
+            return None
+        except Exception:  # noqa: BLE001 — 실시간 부가 조회 실패가 도구 전체를 깨지 않게 격리
+            return None
+        arrival = next((a for a in arrivals if a.bus_route_id == leg.bus_local_bl_id), None)
+        if arrival is None:
+            return None
+        next_sec = parse_bus_arrival_seconds(arrival.arrival_message)
+        if next_sec is None:  # 운행종료·대기 등 숫자 없는 메시지 → 실시간 신호 없음 → degrade
+            return None
+        line = leg.label or (f"버스 {arrival.route_name}" if arrival.route_name else "버스")
+        return FirstLegRealtime(
+            boarding=leg.start_name,
+            line=line,
+            toward=leg.end_name,
+            next_wait_minutes=_ceil_minutes(next_sec),
+            next_message=arrival.arrival_message,
+            following_wait_minutes=_ceil_minutes(parse_bus_arrival_seconds(arrival.following_message)),
+            guidance=bus_departure_guidance(arrival, boarding=leg.start_name),
+        )
+
+    async def _first_leg_realtime_any(self, route: RouteInput | None) -> FirstLegRealtime | None:
+        """첫 승차 leg(서울 지하철·서울 버스)의 실시간 → FirstLegRealtime. 대상 아니면 None.
+
+        첫 탑승 leg만 본다(환승 이후는 도착 전 값이 바뀜). 지하철=realtime 소스, 버스=bus 소스.
+        소스 미주입·비서울·미매핑이면 None(배차평균 degrade).
+        """
+        leg = _first_transit_leg(route)
+        if leg is None:
+            return None
+        if leg.kind == "subway":
+            if self._realtime is None or not leg.start_name or not leg.next_stations:
+                return None
+            return await self._first_leg_realtime(leg)
+        # 버스: 서울·매핑된 첫 leg만(unsupported 원칙과 동일한 게이트).
+        if self._bus is None or not leg.start_name or not _seoul_bus_mappable(leg):
+            return None
+        return await self._first_bus_leg_realtime(leg)
+
     async def _with_first_leg_realtime(
         self,
         option: RouteOption | None,
@@ -372,15 +423,12 @@ class TripService:
         when: datetime,
         now: datetime,
     ) -> tuple[RouteOption | None, str | None]:
-        """조건 충족 시 첫 지하철 leg 실시간을 option·briefing에 반영(원시 도착 나열이 아니라 출발
-        타이밍 문구, ADR-035). 실시간 미주입·비임박·비지하철·미매핑·실패면 원본 그대로.
+        """조건 충족 시 첫 승차 leg(지하철·서울버스) 실시간을 option·briefing에 반영(원시 도착 나열이
+        아니라 출발 타이밍 문구, ADR-035). 비임박·미주입·비대상·미매핑·실패면 원본 그대로.
         """
-        if self._realtime is None or option is None or not _is_realtime_imminent(when, now):
+        if option is None or not _is_realtime_imminent(when, now):
             return option, briefing
-        leg = _first_subway_leg(chosen_route)
-        if leg is None:
-            return option, briefing
-        rt = await self._first_leg_realtime(leg)
+        rt = await self._first_leg_realtime_any(chosen_route)
         if rt is None:
             return option, briefing
         option = option.model_copy(update={"first_leg_realtime": rt})

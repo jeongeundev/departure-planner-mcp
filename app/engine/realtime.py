@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -31,14 +32,52 @@ class SubwayArrival:
 class BusArrival:
     """getArrInfoByRoute·getStationByUid 1건 — 정류소에 접근 중인 다음 버스(클라이언트가 파싱).
 
-    arrival_message = arrmsg1 원문("8분44초후[4번째 전]"·"곧 도착"·"운행종료"). is_last = 이 버스가
-    막차인지(isLast1). bus_route_id로 ODsay busLocalBlID와 매칭한다. 소요(초) 파싱은 Phase 3.
+    arrival_message = arrmsg1 원문("8분44초후[4번째 전]"·"곧 도착"·"운행종료"). following_message =
+    arrmsg2(그다음 버스). is_last = 이 버스가 막차인지(isLast1). bus_route_id로 ODsay busLocalBlID와
+    매칭한다. 소요(초) 환산은 parse_bus_arrival_seconds(순수).
     """
 
     bus_route_id: str
     route_name: str | None  # rtNm "271"
     arrival_message: str | None
     is_last: bool
+    following_message: str | None = None  # arrmsg2(그다음 버스)
+
+
+_BUS_WAIT_RE = re.compile(r"(\d+)\s*분(?:\s*(\d+)\s*초)?\s*후")
+
+
+def parse_bus_arrival_seconds(msg: str | None) -> int | None:
+    """버스 도착 메시지 → 대기 초. '곧/전역 도착'=0, 'N분M초후'/'N분후'=환산, '운행종료'·미상=None.
+
+    원시 나열이 아니라 출발 타이밍 판단에 쓸 초를 뽑는다(ADR-035). 막차 끊김·대기 등 숫자 없는
+    메시지는 None → 서비스가 배차평균으로 degrade.
+    """
+    if not msg:
+        return None
+    if "곧 도착" in msg or "전역 도착" in msg:
+        return 0
+    m = _BUS_WAIT_RE.search(msg)
+    if not m:
+        return None
+    return int(m.group(1)) * 60 + (int(m.group(2)) if m.group(2) else 0)
+
+
+def bus_departure_guidance(arrival: BusArrival, *, boarding: str) -> str | None:
+    """버스 실시간 → '지금 나갈지' 출발 타이밍 문구. 다음 버스 + (있으면) 그다음 버스(ADR-035).
+
+    원시 도착 나열이 아니라 조언으로 노출한다(지도앱과 차별점 방어). 도착 메시지가 없으면 None.
+    """
+    if not arrival.arrival_message:
+        return None
+    route = arrival.route_name or "버스"
+    text = f"{boarding} {route}번 버스 실시간: 다음 {arrival.arrival_message}"
+    if arrival.following_message and "종료" not in arrival.following_message:
+        text += f", 그다음 {arrival.following_message} — 놓치면 그만큼 늦어져요"
+    if arrival.is_last:
+        text += " (이 버스가 막차)"
+    text += "."
+    return text
 
 
 def _toward(headsign: str | None) -> str | None:

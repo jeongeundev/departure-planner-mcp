@@ -116,17 +116,17 @@ _ARRIVAL_DESC = (
     "buffer_minutes overrides base. Timetable-based estimates. Routing powered by ODsay."
 )
 _LAST_DESC = (
-    "Answer 'by when must I LEAVE to catch the LAST SUBWAY train home?' using 언제나가. "
-    "From origin and destination it finds a route home and, for SUBWAY-ONLY routes, reverse-calculates "
-    "the final departure deadline — the TIGHTEST leg sets the limit. Lead with the `briefing` sentence, "
-    "then: depart_deadline (floored to the minute), the bottleneck leg, and per-leg constraints. Two "
-    "axes: resolution_status is resolved (subway-only), unsupported (route includes a BUS — per-stop "
-    "bus last times are unavailable, no deadline), unresolved (a subway leg unconfirmed), no_route, or "
-    "unresolved_places; departure_status is available or already_missed, plus can_depart_now. day_type "
-    "is weekday/Sat/Sun — public holidays are NOT reflected. Call this for the last train home late at "
-    "night (막차·집에 언제 가). Do NOT use for a normal trip (plan_departure), a forward estimate "
-    "(estimate_arrival), or a whole day (review_schedule). Timetable-based estimates. Routing powered by "
-    "ODsay."
+    "Answer 'by when must I LEAVE to catch the LAST train or bus home?' using 언제나가. "
+    "From origin and destination it finds a route home and reverse-calculates the final departure "
+    "deadline — the TIGHTEST leg sets the limit — for subway legs and SEOUL city-bus legs (per-stop "
+    "last-bus times). Lead with the `briefing` sentence, then: depart_deadline (floored to the minute), "
+    "the bottleneck leg, and per-leg constraints. Two axes: resolution_status is resolved (subway "
+    "and/or Seoul bus), unsupported (route includes a non-Seoul or unmapped bus — no per-stop last "
+    "time, no deadline), unresolved (a leg's last time unconfirmed), no_route, or unresolved_places; "
+    "departure_status is available or already_missed, plus can_depart_now. day_type is weekday/Sat/Sun "
+    "— public holidays are NOT reflected. Call this for the last train/bus home late at night (막차·집에 "
+    "언제 가). Do NOT use for a normal trip (plan_departure), a forward estimate (estimate_arrival), or "
+    "a whole day (review_schedule). Timetable-based estimates. Routing powered by ODsay."
 )
 _WEATHER_DESC = (
     "Get the short-term forecast for a place at a specific time using 언제나가: "
