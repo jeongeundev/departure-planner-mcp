@@ -5,9 +5,11 @@
 > 프로젝트 지침은 루트 `CLAUDE.md`. 문제 해결 서사·과거 실측 기록은 `docs/DEVLOG.md`.
 > 기능 업그레이드 후보(경쟁 공백 리서치)는 `docs/RESEARCH-features.md`.
 
-## ✅ 현재 상태 (2026-07-13 — ADR-035 지하철 첫-leg 실시간 구현·익명 읽기전용 8도구·새 세션은 여기부터)
+## ✅ 현재 상태 (2026-07-14 — ADR-035 서울 버스 A+B 구현·라이브 스모크 PASS·익명 읽기전용 8도구·새 세션은 여기부터)
 
-**최신(ADR-035, 2026-07-13)**: `estimate_arrival`·`plan_departure`에 **서울 지하철 첫-leg 실시간 대기 enrichment** 추가(새 도구 없음, 8도구 유지). 임박(≤15분)·서울 지하철 첫 leg일 때만 `realtimeStationArrival`로 다음 열차를 조회해 **출발 타이밍 문구**(`RouteOption.first_leg_realtime`)로 병합, 그 외/실패면 배차평균으로 graceful degrade. `SEOUL_SUBWAY_KEY`(선택 env). **394 tests green·ruff clean·playmcp JSON diff 0·실 API 스모크 PASS.** 방향 매칭=ODsay `passStopList` 방면역 규칙(외부 테이블 불요, 라이브 검증). **버스(막차 resolved + 실시간)는 2026-07-13 `ws.bus.go.kr` 전역 장애로 Deferred였으나 2026-07-14 서버 복구로 G1·G2 게이트 UNBLOCKED**(구현은 `feat/seoul-bus-realtime` 브랜치에서 진행) — 아래 게이트 기록.
+**최신(ADR-035, 2026-07-14 — 서울 버스 통합 A+B 구현 완료)**: 지하철 첫-leg 실시간(2026-07-13)에 이어 **서울 시내버스 막차 resolved(A) + 버스 첫-leg 실시간(B)** 을 브랜치 `feat/seoul-bus-realtime`에 구현(새 도구 없음, 8도구·계약 불변 — `_LAST_DESC`만 서울 버스 반영 갱신). **막차 A**: `plan_last_departure`가 서울 버스(busCityCode=1000·busLocalBlID·arsID 매핑) leg를 `getStaionByRoute`의 정류소별 `lastTm`으로 지하철과 동일 min-역산에 편입 → 혼합·버스-only 모두 `resolved`. 비서울(city≠1000)·미매핑·버스키 미설정은 `unsupported` 유지(ADR-034 단정 금지). **실시간 B**: 첫 승차 leg이 서울 버스·임박이면 `getStationByUid`로 다음/그다음 버스를 출발 타이밍 문구로 병합, 그 외/운행종료/실패면 배차평균 degrade. `SEOUL_BIS_KEY`(선택 env). **414 tests green·ruff clean·playmcp JSON은 `_LAST_DESC`만 갱신.** **라이브 스모크 PASS(2026-07-14)**: 경복궁역→부암동주민센터(서울 버스 1020) 막차 resolved(deadline 23:47·bus 막차 23:56 via getStaionByRoute)·첫-leg 실시간("곧 도착·3분후") 성사, 사당→예술의전당(city 1130)·광화문→홍대(city 1170) 비서울 버스 unsupported 정확, 지하철 무회귀.
+
+**직전(ADR-035, 2026-07-13)**: `estimate_arrival`·`plan_departure`에 **서울 지하철 첫-leg 실시간 대기 enrichment** 추가. 임박(≤15분)·서울 지하철 첫 leg일 때만 `realtimeStationArrival`로 다음 열차 조회해 출발 타이밍 문구(`RouteOption.first_leg_realtime`)로 병합, 그 외/실패면 배차평균 degrade. `SEOUL_SUBWAY_KEY`(선택). 방향 매칭=ODsay `passStopList` 방면역 규칙(라이브 검증). 버스 게이트는 아래 기록.
 
 ### 🚌 ADR-035 실측 게이트 결과 (2026-07-13, 라이브)
 - 🟢 **G3 ODsay↔서울 매핑 PASS**: ODsay가 버스 `startArsID`·`busLocalBlID`·cityCode=1000, 지하철 `passStopList`(경유역 순서) 직접 제공 → 매핑 계층 불요.

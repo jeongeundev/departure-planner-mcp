@@ -320,7 +320,7 @@
 
 ## ADR-035: 실시간 첫-leg 대기 융합으로 '지금 나가면' 출발 타이밍 정확화 (+ 서울 버스 막차 resolved 동반) [Accepted(지하철 구현·검증) · 버스 Deferred(서버 장애)]
 
-> ✅ **상태: Accepted — 지하철 첫-leg 실시간만 구현·검증(2026-07-13).** 버스(막차 resolved + 실시간)는 2026-07-13엔 `ws.bus.go.kr` 전역 장애로 Deferred였으나 **2026-07-14 서버 복구 확인 → G1·G2 게이트 라이브 UNBLOCKED**(아래). 이제 Deferred 사유는 서버 장애가 아니라 **구현 미착수**(제출 후 v-next, 도구·엔진 프레임 재사용). 8도구·계약 불변(응답 필드만 추가) — PlayMCP 제출 무영향.
+> ✅ **상태: Accepted — 지하철(2026-07-13) + 서울 버스 A+B(2026-07-14) 구현·라이브 스모크 PASS.** 버스는 2026-07-13 `ws.bus.go.kr` 장애로 Deferred였으나 2026-07-14 서버 복구→게이트 UNBLOCKED→**브랜치 `feat/seoul-bus-realtime`에 막차 resolved(A)+첫-leg 실시간(B) 구현 완료**(414 tests green, 스모크: 경복궁→부암동 서울버스 막차·실시간 성사·비서울 unsupported 정확). 8도구·계약 불변(`_LAST_DESC`만 서울 버스 반영 갱신, 응답 필드 추가만) — PlayMCP 제출 무영향.
 >
 > **실측 게이트 결과:** G3 ODsay↔서울 매핑 **PASS**(arsID·busLocalBlID·passStopList 직결) · G4 지하철 실시간 **PASS**(200·10~89ms·코레일/신분당 포함·방면역 방향매칭 라이브 검증) · G5 상업이용 **PASS**(공공누리 1유형) · G1 버스 막차 per-stop / G2 버스 실시간 **2026-07-13 BLOCKED(503) → 2026-07-14 PASS**(서버 복구·`getStaionByRoute` per-stop `lastTm` 라이브 확정·실시간 200). 상세 `docs/PROGRESS.md`.
 >
@@ -352,5 +352,5 @@
   3. **서울 외 지역 = 기존 평균 배차로 graceful degrade** — 매핑 실패·서울 밖은 현행 배차평균 buffer(ADR-014)로 자동 강등, 기능이 조용히 사라지지 않고 근거를 명시(경계 UX).
   4. **실시간 API 실패 시 기존 계산 유지** — timeout·장애·429에도 도착/출발 계산은 배차평균으로 **살아있다**. 실시간은 best-effort 오버레이지 핵심 경로가 아니다(날씨 격리 패턴과 동일).
   5. **사용자는 실시간 정보를 직접 보지 않는다 — '더 정확한 출발 타이밍'을 안내받는다** — 원시 도착 숫자 나열이 아니라 "지금/N분 뒤 나가세요"류 의사결정 조언으로만 노출(지도앱과 차별점 방어, 핵심 설계 원칙과 정합).
-- **달성 현황(2026-07-13, 지하철)**: 1 ✅(8도구·playmcp JSON diff 0) · 2 ✅(두 도구 first_leg_realtime 필드만 추가, 타 도구 불변) · 3 ✅(비서울/미매핑=INFO-200→degrade, 별도 지역 판정 불필요) · 4 ✅(API 오류·timeout 전부 흡수→배차평균 유지, 통합테스트로 잠금) · 5 ✅(`guidance` 문구 "다음 열차 N분·놓치면 지연"만 노출, 원시 나열 없음). **버스(막차 resolved + 실시간)는 ws.bus.go.kr 장애로 Deferred** — 프레임(imminent 게이팅·graceful degrade·arsID 매핑) 재사용해 서버 복구 후 착수.
-- **검증**: pytest 394 green(신규 realtime/client/engine + estimate_arrival·plan_departure 통합 9종)·ruff clean·playmcp JSON diff 0·실 API 스모크 PASS(강남→잠실 first_leg_realtime 실데이터·미래 depart_at·plan_departure 임박). 방향 매칭·코레일 커버 라이브 검증. 막차 실시간표 수동 대조·버스 게이트는 PROGRESS 미완.
+- **달성 현황(2026-07-14, 지하철+서울버스)**: 1 ✅(8도구·이름 불변, `_LAST_DESC`만 서울버스 반영 갱신) · 2 ✅(estimate_arrival·plan_departure first_leg_realtime 지하철·버스, plan_last_departure 서울버스 resolved — 응답 필드만 추가) · 3 ✅(비서울·미매핑·소스 미설정=unsupported/배차평균 degrade, city=1000 게이트 라이브 검증) · 4 ✅(버스 API 오류·timeout·운행종료 전부 흡수→배차평균/unresolved, 통합테스트로 잠금) · 5 ✅(`guidance` "다음 N분·놓치면 지연"만, 원시 나열 없음). **버스 A(막차 resolved)+B(첫-leg 실시간) 구현 완료** — 프레임(imminent 게이팅·graceful degrade·직결 매핑) 재사용.
+- **검증(2026-07-14)**: pytest **414 green**(신규 버스 client/engine/service + 지하철 기존)·ruff clean·playmcp JSON `_LAST_DESC`만 갱신. **라이브 스모크 PASS**: 경복궁역→부암동주민센터(서울 버스 1020) 막차 resolved(getStaionByRoute 정류소 막차 23:56→deadline 23:47)·첫-leg 실시간(getStationByUid "곧 도착·3분후"+guidance) 성사 · 사당→예술의전당(city 1130)·광화문→홍대(city 1170) 비서울 버스 unsupported 정확 · 지하철 무회귀. **미완**: 막차 시각 공식 시간표 수동 대조·버스 대안노선(lane 다수 시 최늦 막차) 미반영(MVP=첫 lane).
