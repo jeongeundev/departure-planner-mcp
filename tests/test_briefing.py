@@ -7,8 +7,10 @@
 from datetime import datetime
 
 from app.engine.briefing import (
+    arrival_briefing,
     departure_briefing,
     itinerary_briefing,
+    last_departure_briefing,
     route_briefing,
     slot_briefing,
     weather_briefing,
@@ -96,6 +98,91 @@ def test_departure_briefing_notable_heat():
         weather=WeatherInfo(fcst_time="20260629 2100", precip_prob=10, precip_type=0, sky=1, temp=35.0),
     )
     assert text.endswith("도착 시간대에 무더위예요 — 수분을 충분히 챙기세요.")
+
+
+# --- arrival_briefing (정방향 도착 예측) ---
+def _arr_route(**over):
+    base = dict(
+        mode=RouteMode.SUBWAY,
+        total_time_min=19,
+        walk_min=3,
+        transfer_count=0,
+        estimated_arrival=datetime(2026, 6, 29, 10, 24),
+        buffer_min=5,
+        buffer_breakdown={"base": 5},
+    )
+    base.update(over)
+    return RouteOption(**base)
+
+
+def test_arrival_briefing_basic():
+    text = arrival_briefing(
+        destination_name="신도림역",
+        depart_at=datetime(2026, 6, 29, 10, 0),
+        recommended=_arr_route(),
+    )
+    assert text == (
+        "10:00 출발 기준, 신도림역 10:24 도착 예상이에요. "
+        "이동 19분에 예상 대기·접근 5분을 더한 시각이에요."
+    )
+
+
+def test_arrival_briefing_next_day_and_night():
+    text = arrival_briefing(
+        destination_name="신도림역",
+        depart_at=datetime(2026, 6, 29, 23, 50),
+        recommended=_arr_route(estimated_arrival=datetime(2026, 6, 30, 0, 20)),
+    )
+    assert "신도림역 다음날 00:20 도착 예상이에요." in text
+    assert text.endswith("심야 시간대라 막차 운행 여부를 꼭 확인하세요.")
+
+
+def test_arrival_briefing_headway_included():
+    # 배차대기가 있으면 예상 대기·접근에 포함됨을 명시(가산식·정방향).
+    text = arrival_briefing(
+        destination_name="신도림역",
+        depart_at=datetime(2026, 6, 29, 10, 0),
+        recommended=_arr_route(
+            estimated_arrival=datetime(2026, 6, 29, 10, 40),
+            buffer_min=20,
+            buffer_breakdown={"base": 5, "headway": 15},
+        ),
+    )
+    assert "예상 대기·접근 20분" in text
+    assert "배차 대기(약 15분)를 포함한 값이에요." in text
+    assert "여유" not in text  # 정방향은 '여유'(안전 마진) 표현을 쓰지 않는다
+
+
+# --- last_departure_briefing (막차 역산, 지하철 전용) ---
+def test_last_departure_briefing_can_depart_now():
+    text = last_departure_briefing(
+        deadline=datetime(2026, 6, 30, 0, 25),
+        bottleneck_label="5호선",
+        can_depart_now=True,
+    )
+    assert text == (
+        "막차를 놓치지 않으려면 늦어도 00:25에는 나서야 해요. "
+        "가장 빡빡한 구간은 5호선이에요."
+    )
+    assert "기점" not in text  # 버스 근사 문구 제거됨
+
+
+def test_last_departure_briefing_already_missed():
+    text = last_departure_briefing(
+        deadline=datetime(2026, 6, 29, 23, 0),
+        bottleneck_label="2호선",
+        can_depart_now=False,
+    )
+    assert "이미" in text and "막차" in text
+
+
+def test_last_departure_briefing_none_when_unresolved():
+    assert (
+        last_departure_briefing(
+            deadline=None, bottleneck_label=None, can_depart_now=False
+        )
+        is None
+    )
 
 
 # --- itinerary_briefing ---

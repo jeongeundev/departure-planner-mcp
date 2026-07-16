@@ -6,13 +6,18 @@ rank_routes + recommend: feasible(출발>=now), 추천=최늦 실현가능(동�
 순수 로직 — 외부 의존 없음.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from app.engine.schedule import (
     RouteInput,
+    RouteLeg,
     curate_routes,
+    forward_arrival,
+    forward_timing_summary,
     rank_routes,
+    rank_routes_forward,
     recommend,
+    recommend_forward,
     reverse_departure,
     timing_summary,
 )
@@ -135,3 +140,65 @@ def test_timing_summary_prefixes_prev_day_on_midnight_cross():
         datetime(2026, 6, 30, 0, 10), datetime(2026, 6, 29, 23, 40), 20, 10, {"base": 10}
     )
     assert s == "00:10 도착 - 이동 20분 - 여유 10분 = 전날 23:40 출발"
+
+
+# --- forward (정방향 도착 예측) ---
+def test_forward_arrival_basic():
+    # 출발 10:00 + 버퍼 5 + 이동 19 = 10:24 도착.
+    assert forward_arrival(datetime(2026, 6, 29, 10, 0), 19, 5) == datetime(2026, 6, 29, 10, 24)
+
+
+def test_rank_routes_forward_applies_interval_headway():
+    depart = datetime(2026, 6, 29, 10, 0)
+    low = RouteInput(
+        mode="subway", total_time_min=18, walk_min=9, transfer_count=0, transit_intervals=(15,)
+    )
+    ranked = rank_routes_forward(depart, [low])[0]
+    assert ranked.buffer_min == 5 + 15
+    assert ranked.arrival == depart + timedelta(minutes=18 + 20)
+
+
+def test_recommend_forward_is_earliest_arrival():
+    depart = datetime(2026, 6, 29, 10, 0)
+    rec = recommend_forward(rank_routes_forward(depart, [SUBWAY, BUS]))
+    assert rec.route.mode == "subway"  # 18분이 가장 이르게 도착
+
+
+def test_recommend_forward_none_when_empty():
+    assert recommend_forward([]) is None
+
+
+def test_forward_timing_summary_base_only():
+    # 정방향은 가산식(출발 + 이동 + 예상 대기·접근 = 도착), '여유'가 아니라 예상 소요다(ADR-034).
+    s = forward_timing_summary(
+        datetime(2026, 6, 29, 10, 0), datetime(2026, 6, 29, 10, 24), 19, 5, {"base": 5}
+    )
+    assert s == "10:00 출발 + 이동 19분 + 예상 대기·접근 5분 = 10:24 도착"
+
+
+def test_forward_timing_summary_breaks_down_headway():
+    s = forward_timing_summary(
+        datetime(2026, 6, 29, 10, 0),
+        datetime(2026, 6, 29, 10, 43),
+        18,
+        20,
+        {"base": 5, "headway": 15},
+    )
+    assert s == "10:00 출발 + 이동 18분 + 예상 대기·접근 20분(접근 5 + 대기 15) = 10:43 도착"
+
+
+def test_forward_timing_summary_marks_next_day_on_midnight_cross():
+    s = forward_timing_summary(
+        datetime(2026, 6, 29, 23, 50), datetime(2026, 6, 30, 0, 20), 20, 10, {"base": 10}
+    )
+    assert s == "23:50 출발 + 이동 20분 + 예상 대기·접근 10분 = 다음날 00:20 도착"
+
+
+# --- RouteLeg (막차 역산용 구간 정보) ---
+def test_route_input_legs_default_empty():
+    assert SUBWAY.legs == ()
+
+
+def test_route_leg_carries_ids():
+    leg = RouteLeg(kind="subway", section_time_min=11, start_id=264, end_id=234, way_code=1)
+    assert leg.start_id == 264 and leg.end_id == 234 and leg.way_code == 1

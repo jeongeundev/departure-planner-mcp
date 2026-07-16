@@ -1,0 +1,296 @@
+{
+    "result": {
+        "notificationCode": 0,
+        "notificationMessage": "\uc815\uc0c1\uc801\uc73c\ub85c \uc870\ud68c \ub418\uc5c8\uc2b5\ub2c8\ub2e4",
+        "path": [
+            {
+                "pathType": 1,
+                "info": {
+                    "day": 1,
+                    "totalTime": 23,
+                    "subwayTravelTime": 12,
+                    "exchangeWalkTime": 2,
+                    "subwayTravelDistance": 7300,
+                    "firstStartStationName": "\uc2e0\uc815",
+                    "firstStartLaneID": 5,
+                    "firstStartLaneName": "5\ud638\uc120",
+                    "lastEndStationName": "\uc2e0\ub3c4\ub9bc",
+                    "lastEndLaneID": 2,
+                    "lastEndLaneName": "2\ud638\uc120",
+                    "departureTime": "00:40:50",
+                    "arrivalTime": "01:04:00",
+                    "stationCount": 5,
+                    "transferCount": 1,
+                    "cardFare": 1550
+                },
+                "subPath": [
+                    {
+                        "movingType": 1,
+                        "sectionTime": 1,
+                        "laneID": 5,
+                        "laneName": "5\ud638\uc120",
+                        "isExpressLane": "N",
+                        "startName": "\uc2e0\uc815",
+                        "endName": "\uae4c\uce58\uc0b0",
+                        "startID": 519,
+                        "endID": 518,
+                        "departureTime": "00:40:50",
+                        "arrivalTime": "00:42:40",
+                        "stopStationCount": 1,
+                        "wayCode": 1,
+                        "wayName": "\ubc29\ud654",
+                        "fastTrain": 1,
+                        "fastDoor": 1,
+                        "passStopList": {
+                            "stations": [
+                                {
+                                    "index": 0,
+                                    "stationID": 519,
+                                    "stationName": "\uc2e0\uc815",
+                                    "travelTime": 0,
+                                    "departureTime": "00:40:50",
+                                    "isStop": "Y"
+                                },
+                                {
+                                    "index": 1,
+                                    "stationID": 518,
+                                    "stationName": "\uae4c\uce58\uc0b0",
+                                    "travelTime": 1,
+                                    "arrivalTime": "00:42:40",
+                                    "isStop": "Y"
+                                }
+                            ]
+                        },
+                        "prevTrain": {
+                            "laneID": 5,
+                            "laneName": "5\ud638\uc120",
+                            "isExpressLane": "N",
+                            "departureTime": "00:26:50",
+                            "wayName": "\ubc29\ud654"
+                        }
+                    },
+                    {
+                        "movingType": 2,
+                        "sectionTime": 2,
+                        "departureTime": "00:42:40",
+                        "arrivalTime": "00:44:20"
+                    },
+                    {
+                        "movingType": 1,
+                        "sectionTime": 11,
+                        "laneID": 2,
+                        "laneName": "2\ud638\uc120",
+                        "isExpressLane": "N",
+                        "startName": "\uae4c\uce58\uc0b0",
+                        "endName": "\uc2e0\ub3c4\ub9bc",
+                        "startID": 264,
+                        "endID": 234,
+                        "departureTime": "00:53:00",
+                        "arrivalTime": "01:04:00",
+                        "stopStationCount": 4,
+                        "wayCode": 1,
+                        "wayName": "\uc2e0\ub3c4\ub9bc",
+                        "passStopList": {
+                            "stations": [
+                                {
+                                    "index": 0,
+                                    "stationID": 264,
+                                    "stationName": "\uae4c\uce58\uc0b0",
+                                    "travelTime": 0,
+                                    "departureTime": "00:53:00",
+                                    "isStop": "Y"
+                                },
+                                {
+                                    "index": 1,
+                                    "stationID": 263,
+                                    "stationName": "\uc2e0\uc815\ub124\uac70\ub9ac",
+                                    "travelTime": 2,
+                                    "arrivalTime": "00:55:30",
+                                    "departureTime": "00:56:00",
+                                    "isStop": "Y"
+                                },
+                                {
+                                    "index": 2,
+                                    "stationID": 262,
+                                    "stationName": "\uc591\ucc9c\uad6c\uccad",
+                                    "travelTime": 6,
+                                    "arrivalTime": "00:59:00",
+                                    "departureTime": "00:59:30",
+                                    "isStop": "Y"
+                                },
+                                {
+                                    "index": 3,
+                                    "stationID": 261,
+                                    "stationName": "\ub3c4\ub9bc\ucc9c",
+                                    "travelTime": 9,
+                                    "arrivalTime": "01:02:00",
+                                    "departureTime": "01:02:30",
+                                    "isStop": "Y"
+                                },
+                                {
+                                    "index": 4,
+                                    "stationID": 234,
+                                    "stationName": "\uc2e0\ub3c4\ub9bc",
+                                    "travelTime": 11,
+                                    "arrivalTime": "01:04:00",
+                                    "isStop": "Y"
+                                }
+                            ]
+                        },
+                        "prevTrain": {
+                            "laneID": 2,
+                            "laneName": "2\ud638\uc120",
+                            "isExpressLane": "N",
+                            "departureTime": "00:38:00",
+                            "wayName": "\uc2e0\ub3c4\ub9bc"
+                        }
+                    }
+                ]
+            },
+            {
+                "pathType": 2,
+                "info": {
+                    "day": 1,
+                    "totalTime": 23,
+                    "subwayTravelTime": 12,
+                    "exchangeWalkTime": 2,
+                    "subwayTravelDistance": 7300,
+                    "firstStartStationName": "\uc2e0\uc815",
+                    "firstStartLaneID": 5,
+                    "firstStartLaneName": "5\ud638\uc120",
+                    "lastEndStationName": "\uc2e0\ub3c4\ub9bc",
+                    "lastEndLaneID": 2,
+                    "lastEndLaneName": "2\ud638\uc120",
+                    "departureTime": "00:40:50",
+                    "arrivalTime": "01:04:00",
+                    "stationCount": 5,
+                    "transferCount": 1,
+                    "cardFare": 1550
+                },
+                "subPath": [
+                    {
+                        "movingType": 1,
+                        "sectionTime": 1,
+                        "laneID": 5,
+                        "laneName": "5\ud638\uc120",
+                        "isExpressLane": "N",
+                        "startName": "\uc2e0\uc815",
+                        "endName": "\uae4c\uce58\uc0b0",
+                        "startID": 519,
+                        "endID": 518,
+                        "departureTime": "00:40:50",
+                        "arrivalTime": "00:42:40",
+                        "stopStationCount": 1,
+                        "wayCode": 1,
+                        "wayName": "\ubc29\ud654",
+                        "fastTrain": 1,
+                        "fastDoor": 1,
+                        "passStopList": {
+                            "stations": [
+                                {
+                                    "index": 0,
+                                    "stationID": 519,
+                                    "stationName": "\uc2e0\uc815",
+                                    "travelTime": 0,
+                                    "departureTime": "00:40:50",
+                                    "isStop": "Y"
+                                },
+                                {
+                                    "index": 1,
+                                    "stationID": 518,
+                                    "stationName": "\uae4c\uce58\uc0b0",
+                                    "travelTime": 1,
+                                    "arrivalTime": "00:42:40",
+                                    "isStop": "Y"
+                                }
+                            ]
+                        },
+                        "prevTrain": {
+                            "laneID": 5,
+                            "laneName": "5\ud638\uc120",
+                            "isExpressLane": "N",
+                            "departureTime": "00:26:50",
+                            "wayName": "\ubc29\ud654"
+                        }
+                    },
+                    {
+                        "movingType": 2,
+                        "sectionTime": 2,
+                        "departureTime": "00:42:40",
+                        "arrivalTime": "00:44:20"
+                    },
+                    {
+                        "movingType": 1,
+                        "sectionTime": 11,
+                        "laneID": 2,
+                        "laneName": "2\ud638\uc120",
+                        "isExpressLane": "N",
+                        "startName": "\uae4c\uce58\uc0b0",
+                        "endName": "\uc2e0\ub3c4\ub9bc",
+                        "startID": 264,
+                        "endID": 234,
+                        "departureTime": "00:53:00",
+                        "arrivalTime": "01:04:00",
+                        "stopStationCount": 4,
+                        "wayCode": 1,
+                        "wayName": "\uc2e0\ub3c4\ub9bc",
+                        "passStopList": {
+                            "stations": [
+                                {
+                                    "index": 0,
+                                    "stationID": 264,
+                                    "stationName": "\uae4c\uce58\uc0b0",
+                                    "travelTime": 0,
+                                    "departureTime": "00:53:00",
+                                    "isStop": "Y"
+                                },
+                                {
+                                    "index": 1,
+                                    "stationID": 263,
+                                    "stationName": "\uc2e0\uc815\ub124\uac70\ub9ac",
+                                    "travelTime": 2,
+                                    "arrivalTime": "00:55:30",
+                                    "departureTime": "00:56:00",
+                                    "isStop": "Y"
+                                },
+                                {
+                                    "index": 2,
+                                    "stationID": 262,
+                                    "stationName": "\uc591\ucc9c\uad6c\uccad",
+                                    "travelTime": 6,
+                                    "arrivalTime": "00:59:00",
+                                    "departureTime": "00:59:30",
+                                    "isStop": "Y"
+                                },
+                                {
+                                    "index": 3,
+                                    "stationID": 261,
+                                    "stationName": "\ub3c4\ub9bc\ucc9c",
+                                    "travelTime": 9,
+                                    "arrivalTime": "01:02:00",
+                                    "departureTime": "01:02:30",
+                                    "isStop": "Y"
+                                },
+                                {
+                                    "index": 4,
+                                    "stationID": 234,
+                                    "stationName": "\uc2e0\ub3c4\ub9bc",
+                                    "travelTime": 11,
+                                    "arrivalTime": "01:04:00",
+                                    "isStop": "Y"
+                                }
+                            ]
+                        },
+                        "prevTrain": {
+                            "laneID": 2,
+                            "laneName": "2\ud638\uc120",
+                            "isExpressLane": "N",
+                            "departureTime": "00:38:00",
+                            "wayName": "\uc2e0\ub3c4\ub9bc"
+                        }
+                    }
+                ]
+            }
+        ]
+    }
+}

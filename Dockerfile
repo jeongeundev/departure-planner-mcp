@@ -1,17 +1,14 @@
 # 언제나가(Eonjenaga) MCP 서버 — Streamable HTTP, 무상태. (로컬 DB 없음 — 경로·날씨·일정은 라이브)
 #
-# ⚠️ 이미지 = 코드만. 시크릿(키 3종·Fernet·DSN·OAuth)은 이미지에 굽지 않고 PlayMCP KC
-#    런타임 env/시크릿으로 **주입**한다(공지로 개통, ADR-029 2026-07-08b 갱신). → 키가 없어
-#    private 레지스트리 강제 아님(public 허용, private 유지도 무해).
+# ⚠️ 이미지 = 코드만. 시크릿(API 키 3종)은 이미지에 굽지 않고 KC 런타임 env/시크릿으로
+#    **주입**한다(ADR-029). → 키가 없어 private 레지스트리 강제 아님(public 허용).
+#    익명 읽기전용 — OAuth·DB 시크릿 없음(ADR-032).
 #
 # 빌드 (KC/PlayMCP는 amd64 — Apple Silicon이면 --platform 필수):
 #   docker buildx build --platform linux/amd64 -t eonjenaga --load .   (scripts/deploy_build.sh)
 #   push 전 로컬 컨테이너 스모크: env 주입으로 search_place 200(굽기 아님)·GET /health 200.
 #
-# 주입 env(auth8): ODSAY_API_KEY·KAKAO_REST_KEY·KMA_SERVICE_KEY·MCP_TOKEN_CIPHER_KEY·
-#   USERSTORE_DB_URL(?sslmode=require 포함)·KAKAO_CLIENT_SECRET·MCP_OAUTH_CLIENT_SECRET·
-#   MCP_JWT_SECRET·MCP_ISSUER_URL·MCP_OAUTH_CLIENT_ID·MCP_JWT_KID·KAKAO_REDIRECT_URI·
-#   PLAYMCP_REDIRECT_URI (+옵션 MCP_CLIENT_SCOPES·MCP_ALLOWED_HOSTS). 상세 = docs/DEPLOY.md.
+# 주입 env(3종): ODSAY_API_KEY·KAKAO_REST_KEY·KMA_SERVICE_KEY. 상세 = docs/DEPLOY.md.
 #
 # ⚠️ ODsay 키는 IP 허용목록 제한 — KC 서버 공인 IP를 lab.odsay.com 허용목록에 등록해야
 #    라이브에서 ApiKeyAuthFailed가 안 난다(docs/PROGRESS.md 잔여 액션).
@@ -32,7 +29,7 @@ ENV MCP_TRANSPORT=http \
 
 EXPOSE 8080
 
-# liveness 헬스체크 — auth 면제 /health(200, DB 미접촉). start-period가 cold-start DB 재시도(~15s)+부팅 흡수.
+# liveness 헬스체크 — /health(200, DB 미접촉). start-period가 부팅을 흡수.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=30s --retries=3 \
   CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=2).status==200 else 1)"
 

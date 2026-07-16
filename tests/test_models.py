@@ -7,7 +7,6 @@ from datetime import datetime, timedelta
 
 from app.models import (
     AvailableSlot,
-    CalendarSuggestion,
     DeparturePlan,
     Itinerary,
     ItineraryItem,
@@ -159,21 +158,13 @@ def test_naive_datetime_input_still_accepted():
 def test_briefing_fields_default_none():
     # 비서 문장은 옵션(ADR-017) — 기본은 None이라 기존 구조화 필드 계약 불변.
     assert DeparturePlan(arrive_by=datetime(2026, 7, 2, 14, 0)).briefing is None
-    assert DeparturePlan(arrive_by=datetime(2026, 7, 2, 14, 0)).calendar_suggestion is None
     assert WeatherResult().briefing is None
     assert Itinerary().briefing is None
     assert SlotResult().briefing is None
 
 
-def test_calendar_suggestion_datetimes_serialized_with_kst_offset():
-    # 캘린더 재료의 start/end도 RFC 3339 KST 오프셋이어야 호스트가 그대로 이벤트로 쓸 수 있다.
-    cs = CalendarSuggestion(
-        title="이동: 신정역 → 신도림역",
-        start=datetime(2026, 7, 2, 13, 38),
-        end=datetime(2026, 7, 2, 14, 0),
-        location="신도림역",
-        memo="신정 -[수도권 2호선]- 신도림",
-    )
-    d = cs.model_dump(mode="json")
-    _assert_kst_aware(d["start"])
-    _assert_kst_aware(d["end"])
+def test_plan_status_defaults_ok_and_no_calendar_field():
+    # 익명 읽기전용 — 캘린더 등록 재료 필드는 제거됐고(ADR-034), status 기본은 ok.
+    plan = DeparturePlan(arrive_by=datetime(2026, 7, 2, 14, 0))
+    assert plan.status == "ok"
+    assert not hasattr(plan, "calendar_suggestion")

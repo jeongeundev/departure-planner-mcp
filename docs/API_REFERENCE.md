@@ -1,8 +1,10 @@
 # API·도구 레퍼런스 (언제나가 / Eonjenaga)
 
+> ⚠️ **ADR-032/033/034(2026-07): 익명 읽기전용 8도구.** 쓰기 2도구(create_calendar_event·sync_travel_blocks)·OAuth·캘린더 응답 필드는 전부 폐기됐다(최신은 `CLAUDE.md`·ADR-034). 현 도구 = **8개**: search_place·plan_departure·estimate_arrival·plan_last_departure·get_weather·review_schedule·find_available_slot·plan_route_schedule.
+
 > **이 문서는 "작업할 때마다 헷갈리는 것"을 한 곳에 모은 참조표다.**
 > ① 외부 API(카카오·ODsay·기상청)가 **실제로 뭘 돌려주는지** + **우리가 그중 뭘 쓰는지**,
-> ② 우리 도구 5개의 **입력·출력 스펙**, ③ 코드/카테고리 **값 표**.
+> ② 우리 도구 8개의 **입력·출력 스펙**, ③ 코드/카테고리 **값 표**.
 > 근거: `app/services/*_client.py`, `app/models.py`, `app/server.py`, `app/service.py`,
 > `app/engine/*`, `app/matching.py`, `tests/fixtures/*.json`(실측 샘플). 코드가 바뀌면 여기도 갱신.
 
@@ -18,7 +20,7 @@
 | **기상청** | 격자 변환만 **swap** 필요: `dfs_xy_conv(lat=y, lon=x)` | `service._safe_weather` |
 | **시간** | 전부 **KST(Asia/Seoul)**. 내부 계산은 **naive=KST**. 입력 datetime은 `_as_naive_kst`로 정규화, JSON 출력만 `+09:00` 오프셋 부여 | `models.KstDateTime`, `service._as_naive_kst` |
 | **인증 위치** | 카카오=**헤더** `Authorization: KakaoAK {키}` · ODsay=**쿼리** `apiKey` · 기상청=**쿼리** `serviceKey` | 각 client |
-| **환경변수** | `KAKAO_REST_KEY` · `ODSAY_API_KEY` · `KMA_SERVICE_KEY` (`.env`, 자동로드 없음) | `server.create_service` |
+| **환경변수** | `KAKAO_REST_KEY` · `ODSAY_API_KEY` · `KMA_SERVICE_KEY` (필수) + `SEOUL_SUBWAY_KEY`(선택, 지하철 첫-leg 실시간 ADR-035) (`.env`, 자동로드 없음) | `server.create_service` |
 
 재시도 공통(3종 동일): 4xx는 즉시 전파, **단 408·429·5xx·연결오류는 지수백오프 재시도**(`max_retries=3`, `backoff=0.5·2^n`).
 
@@ -204,9 +206,9 @@ response.body.items.item[] = 예보 슬롯들
 
 ---
 
-## 4. 우리 도구 — 구현 5개 + 목표 2개 (`server.py` + `service.py`)
+## 4. 우리 도구 — 8개 (전부 읽기전용, `server.py` + `service.py`)
 
-공통(구현 5개): **전부 읽기전용**(annotations `readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=true`). 모든 응답에 `disclaimer`(경로계열은 "powered by ODsay" 병기). 시각 입력은 KST. 목표 쓰기 2개(§4-6·4-7)는 별도 annotations(읽기전용 아님)로 사용자 명시 요청 후에만 호출된다(ADR-025 ⓐ).
+공통: **8도구 전부 읽기전용·무상태**(annotations `readOnlyHint=true, destructiveHint=false, idempotentHint=true, openWorldHint=true`). 익명 — 개인정보 미보유·인증 불필요, 캘린더를 읽지도 쓰지도 않는다(ADR-032/034). 모든 응답에 `disclaimer`(경로계열은 "powered by ODsay" 병기). 시각 입력은 KST. 경로계열 4도구(plan_departure·estimate_arrival·plan_last_departure·plan_route_schedule)는 ODsay 429 소진 시 예외 대신 `status`/`resolution_status="rate_limited"`로 응답한다(부분 결과 날조 금지, ADR-034).
 
 ### 4-1. `search_place(query: str) → PlaceResult`
 장소·역명 → 좌표. **유일 특정일 때만** `resolved`, 아니면 `candidates`로 되묻기(임의 선택 금지).
@@ -228,13 +230,15 @@ DeparturePlan {
   alternatives: RouteOption[],       // 큐레이션 대표들(최소환승/최소도보 등)
   weather: WeatherInfo|null,         // 도착지·도착시각, 특이할 때만
   weather_status: WeatherStatus|null,
+  briefing: string|null,             // 추천 있을 때만 채우는 비서 한 문장
+  status: "ok"|"rate_limited",       // 429 소진 시 rate_limited(ADR-034)
   unresolved: string[],              // 좌표 특정 못 한 query
   disclaimer
 }
 ```
 - **입력**: `arrive_by`(KST datetime), `buffer_minutes?`(주면 base 마진 override).
 - **unresolved 있으면** 경로 계산을 건너뛰고 그 목록만 채워 반환(되묻기).
-- 경로=핵심(실패 시 예외 전파), 날씨=best-effort(실패해도 경로는 살아있고 `weather_status=UNAVAILABLE`).
+- 경로=핵심(실패 시 예외 전파, 단 429는 `status=rate_limited`로 graceful), 날씨=best-effort(실패해도 경로는 살아있고 `weather_status=UNAVAILABLE`).
 
 ### 4-3. `get_weather(place, at_time) → WeatherResult`
 ```
@@ -263,17 +267,72 @@ SlotResult { place: PlaceRef|null, slots: AvailableSlot[], unresolved: string[],
 - 같은 좌표면 이동 0분(`_STAY`)으로 단락(경로탐색 빈결과로 슬롯 증발 방지).
 - 종료시각 없는 일정·장소 없는 일정이 있으면 `message`로 사유 안내(조용한 빈 배열 금지).
 
-### 4-6. `create_calendar_event(...)` → (목표, 미구현)
-사용자가 명시 요청한 **일반 user event** 생성. travel block metadata 없음. `CalendarWriter.create_event(...)` 호출(구현체: `KakaoTalkCalendarSource`). 사용자 명시 요청 후에만 실행(ADR-025 ⓐ).
+**재현 예시** (엔진 산식 검증 — 각 구간 이동 19분·버퍼 8분, `test_find_slot_between_events` 재현):
+```jsonc
+// Request
+{ "place": "신림역", "duration_minutes": 60, "events": [
+    { "title": "강남", "place": "강남역", "start": "2026-06-30T11:00", "end": "2026-06-30T11:30" },
+    { "title": "판교", "place": "판교역", "start": "2026-06-30T17:00" } ] }
+// Response (요지)
+{ "place": {"name":"신림역", ...},
+  "slots": [ { "start": "2026-06-30T11:57", "end": "2026-06-30T16:33" } ],
+  "status": "ok", "briefing": "…비어 있어요…", "disclaimer": "…" }
 ```
-CreateCalendarEventResult { event: CalendarEventRef, disclaimer }  // 초안 — 최종 스키마는 구현 단계에서 확정
-```
+- `start = 이전 일정 종료(11:30) + 강남→신림 이동 19 + 버퍼 8 = 11:57`.
+- `end = 다음 일정 시작(17:00) − 신림→판교 이동 19 − 버퍼 8 = 16:33`. 창(11:57~16:33=276분) ≥ `duration_minutes`(60)이라 슬롯 성립.
 
-### 4-7. `sync_travel_blocks(...)` → (목표, 미구현)
-`review_schedule`이 계산한 **이동 일정(travel block)만** 처리. 그날 기존 travel block을 조회한 뒤 **upsert**(중복 방지·멱등), reminders 명시 설정. `CalendarWriter.upsert_travel_blocks(day, blocks)` 호출. metadata `created_by:eonjenaga-mcp`·`type:travel_block`로 식별(§5 TravelBlock 참고, 되먹임 방지 — `fetch_events`가 이 metadata를 가진 이벤트를 기본 제외). 사용자 명시 요청 후에만 실행.
+### 4-6. `estimate_arrival(origin, destination, depart_at?, buffer_minutes?) → ArrivalPlan`
+**정방향** — "지금(또는 `depart_at`) 나가면 몇 시 도착?"(역산의 반대, ADR-033). 최조 도착 경로 + 대안.
 ```
-SyncTravelBlocksResult { synced: TravelBlockRef[], skipped_existing: int, disclaimer }  // 초안
+ArrivalPlan {
+  depart_at,                         // depart_at 미지정이면 now(KST)
+  origin: PlaceRef|null, destination: PlaceRef|null,
+  recommended: RouteOption|null,     // 가장 이르게 도착하는 경로(estimated_arrival 채움)
+  alternatives: RouteOption[],
+  weather: null, weather_status: null,  // 항상 null — 자동 날씨 미조회, get_weather에 위임(ADR-034)
+  briefing: string|null,
+  status: "ok"|"rate_limited",
+  unresolved: string[], disclaimer
+}
 ```
+- `estimated_arrival = depart_at + 버퍼 + 이동`. 표현은 **가산식**(`"…출발 + 이동 N분 + 예상 대기·접근 M분 = …도착"`, ADR-034 ⓕ).
+- 날씨는 조회하지 않는다(정방향은 도착 확정 후 순차 조회라 p99 리스크 → `get_weather` 별도 호출).
+
+### 4-7. `plan_last_departure(origin, destination, buffer_minutes?) → LastDeparturePlan`
+**막차 역산(지하철 전용)** — "막차 안 끊기고 가려면 언제까지 출발?" `min_i(구간 막차 − 누적) − 버퍼`(가장 빡빡한 구간이 병목, ADR-033/034).
+```
+LastDeparturePlan {
+  resolution_status: "resolved"|"unresolved"|"unsupported"|"no_route"|"unresolved_places"|"rate_limited",
+  departure_status: "available"|"already_missed"|null,   // 시한 있을 때만
+  can_depart_now: bool|null,                             // 시한 미확정이면 null
+  origin, destination,
+  depart_deadline: datetime|null,    // 최종 출발 시한(분 내림, 미해소면 null)
+  route: RouteOption|null,
+  constraints: LegConstraintInfo[],  // 구간별 막차·누적·병목
+  bottleneck: string|null,           // 가장 빡빡한 구간 라벨
+  buffer_min, buffer_breakdown, day_type: "weekday"|"saturday"|"sunday"|null,
+  briefing, message, unresolved, candidates, disclaimer
+}
+```
+- **두 축 분리(ADR-034 ⓑ)**: `resolution_status`=계산이 해소됐나, `departure_status`/`can_depart_now`=지금 나가도 타나. 예: 시한이 이미 지났으면 `{resolution_status:"resolved", departure_status:"already_missed", can_depart_now:false}`.
+- **버스 포함 경로 = `unsupported`**(정류소별 버스 막차 데이터 없음 → 시한 단정 안 함, 조기 반환). **`resolved`는 지하철 전용·subwayPathSchedule 단일 콜 성공 시에만.** 단일 콜 실패 → `unresolved`(deadline null).
+- 노출 시각은 **분 내림**(반올림 금지 — 늦게 보내면 막차를 놓친다). 버퍼는 base만(막차는 "그 차를 타야" 해 배차대기 무의미).
+
+### 4-8. `plan_route_schedule(visits, start_from?, end_place?, depart_at?, finish_by?, buffer_minutes?) → RoutePlan`
+여러 장소의 **저이동 방문 순서**(동선) + 타임라인(read-only, ADR-030). 방문 2~6곳.
+```
+RoutePlan {
+  status: "ok"|"need_places"|"too_many_places"|"unresolved"|"rate_limited",
+  visit_order: string[], timeline: TimelineItem[],
+  total_travel_min: int|null, feasible: bool,
+  rationale: string|null,            // 동률이면 우열 대신 "…모두 N분으로 동일…"(ADR-034 ⓖ)
+  alternatives: RouteAlternative[],  // 각 { visit_order, total_travel_min, equivalent }
+  depart_at: datetime|null,          // depart_at/finish_by 없으면 절대 시각 미노출
+  message, briefing, display, disclaimer
+}
+```
+- 2단계 하이브리드: 하버사인 top-K 순서 후보 → 유향 간선 합집합만 ODsay 실측(콜 예산 ≤8) → 재평가·전방 체이닝.
+- **동률(ADR-034 ⓖ)**: 추천과 총 이동이 같은 대안은 `equivalent=true`, `rationale`은 동률 문구(근거 없는 우열 금지).
 
 ---
 
@@ -304,6 +363,19 @@ SyncTravelBlocksResult { synced: TravelBlockRef[], skipped_existing: int, discla
 | `timing_summary` | str? | `"21:00 도착 - 이동 19분 - 여유 5분 = 20:36 출발"` |
 | `feasible` | bool | 출발 ≥ 현재인가 |
 | `note` | str? | 과거·심야·저빈도·배차 경고 |
+| `first_leg_realtime` | `FirstLegRealtime`? | 첫 지하철 leg 실시간 다음 열차(서울·임박 시만, ADR-035). 없으면 배차평균(degrade) |
+
+### `FirstLegRealtime` — 첫 승차 지하철 실시간(ADR-035, estimate_arrival·plan_departure 임박)
+| 필드 | 타입 | 의미 |
+|---|---|---|
+| `boarding` / `line` | str | 승차역 / 노선 라벨 |
+| `toward` | str? | 우리 방향 방면역(방향 매칭 키) |
+| `next_wait_minutes` | int? | 다음 열차까지(분, 올림) |
+| `next_message` | str? | 실시간 표시 메시지(`arvlMsg2`, 예 "전역 도착") |
+| `following_wait_minutes` | int? | 그다음 열차까지(놓쳤을 때 추가 대기) |
+| `data_time` | str? | 데이터 생성 시각(`recptnDt`, 실시간 시각 보존) |
+| `guidance` | str? | 출발 타이밍 조언 문구(원시 나열 아님) |
+> ⚠️ **실시간이라 호출마다 달라진다**(`data_time`에 기준 시각 보존). `estimated_arrival`(시간표)와 별개 오버레이 — 첫 leg만 실시간, 나머지는 배차평균.
 
 ### `WeatherInfo` — 예보 한 슬롯 (안내용, 가산 아님)
 | 필드 | 타입 | 의미 |
@@ -324,8 +396,17 @@ SyncTravelBlocksResult { synced: TravelBlockRef[], skipped_existing: int, discla
 | `unremarkable` | 조회됐으나 특이사항 없어 생략(plan_departure 한정) | 언급 생략 |
 > `weather_status` 자체가 `null`인 경우 = 장소 미특정이라 **조회를 아예 안 함**.
 
-### `ScheduleEvent` — 입력(호스트 또는 CalendarSource가 채움)
-`{ title?, place?(역명/주소 문자열), start(필수), end? }` — 전부 KST. 표준 캘린더 필드(summary/location/start/end)에 매핑되는 provider 독립 통일 형태(ADR-012, ADR-025 ⓑ). 목표: `CalendarSource.fetch_events`가 호스트의 `events` 인자 대신 이 형태로 채운다(익명 모드는 `events` 인자로 계속 존속).
+### `ArrivalPlan` / `LastDeparturePlan` / `RoutePlan`
+§4-6·4-7·4-8의 응답 스키마 참조. 모두 `disclaimer` 포함(막차는 `LAST_TRAIN_DISCLAIMER` — 지하철 전용·공휴일 미반영 상시 고지).
+
+### `LegConstraintInfo` — 막차 역산 구간별 내역
+`{ leg_label, boarding_point?, last_time?(분 내림), cumulative_min, latest_departure?(분 내림), slack_min?, source?, is_bottleneck }` — **환승역별 막차를 낱개로** 표면화(예 "여의도 5호선 막차 00:28"). `slack_min` = 직전 구간 도착→이 열차까지 환승 여유(분); **최소인 구간이 병목**(약한 고리, ADR-035). subwayPathSchedule 응답의 구간별 시각을 추가 콜 없이 파싱.
+
+### `RouteAlternative` — plan_route_schedule 대안 순서
+`{ visit_order: string[], total_travel_min: int|null, equivalent: bool }` — `equivalent=true`면 추천과 총 이동이 같은 동률(ADR-034 ⓖ).
+
+### `ScheduleEvent` — 입력(호스트가 대화·자기 캘린더 도구에서 채움)
+`{ title?, place?(역명/주소 문자열), start(필수), end? }` — 전부 KST. 서버는 캘린더를 읽지도 쓰지도 않는다 — 일정은 ⓐ사용자의 말 ⓑ호스트 자신의 캘린더 도구가 `events` 인자로 넘긴다(ADR-012/032).
 
 ### `ItineraryItem`
 `{ title?, place: PlaceRef?, arrive_by, depart_from_prev_at?, leg: RouteOption?, feasible, note? }`
@@ -333,17 +414,13 @@ SyncTravelBlocksResult { synced: TravelBlockRef[], skipped_existing: int, discla
 ### `AvailableSlot`
 `{ start, end }` — 새 장소에 머물 수 있는 시간창.
 
-### `TimelineItem` — (목표, 미구현) review_schedule 구조화 응답
-`{ kind: "travel"|"schedule", time, ... }` — schedule item과 travel item을 시간순 병합한 구조화 배열(ADR-025 ⓕ). LLM이 직접 렌더링 가능한 데이터 모델로, 문자열 생성에 의존하지 않는다. 파이프라인: `TimelineItem[] → itinerary_display(렌더러, 기존 유지) → LLM/user response`. 정확한 필드 구성은 구현 단계에서 확정.
-
-### `TravelBlock` / `CalendarEventRef` — (목표, 미구현) Calendar event 분류
-- **User event**: 사용자가 만든 실제 일정 — 수정·삭제 대상 아님.
-- **Travel block**: MCP가 만든 이동 일정 — metadata `created_by:eonjenaga-mcp`·`type:travel_block`로 식별, 재계산 가능, `sync_travel_blocks` 대상. `CalendarSource.fetch_events`는 이 metadata를 가진 이벤트를 **기본 제외**하고 반환(되먹임 방지, ADR-025 ⓓ).
-- **시간대**: 톡캘린더는 UTC ISO timestamp로 옴 → `KakaoTalkCalendarSource`(client 경계)에서 기존 내부 규약(naive KST)으로 변환 후 진입. 내부 규약 자체는 naive KST로 불변(ADR-025 ⓖ, tz-aware 마이그레이션은 범위 밖).
+### `TimelineItem` — review_schedule·plan_route_schedule 구조화 응답
+`{ kind: "travel"|"schedule", start, end?, title?, origin: PlaceRef?, place: PlaceRef?, leg: RouteOption? }` — schedule item과 travel item을 시간순 병합한 구조화 배열(ADR-025 ⓕ). LLM이 문자열 파싱 없이 직접 렌더링할 수 있다.
 
 ### 상수
 - `DISCLAIMER` = "시간표 기반 참고치이며 실시간 교통·연착·막차에 따라 다를 수 있으니 여유를 두세요."
 - `ROUTE_DISCLAIMER` = `DISCLAIMER` + " 경로 정보 powered by ODsay."
+- `LAST_TRAIN_DISCLAIMER` = "막차 시각은 시간표 기반이며 공휴일은 반영되지 않습니다(평일·토·일 기준). 지하철 전용 경로만 지원하며, 버스가 포함된 경로는 막차 시한을 제공하지 않습니다. 경로 정보 powered by ODsay."
 
 ---
 

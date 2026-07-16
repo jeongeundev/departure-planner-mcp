@@ -1,40 +1,59 @@
-# 진행 상황 (PROGRESS) — 언제나가(Eonjenaga) Calendar-backed Schedule Assistant
+# 진행 상황 (PROGRESS) — 언제나가(Eonjenaga) Stateless Schedule Assistant (익명 읽기전용 8도구)
 
 > **새 세션은 이 파일부터 읽으세요.** 현재 상태·다음 작업이 여기 있습니다.
 > 설계 근거는 `docs/PRD.md`(제품) · `docs/ARCHITECTURE.md`(구조·확정 API/필드) · `docs/ADR.md`(결정).
 > 프로젝트 지침은 루트 `CLAUDE.md`. 문제 해결 서사·과거 실측 기록은 `docs/DEVLOG.md`.
 > 기능 업그레이드 후보(경쟁 공백 리서치)는 `docs/RESEARCH-features.md`.
 
-## ⏭️ 다음 작업 (2026-07-10 시나리오 테스트 세션에서 인계 — 새 세션은 여기부터)
+## ✅ 현재 상태 (2026-07-14 — ADR-035 서울 버스 A+B 구현·라이브 스모크 PASS·익명 읽기전용 8도구·새 세션은 여기부터)
 
-**직전 세션 결과 (커밋 `e623ff9`, KC 배포·라이브 검증 완료)** — 심사 전 시나리오 테스트로 UX 이슈 4건 수정·배포:
-- `create_calendar_event`: `reminders`·`memo` 파라미터 노출 (이동 일정 출발 알림 + 경로 메모)
-- `plan_route_schedule`: 시간(`depart_at`/`finish_by`) 미지정 시 절대시각 대신 **상대 타임라인**(순서+구간 소요만)
-- `review_schedule`: 출발지 안 묻고 정리 + 이동 행 `⏰ HH:MM 출발` 형식(plan_route_schedule 포함), `SERVER_INSTRUCTIONS` 정합
-- sync/create memo에 경로(수단 이모지 🚇/🚌/🚇🚌) — 톡캘린더 **상세 화면**에 노출
-- 배포: `feat/anon-discovery-gate` → KC. Endpoint `https://eonjenaga.playmcp-endpoint.kakaocloud.io/mcp`. tools/list 8개·`memo`·`reminders` 노출 확인.
-- 실측: 톡캘린더 **알림 팝업은 제목·시각·장소만** 노출, memo는 상세 화면에서만(→ 경로는 memo에, 제목은 안 늘림). [[talk-calendar-notification-surface]]
+**최신(ADR-035, 2026-07-14 — 서울 버스 통합 A+B 구현 완료)**: 지하철 첫-leg 실시간(2026-07-13)에 이어 **서울 시내버스 막차 resolved(A) + 버스 첫-leg 실시간(B)** 을 브랜치 `feat/seoul-bus-realtime`에 구현(새 도구 없음, 8도구·계약 불변 — `_LAST_DESC`만 서울 버스 반영 갱신). **막차 A**: `plan_last_departure`가 서울 버스(busCityCode=1000·busLocalBlID·arsID 매핑) leg를 `getStaionByRoute`의 정류소별 `lastTm`으로 지하철과 동일 min-역산에 편입 → 혼합·버스-only 모두 `resolved`. 비서울(city≠1000)·미매핑·버스키 미설정은 `unsupported` 유지(ADR-034 단정 금지). **실시간 B**: 첫 승차 leg이 서울 버스·임박이면 `getStationByUid`로 다음/그다음 버스를 출발 타이밍 문구로 병합, 그 외/운행종료/실패면 배차평균 degrade. `SEOUL_BIS_KEY`(선택 env). **414 tests green·ruff clean·playmcp JSON은 `_LAST_DESC`만 갱신.** **라이브 스모크 PASS(2026-07-14)**: 경복궁역→부암동주민센터(서울 버스 1020) 막차 resolved(deadline 23:47·bus 막차 23:56 via getStaionByRoute)·첫-leg 실시간("곧 도착·3분후") 성사, 사당→예술의전당(city 1130)·광화문→홍대(city 1170) 비서울 버스 unsupported 정확, 지하철 무회귀.
 
-**남은 작업 (이 순서대로, 각각 TDD·설계분기/배포는 STOP·승인 대기)**:
+**직전(ADR-035, 2026-07-13)**: `estimate_arrival`·`plan_departure`에 **서울 지하철 첫-leg 실시간 대기 enrichment** 추가. 임박(≤15분)·서울 지하철 첫 leg일 때만 `realtimeStationArrival`로 다음 열차 조회해 출발 타이밍 문구(`RouteOption.first_leg_realtime`)로 병합, 그 외/실패면 배차평균 degrade. `SEOUL_SUBWAY_KEY`(선택). 방향 매칭=ODsay `passStopList` 방면역 규칙(라이브 검증). 버스 게이트는 아래 기록.
 
-1. [x] **잠실 매칭 버그 수정 ✅** — "잠실"이 잠실역 아닌 잠실새내역으로 오해소되던 버그 수정.
-   - 원인(라이브 확인): 카카오 SW8(지하철) 필터가 맨몸 "잠실"에 **잠실역을 누락**(상류 quirk) → matching `_promote_station` 2차 확장이 남은 유일 잠실\*역(잠실새내역)을 오승격.
-   - 수정: `service._match_place`의 SW8 재질의를 `_requery_stations`로 추출 — **맨몸 `query` + `"{query}역"` 두 검색을 `asyncio.gather` 병렬 union**(좌표 중복 제거) → 잠실역이 후보 편입 → 1차 base-exact("잠실역") 승리, 2차 확장 안 탐. matching.py는 무변경(재료 공급만 보강).
-   - gate: **534 green**(신규 test_service 2 = 잠실 승격·홍대 확장 회귀)·ruff clean. 회귀 유지: 홍대→홍대입구역, 강남/시청 재질의·메모이즈 테스트 무수정 통과.
+### 🚌 ADR-035 실측 게이트 결과 (2026-07-13, 라이브)
+- 🟢 **G3 ODsay↔서울 매핑 PASS**: ODsay가 버스 `startArsID`·`busLocalBlID`·cityCode=1000, 지하철 `passStopList`(경유역 순서) 직접 제공 → 매핑 계층 불요.
+- 🟢 **G4 지하철 실시간 PASS**: `realtimeStationArrival` 200·**10~89ms**·키 즉시 유효·서울 1~9호선+경전철+**코레일(경의중앙·수인분당)**+신분당 커버·필드완비(`barvlDt`·`recptnDt`). 방면역 방향매칭 라이브 검증. ⚠️ 일부 역명(예 신정) INFO-200 → degrade.
+- 🟢 **G5 상업이용 PASS**: 공공누리 제1유형(출처표시). 🟡 **G0 rate limit**: 개발 1,000/일·운영 증가.
+- ⚫ **G1 버스 막차 per-stop / G2 버스 실시간 BLOCKED**(2026-07-13): `ws.bus.go.kr/api/rest` 전역 503(새벽·대낮 동일, **무키·공식샘플·브라우저 모두 503**, 응답헤더 백엔드 무가용 신호 → 서버 장애 확정, 우리 키/코드 무관). ✅ **2026-07-14 재프로브 완료 — G1·G2 UNBLOCKED**(아래 블록). per-stop 전제 라이브 확정.
 
-2. [x] **create 이동 일정 → travel_block 태그 (옵션 A, 합의됨) ✅** — `create_calendar_event`로 등록한 이동 일정이 `review_schedule`에서 일반 약속으로 오해돼 "이동의 이동"을 계산하던 버그 방지.
-   - 원인: create는 일반 user event라 `type:travel_block` 태그 없음 → review 필터가 못 거름.
-   - 구현: `create_calendar_event`에 `kind: Literal["appointment","travel"]`(기본 appointment) 노출 → `kind="travel"`이면 TripService가 writer에 `is_travel=True` 전달 → **태그 주입은 writer(`talk_calendar_source._with_travel_tag`)가 소유**(TripService는 태그 문자열 미노출·경계 유지) → description에 `type:travel_block` 삽입 → 기존 `_keep` 필터가 제외. **동작변화: create 이동 일정은 review 타임라인에서 제외됨(약속만 정리) — 사용자 합의.**
-   - gate: **539 green**(신규 5: writer 태그 3·service kind 2·server 스키마 1)·ruff clean. 합성 검증 = create 태그 주입 + 기존 `test_excludes_travel_block_by_description_tag`(`_keep` 제외). 파일: `app/server.py`·`app/service.py`·`app/services/talk_calendar_source.py`.
+### 🚌 버스 재프로브 결과 (2026-07-14, 라이브) — G1·G2 UNBLOCKED
+**서버 복구 확인**: `ws.bus.go.kr` 무키 요청이 **401 "serviceKey 파라미터가 필요합니다"**(2026-07-13엔 무키도 503) → 서버 정상화. `SEOUL_BIS_KEY`(64자·특수문자 없음, raw 그대로 사용) 즉시 유효, 프로브 전건 **HTTP 200·0.03~0.39s**.
+- 🟢 **G1 버스 막차 per-stop PASS**: **`busRouteInfo/getStaionByRoute`**(busRouteId → 정류소 전체, 6020=57개)가 **정류소별 `lastTm`·`beginTm`을 직접** 준다. `lastTm` 53/57 고유·노선순 **단조 증가**(강남역12번출구 20:09 → 인천공항T2 22:35 → 종점 역삼역 00:00) = "막차가 각 정류소를 지나는 시각". **per-stop 전제 라이브 확정.** → 막차 역산 소스 = 이 엔드포인트(단일 콜로 노선 전 정류소 확보).
+- ⚠️ **엔드포인트 의미 차이(설계 직결·측정으로 규명)**: `stationinfo/getStationByUid.lastTm/firstTm`은 **노선 기점 막차/첫차 출발시각(전 정류소 동일값, 6020=2010/0400 고정)**이라 per-stop 막차가 **아니다** — 막차 역산에 쓰면 전 정류소에 터미널 시각을 꽂아 **오답**. ADR-035 초안이 지목한 `getBustimeByStation`은 불요, **`getStaionByRoute`로 대체.**
+- 🟢 **G2 버스 실시간 PASS**: `arrive/getArrInfoByRoute`(stId+busRouteId+ord → `arrmsg1/2`·`isLast1/2`·`vehId`·다음정류소)·`stationinfo/getStationByUid`(arsId → arrmsg·isLast) 모두 200. 예: 강남역 6020 "13분5초후[5번째 전]".
+- **구현에 반영할 데이터 특성**: ⓐ터미널(seq 1) `lastTm` 공백(":") → skip ⓑ"가상" 회전구간 정류소는 `arsId` 없음 → skip ⓒ왕복 노선은 같은 arsId가 다른 seq에 재등장(역삼역 23812=seq1·57) → **seq/ord로 방향 구분**(= `getArrInfoByRoute`가 `ord`를 요구하는 이유).
+- 🟢 **ID 매핑 게이트 PASS**(271번 실측): ODsay 버스 leg가 `busLocalBlID`(=BIS `busRouteId`)·`startArsID`(=`arsId`)·`startLocalStationID`(=`station`/stId)·`busCityCode`(1000=서울)를 직접 제공 → **BIS에 그대로 투입, 퍼지 매칭·외부 노선 테이블 불요.** (광화문역 seq34·lastTm 23:12·실시간 200 교차 확인)
+- 🟢 **지하철 sub-구간 게이트 PASS**: 혼합 경로(부평→노량진 1호선 + 640 버스)에서 지하철 sub-구간 `subwayPathSchedule(152→136)`=board_time 23:40·segments 3 → **혼합 경로도 지하철 부분 막차 조회 가능.**
+- **설계 확정(A+B·혼합 resolved)**: 순수 엔진 `compute_last_departure`가 이미 leg-agnostic → **혼합 지원은 서비스 계층(leg별 `LegConstraint` 조립)만.** 막차 소스=버스 leg `getStaionByRoute.lastTm`+지하철 run `subwayPathSchedule`. 실시간=`getStationByUid(arsId)` busRouteId 필터. 8도구 계약 불변. 브랜치 `feat/seoul-bus-realtime`.
+- 🔲 **남은 미완**: 막차 시각 **정확성 수동 대조**(공식 시간표 대비)는 미실시 — 자동 프로브는 필드 존재·per-stop 변동 확인이지 시각 정확성 보증 아님.
 
-3. [x] **되묻기 정책 재평가 → 현 상태 유지·코드 변경 없음 ✅** (2026-07-10 결정).
-   - 조사 결과 두 하위 항목이 **이미 충족**: ⓐ `_MAX_CANDIDATES = 5`가 배포본(`e623ff9`·커밋 `8ba1c90`)부터 이미 5 — "5개로 늘리기" 불요. ⓑ candidates 되묻기 구조 존재 — 명시 "시청역"은 전국 시청역 3곳을 군집별 대표로 되묻음(`test_match_keeps_asking_when_stations_scatter`).
-   - 남은 판단거리는 "맨몸 애매 질의(예 "시청", '역' 없이)" 되묻기 내용뿐: 현재는 역이 도시별로 흩어지면 비역 키워드 후보(시청플라자 등)를 되묻고 단일 군집일 때만 역 승격. **결정: 현행 유지**(잠실은 버그였고 애매 아님 — Task 1에서 해결). 대중교통 앵커로 맨몸 질의도 흩어진 역을 되묻는 개선은 보류(필요 시 후속).
+
+**배경**: 카카오 톡캘린더 API가 **사업자 등록(사업자등록번호)을 요구**해 write 불가로 판명 → 쓰기 2도구·OAuth AS·Supabase UserStore·Fernet·익명 discovery 게이트를 **전부 제거**하고 **익명 읽기 6도구**로 회귀(ADR-032). 이후 write 폐기로 약해진 사용자 스토리를 보완하려 **읽기 2도구를 추가**(ADR-033) → **익명 읽기 8도구**. 제출 전 안정성 감사로 계약·정확성·429 안정성을 정비(ADR-034).
+
+**익명 읽기전용 8도구**: `search_place`·`plan_departure`·**`estimate_arrival`**·**`plan_last_departure`**·`get_weather`·`review_schedule`·`find_available_slot`·`plan_route_schedule`.
+
+**현 상태(ADR-034)**: 익명 읽기전용 8도구. **전체 374 tests green · ruff clean(tests 포함)**. 제출 전 감사 반영 — ⓐ`calendar_suggestion`/`CalendarSuggestion` 응답 필드 완전 제거 ⓑ막차 상태 두 축 분리(`resolution_status`+`departure_status`/`can_depart_now`, `feasible` 제거) ⓒ버스 포함 경로 `unsupported`·subwayPathSchedule 단일 콜 실패 시 `unresolved`(폴백 제거) ⓓ`estimate_arrival` 자동 날씨 제거 ⓔ막차 노출 시각 분 내림 ⓕ정방향 가산식 표현 ⓖ`plan_route_schedule` 동률 처리(`equivalent` 플래그) ⓗODsay 429 Retry-After 존중·소진 시 `rate_limited` graceful. `playmcp_listTools.json` 재생성 diff 0(8도구·캘린더 잔재 0·전부 ≤1024자). 브랜치 `feat/anon-discovery-gate` **미push**(백업 `backup/calendar-write`=`93bc301`에 write 구현 보존). 라이브 Endpoint = `https://eonjenaga.playmcp-endpoint.kakaocloud.io/mcp`(구 auth 8도구 배포본 — 재배포 필요).
+
+### 🚉 막차(plan_last_departure) 검증 기록 — 완료/미완료 구분
+- ✅ **완료(자동)**: 순수 엔진(`test_last_train.py` — `day_code`·`service_date`·`parse_timetable_time`·`compute_last_departure` min-역산)·통합(`test_service.py` — 지하철 전용 단일 콜 resolved·환승 2회 단일 콜·토/일 day_type·버스 unsupported·subwayPathSchedule 실패 unresolved·이미 지난 시한 already_missed·분 내림·rate_limited). 계약 계층은 fixture 기반으로 전건 green.
+- ✅ **완료(0단계 라이브 스모크, 2026-07-13)**: `subwayPathSchedule`(MODE=4) 무료 키 동작·ID 네임스페이스 일치(searchPubTransPathT `startID`==`SID`) 확인, fixtures 3종 채집.
+- 🔲 **미완료(수동 대조 필요)**: **막차 실시간표 정확성 수동 대조 미실시** — subwayPathSchedule `departureTime`이 실제 해당 역·요일 막차와 일치하는지 현장/공식 시간표 대조는 안 했다(자동 통과는 계약·산식 검증일 뿐 실 데이터 정확성 보증 아님). 🔲 **로컬 실키 E2E**(.env 소싱, 지하철 resolved·버스 unsupported·429 graceful) 미실시 — 재배포 검증 단계에서 수행. 🔲 중간 종착(조기종착) 열차 탐지 미구현(한계, ADR-034).
+
+**직전 완결(ADR-032)**: 익명 읽기 6도구·312 tests green(8커밋 C1~C8). 6도구 무인증 `tools/list`·OAuth discovery 404 확인.
+
+### ⏭️ 다음 작업 — 재배포·재등록 (사용자 수동 단계)
+
+1. [ ] **KC 콘솔 env 정리** — 유지: `KAKAO_REST_KEY`·`ODSAY_API_KEY`·`KMA_SERVICE_KEY` (+ 선택 `SEOUL_SUBWAY_KEY` — 설정 시 지하철 첫-leg 실시간, 미설정 시 배차평균 degrade, ADR-035). 제거: `MCP_ISSUER_URL` 외 auth 전부(OAuth client id/secret·JWT·Fernet(`MCP_TOKEN_CIPHER_KEY`)·redirect·`KAKAO_ADMIN_KEY`·`USERSTORE_DB_URL`). 구 코드도 `MCP_ISSUER_URL` 미설정 시 익명으로 뜨므로 push 전에 해도 안전(폴백 검증 겸함).
+2. [ ] **push → KC rebuild** — `git push origin feat/anon-discovery-gate`.
+3. [ ] **라이브 검증** — `GET /health` 200 / MCP Inspector `tools/list` 무인증·정확히 8도구 / `/.well-known/oauth-authorization-server` 404 / `tools/call`(`search_place`·`plan_departure`(ODsay IP 허용목록 유효 확인)·`get_weather`·`estimate_arrival`·`plan_last_departure`(막차 시한·병목 구간)).
+4. [ ] **PlayMCP 재등록**(mcpId `65773741535198597`) — 기존 항목 수정 우선(인증 OAuth→없음, authorize/token URL 제거). 콘솔이 인증 방식 전환을 막으면 삭제 후 신규 등록. '정보 불러오기'가 `tools/list` 자동 조회 → 8도구 반영 확인 → 임시 등록 → AI 채팅 시나리오(단일 출발 / 정방향 도착 / 막차 역산 / events 직행 / 일정 없이 요청→`need_events` 재질의 왕복 / 동선 추천) → 심사 제출.
+5. [ ] **후속(제출 후, 범위 밖)** — main 머지 · main의 `.github/workflows/supabase-keepalive.yml` 삭제 · Supabase 프로젝트 정리(저장된 카카오 refresh 토큰 파기=개인정보) · 카카오 콘솔 Redirect URI·동의항목 정리.
 
 ---
 
 ## 한 줄 요약
-**도착 시각을 기준으로 언제 출발해야 하는지** 자연어 한 문장으로 알려주는 MCP 서버(Python/FastMCP), 카카오 PlayMCP에 배포. 정체성은 **Stateless Departure Assistant**(현재 구현)에서 **Calendar-backed Schedule Assistant**(하루 일정·톡캘린더 연동까지 관리하는 일정 비서, 확장 중)로 이동하고 있다(ADR-024/025). **[2026-07-07] 방향 B '등록 창구' 피벗(ADR-027)** — C2 라이브 반증(kapi는 우리 앱 생성분·구독분만 read, 사용자 본인 일정은 못 읽음)으로 "자동 read"를 폐기하고, **일반 일정까지 우리 API로 등록(`create_calendar_event`)→우리 거라 read→등록·정리·동선·알림 한 흐름**으로 전환. write(Phase D)가 핵심 경로가 됨.
+**도착 시각을 기준으로 언제 출발해야 하는지** 자연어 한 문장으로 알려주는 **무상태** MCP 서버(Python/FastMCP), 카카오 PlayMCP에 배포. 정체성 = **Stateless Schedule Assistant**(무상태·익명·읽기전용 6도구). **[2026-07-12] ADR-032** — 톡캘린더 write가 사업자 등록(사업자등록번호) 요구로 막혀 방향 B '등록 창구'(write 핵심·OAuth·Supabase)를 폐기하고 **익명 읽기 6도구로 회귀**(단일 출발 역산 + 하루 일정 리뷰 + 빈시간 + 동선 추천). 캘린더 일정은 호스트 캘린더MCP / manual `events` 인자로 흡수. (직전 방향 B 로드맵은 아래 "확장 로드맵"에 히스토리 보존.)
 차별점: **도착 시각 역산**(한국 앱/API엔 없고 구글맵만) + 자연어 + 여유시간·날씨 종합 + 하루 일정 체이닝. 예) "내일 오후 2시 신도림역 도착하려면 신정역에서 몇 시에 나가?"
 
 ## 재개 방법 (cold start)
@@ -42,13 +61,12 @@
 2. 환경: `.venv` 없으면 `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"`.
 3. API 키 3종(`.env`, gitignore) — 아래 "핵심 컨텍스트" 참고. 자동로드 없음 → API 명령 앞 `set -a; source .env; set +a`.
 4. 상태 확인: `.venv/bin/pytest -q && .venv/bin/ruff check .`
-5. **다음 = Phase D(쓰기 2도구, 방향 B 핵심 경로 — ADR-027)**. Phase C2(톡캘린더 read 실연동, `feat/talk-calendar-read`)는 **코드 완료(366 green)이나 목표 전환** — C2 라이브 반증(kapi는 우리 생성분·구독분만 read)으로 "사용자 캘린더 자동 read"는 폐기되고, C2 코드는 "등록분·구독분 되읽기"로 존치(아래 "방향 B 피벗" 참조). Phase A(`DeparturePlanner` 추출)·B(`TimelineItem[]`+`CalendarSource` seam)·**진입 게이트(OAuth 스모크 → γ 확정, ADR-026)**·C0(γ 문서 정렬)·**C1(OAuth Authorization Server — C1-1~C1-4 전부, 라이브 인증 완주+teardown 완료)**·C2(read client/source/wiring 코드) 완료. 아래 "확장 로드맵"을 **TDD(테스트 먼저)** 로, **subphase마다** gate 통과 → 커밋 → **STOP·승인 대기**(다음 subphase 자동 진행 금지).
+5. **다음 = 재배포·재등록**(위 "⏭️ 다음 작업" 체크리스트, 사용자 수동 단계). 확장 로드맵(Phase A~E, 방향 B/write/OAuth/Supabase)은 **ADR-032로 폐기·히스토리 보존** — 현 코드/배포와 불일치이며 write 구현은 백업 브랜치 `backup/calendar-write`(`93bc301`)에 보존.
 
 ## 현재 상태 (스냅샷)
-- **읽기 5도구 구현·배포 완료**: `search_place`·`plan_departure`·`get_weather`·`review_schedule`·`find_available_slot`. 250 tests green, ruff clean.
-- **Phase C 진입 게이트(OAuth 스모크) 통과 — 인증 구조 γ 확정**(우리 서버=OAuth AS 겸임, ADR-026·`docs/RESEARCH-oauth-smoke.md`). UserStore 토큰 저장+at-rest 암호화 필수로 전환. **C1(OAuth AS)·C2(read client/source/wiring) 코드 완료 — 366 tests green.**
-- **[2026-07-07] C2 라이브 반증 → 방향 B 피벗(ADR-027)**: kapi read 정책상 사용자 본인 일정은 못 읽음(문서+스태프 3중 확정). 자동 read 폐기·**등록 창구화**로 전환, write(Phase D)가 핵심 경로. write 라이브 PASS(우리 생성분 좌표 round-trip). 상세 = 아래 "방향 B 피벗" + `docs/DEVLOG.md`(2026-07-07).
-- **배포 파이프라인 가동 중** — ghcr(private, 키 baked) → KC(Kakao Cloud) digest 지정 재배포 → 공개 Endpoint. 절차는 `docs/DEPLOY.md`.
+- **익명 읽기전용 8도구 구현·완결**: `search_place`·`plan_departure`·`estimate_arrival`·`plan_last_departure`·`get_weather`·`review_schedule`·`find_available_slot`·`plan_route_schedule`. **374 tests green · ruff clean(tests 포함)**. 무상태·개인정보 미보유·인증 불필요·캘린더 미접근(ADR-034).
+- **[2026-07-12] ADR-032 — 방향 B 폐기·익명 읽기 회귀**: 톡캘린더 API가 사업자 등록(사업자등록번호)을 요구해 write 불가 → 쓰기 2도구·OAuth AS·Supabase UserStore·Fernet·익명 discovery 게이트를 전부 제거. 6도구 익명 `tools/list` 무인증 조회·OAuth discovery 404 확인. 브랜치 `feat/anon-discovery-gate`(미push), write 구현은 백업 브랜치 `backup/calendar-write`(`93bc301`) 보존.
+- **배포 파이프라인** — KC Git 소스 빌드 → 공개 Endpoint `https://eonjenaga.playmcp-endpoint.kakaocloud.io`(`/mcp`·`/health`). 재배포·PlayMCP 재등록은 위 "⏭️ 다음 작업" 체크리스트.
 - **핫패스 SLA**: 실측 ~0.5–0.7s(p99 3s 여유), 라이브 검증 반복 완료.
 - 상세 문제 해결 서사(발견 1~20, R1~R4 실측 라운드, display v1→v3 반복)는 `docs/DEVLOG.md` 참조 — 이 파일은 그 결과만 요약한다.
 
@@ -60,8 +78,10 @@
 4. **모호한 장소 되묻기** → `search_place`: "시청역이 어디야?" → 단일특정 안 되고 후보 여러 개(전국 시청역) 되물음(ADR-009).
 5. **날씨 단독 조회** → `get_weather`: "오늘 저녁 7시 강남역 날씨 어때?" → 단기예보 슬롯(강수확률·기온), 지평 밖이면 확인 불가(날조 금지).
 
-## 확장 로드맵 — Calendar-backed Schedule Assistant (ADR-024/025)
+## 🗄️ 확장 로드맵 — Calendar-backed Schedule Assistant (ADR-024/025) — ⚠️ ADR-032로 폐기(히스토리 보존)
 
+> **⚠️ [2026-07-12] ADR-032 폐기**: 카카오 톡캘린더 write API가 **사업자 등록(사업자등록번호)을 요구**해 write 불가로 판명 → 방향 B '등록 창구'(write 2도구·OAuth AS·Supabase UserStore·Fernet·익명 discovery 게이트)를 **전부 철회**하고 익명 읽기 6도구로 회귀했다. 아래 Phase A~E·방향 B 피벗·확정 결정 로그는 **히스토리 보존용**이며 현재 코드/배포와 불일치(write 구현은 백업 브랜치 `backup/calendar-write`=`93bc301`). 현 상태·다음 작업은 이 파일 **최상단** 참조.
+>
 > Phase별 진행. **각 Phase = `main`에서 딴 피처 브랜치 1개 → gate 통과 → conventional commit → STOP·승인 대기**(다음 Phase 자동 진행 금지). 세부 계획은 세션 계획서(`~/.claude/plans/calendar-backed-schedule-assistant-*.md`), 근거는 ADR-024/025.
 
 **[병행 트랙]** 톡캘린더 REST **scope 권한 신청** — Phase A 착수와 **동시 제출**(외부 승인 지연이 최장 리드타임, Phase C 진입 블로커).

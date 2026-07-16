@@ -24,8 +24,10 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from app.engine.briefing import (
+    arrival_briefing,
     departure_briefing,
     itinerary_briefing,
+    last_departure_briefing,
     route_briefing,
     slot_briefing,
     weather_briefing,
@@ -41,6 +43,27 @@ from app.engine.itinerary import (
     build_itinerary,
     find_slots,
 )
+from app.engine.last_train import (
+    SATURDAY,
+    SUNDAY_HOLIDAY,
+    WEEKDAY,
+    BusRouteStop,
+    LastDeparture,
+    LegConstraint,
+    compute_last_departure,
+    day_code,
+    parse_timetable_time,
+    service_date,
+)
+from app.engine.realtime import (
+    BusArrival,
+    SubwayArrival,
+    bus_departure_guidance,
+    departure_guidance,
+    match_next_trains,
+    parse_bus_arrival_seconds,
+)
+from app.engine.schedule import RouteInput, RouteLeg, curate_routes
 from app.engine.routing import (
     END,
     START,
@@ -53,33 +76,36 @@ from app.engine.routing import (
 )
 from app.matching import SUBWAY_CATEGORY, MatchResult, match_place
 from app.models import (
+    ArrivalPlan,
     AvailableSlot,
-    CalendarSuggestion,
-    CreateEventResult,
     DISCLAIMER,
     DeparturePlan,
+    FirstLegRealtime,
     Itinerary,
     ItineraryItem,
+    LastDeparturePlan,
+    LegConstraintInfo,
     ODSAY_ATTRIBUTION,
     PlaceRef,
     PlaceResult,
     RouteAlternative,
+    RouteMode,
+    RouteOption,
     RoutePlan,
     RouteVisit,
     ScheduleEvent,
     SlotResult,
     TimelineItem,
     TimelineKind,
-    TravelBlockDraft,
-    TravelSyncResult,
     WeatherInfo,
     WeatherResult,
     WeatherStatus,
 )
 from app.planner import DeparturePlanner, Router
 from app.services.kma_client import KmaApiError
-from app.services.talk_calendar_client import EventLocation
-from app.services.talk_calendar_source import CalendarNotLinkedError
+from app.services.odsay_client import OdsayRateLimitError, SubwayLastRun, SubwaySegment
+from app.services.seoul_bus_client import SeoulBusApiError
+from app.services.seoul_subway_client import SeoulSubwayApiError
 
 KST = ZoneInfo("Asia/Seoul")
 
@@ -95,6 +121,21 @@ _HOTPATH_WEATHER_RETRIES = 1  # 429 실측(연속 호출 시 첫 호출 잦은 �
 _HOTPATH_WEATHER_TIMEOUT = httpx.Timeout(1.8, connect=1.5)  # 콜별 read 1.8 / connect 1.5
 # 단독 get_weather는 날씨가 주문 자체라 강등 금지 → 넉넉한 timeout + 재시도 유지(클라 기본).
 _STANDALONE_WEATHER_TIMEOUT = httpx.Timeout(4.0, connect=1.0)
+# ODsay DAY 코드 → 응답 day_type 라벨(공휴일 미반영, 요일 기준).
+_DAY_TYPE = {WEEKDAY: "weekday", SATURDAY: "saturday", SUNDAY_HOLIDAY: "sunday"}
+
+
+class TimetableRouter(Router, Protocol):
+    """Router에 막차 역산용 지하철 시간표 조회를 더한 확장(plan_last_departure 한정).
+
+    구조적 타이핑 — 실제 라우터(OdsayClient)는 이 메서드를 이미 갖고, estimate_arrival·다른
+    도구는 search_routes만 쓰므로 그 경로엔 영향이 없다. 지하철 전용 경로만 subwayPathSchedule
+    단일 콜로 해소하며, 버스·역별 시간표 폴백은 쓰지 않는다(ADR-034).
+    """
+
+    async def subway_path_schedule(
+        self, sid: int, eid: int, *, day: int, mode: int = 4
+    ) -> SubwayLastRun | None: ...
 
 
 class Geocoder(Protocol):
@@ -123,60 +164,42 @@ class WeatherSource(Protocol):
     ) -> list[dict]: ...
 
 
-class CalendarSource(Protocol):
-    """일정 이벤트 공급 포트(읽기, ADR-025 ⓑ). events 인자 미제공 시 이 소스가 채운다.
+class SeoulSubwaySource(Protocol):
+    """역명 → 서울 지하철 실시간 도착(첫-leg enrichment, ADR-035). 주입 없으면 실시간 미사용."""
 
-    구현체: `ManualCalendarSource`(고정 events 어댑터) / (Phase C)`KakaoTalkCalendarSource`
-    (톡캘린더 REST). travel block은 `fetch_events`에서 기본 제외(되먹임 방지, ADR-025 ⓓ) —
-    구현체 책임이다. 쓰기(`CalendarWriter`)는 별도 Protocol로 Phase D에서 정의한다.
+    async def realtime_arrivals(self, station_name: str) -> list[SubwayArrival]: ...
+
+
+class SeoulBusSource(Protocol):
+    """서울 버스 막차(route_stops)·실시간(stop_arrivals) 소스(ADR-035). 주입 없으면 버스 미지원.
+
+    ODsay 버스 leg의 busLocalBlID→busRouteId, startArsID→arsId를 그대로 넣는다(변환 없음).
     """
 
-    async def fetch_events(self, day: date | None = None) -> list[ScheduleEvent]: ...
+    async def route_stops(self, bus_route_id: str) -> list[BusRouteStop]: ...
+    async def stop_arrivals(self, ars_id: str) -> list[BusArrival]: ...
 
 
-class CalendarWriter(Protocol):
-    """일정 쓰기 포트(ADR-025 ⓑ/028). `KakaoTalkCalendarSource`만 구현(ManualCalendarSource는 미구현).
-
-    `create_event`=일반 user event 기본 캘린더 등록(등록 창구 핵심 진입점) / `upsert_travel_blocks`
-    =계산된 이동 블록을 전용 서브캘린더에 멱등 upsert(delete+create 보장, ADR-028 ④). 태그·get-or-
-    create·멱등 로직은 구현체 몫이고, place 지오코딩은 상위(TripService)에서 끝내 EventLocation으로
-    넘긴다(경계: writer는 순수 쓰기, 지오코딩 안 함). 사용자 명시 요청 후에만 호출(ADR-025 ⓐ).
-    """
-
-    async def create_event(
-        self,
-        *,
-        title: str,
-        start: datetime,
-        end: datetime,
-        location: EventLocation | None = None,
-        reminders: list[int] | None = None,
-        description: str | None = None,
-        is_travel: bool = False,
-    ) -> str: ...
-
-    async def upsert_travel_blocks(
-        self, day: date | None, blocks: list[TravelBlockDraft]
-    ) -> TravelSyncResult: ...
-
-
-class ManualCalendarSource:
-    """명시적으로 넘긴 일정 리스트를 CalendarSource로 감싸는 어댑터(수동·익명 모드).
-
-    day는 무시하고 보관한 events를 그대로 돌려준다 — '호스트가 events 인자로 준 일정'과
-    '소스가 공급한 일정'을 동일 엔진에 태우는 이음매(ADR-012/025)의 최소 구현이다.
-    """
-
-    def __init__(self, events: list[ScheduleEvent]) -> None:
-        self._events = events
-
-    async def fetch_events(self, day: date | None = None) -> list[ScheduleEvent]:
-        return self._events
+# 첫-leg 실시간을 붙일 '임박' 창(분) — 출발이 지금부터 이 시간 안일 때만 실시간이 의미 있다.
+# 미래(예: 내일 2시) 질의엔 지금의 다음 열차가 무의미하므로 붙이지 않는다(배차평균 유지, ADR-035).
+_REALTIME_IMMINENT_MIN = 15
 
 
 def _now_kst() -> datetime:
     """현재 시각을 KST naive로(엔진 규약: naive=KST)."""
     return datetime.now(KST).replace(tzinfo=None)
+
+
+def _floor_minute(dt: datetime | None) -> datetime | None:
+    """사용자 노출 시각을 분 단위 내림(초·마이크로초=0). 막차 시한은 사용자를 늦게 보내지 않도록
+    반올림·올림이 아니라 반드시 내림한다(ADR-034). None은 그대로 통과."""
+    return dt.replace(second=0, microsecond=0) if dt is not None else None
+
+
+def _seoul_bus_mappable(leg: RouteLeg) -> bool:
+    """서울 버스 leg를 정류소별 막차(getStaionByRoute)로 조회 가능한가 — 서울(city=1000)이고
+    busLocalBlID(=busRouteId)·startArsID(=arsId)가 다 있어야 한다. 아니면 unsupported(ADR-035)."""
+    return leg.bus_city_code == 1000 and bool(leg.bus_local_bl_id) and bool(leg.start_ars_id)
 
 
 def _as_naive_kst(dt: datetime) -> datetime:
@@ -186,64 +209,31 @@ def _as_naive_kst(dt: datetime) -> datetime:
     return dt.replace(tzinfo=None)
 
 
-def _create_event_briefing(title: str, start: datetime, name_only: bool) -> str:
-    """create_calendar_event 사용자 문장(호스트 LLM 인용용). 등록 확인 + name-only 안내."""
-    when = f"{start.month}월 {start.day}일 {start.hour:02d}:{start.minute:02d}"
-    briefing = f"'{title}' 일정을 {when}에 등록했어요."
-    if name_only:
-        briefing += " 장소를 정확히 특정하지 못해 이름으로만 등록했으니 후보에서 확인해 주세요."
-    return briefing
+def _ceil_minutes(seconds: int | None) -> int | None:
+    """도착 예정 초 → 올림 분(대기 안내는 보수적으로 올림). 0·음수는 0, None은 None(ADR-035)."""
+    if seconds is None:
+        return None
+    return (seconds + 59) // 60 if seconds > 0 else 0
 
 
-def _sync_briefing(result: TravelSyncResult) -> str:
-    """sync_travel_blocks 사용자 문장(멱등 카운트 요약)."""
-    parts = []
-    if result.created:
-        parts.append(f"{result.created}건 등록")
-    if result.updated:
-        parts.append(f"{result.updated}건 갱신")
-    if result.skipped:
-        parts.append(f"{result.skipped}건 유지")
-    if result.deleted:
-        parts.append(f"{result.deleted}건 정리")
-    body = ", ".join(parts) if parts else "변경 없음"
-    return f"이동 일정을 캘린더에 동기화했어요 — {body}."
+def _first_transit_leg(route: RouteInput | None) -> RouteLeg | None:
+    """첫 대중교통 leg(지하철·버스, 도보 제외). 없으면 None.
 
-
-def _norm_title(title: str | None) -> str:
-    """dedup 키용 제목 정규화(None→''·공백 제거)."""
-    return (title or "").strip()
-
-
-def _merge_events(
-    manual: list[ScheduleEvent], calendar: list[ScheduleEvent]
-) -> list[ScheduleEvent]:
-    """manual events + 캘린더 이벤트를 병합한다(ADR-027 ⓓ, 결정론적).
-
-    - 제목+시작시각 완전 일치 → 중복 제거(캘린더 쪽 제거, manual 우선).
-    - 시작시각이 같은 time-only(제목 없음)와 manual → time-only drop(manual 우선).
-    - 같은 일정인데 manual에 장소가 없고 캘린더엔 있으면 place만 보강.
-    시작시각 오름차순 정렬. 유사도 판정 없음(오탐 회피).
+    실시간은 이 첫 탑승 leg만 대상이다(환승 이후 leg은 도착 전 값이 바뀌어 무의미). 지하철·버스
+    판정과 대상 적격(역명·경유역/서울 매핑)은 호출부(_first_leg_realtime_any)가 한다(ADR-035).
     """
-    cal_by_key = {}
-    for c in calendar:
-        cal_by_key.setdefault((_norm_title(c.title), _as_naive_kst(c.start)), c)
-    manual_keys = {(_norm_title(e.title), _as_naive_kst(e.start)) for e in manual}
-    manual_starts = {_as_naive_kst(e.start) for e in manual}
-    result: list[ScheduleEvent] = []
-    for m in manual:
-        c = cal_by_key.get((_norm_title(m.title), _as_naive_kst(m.start)))
-        if c is not None and not m.place and c.place:  # 같은 일정, manual 장소 없음 → 보강
-            m = m.model_copy(update={"place": c.place})
-        result.append(m)
-    for c in calendar:
-        key = (_norm_title(c.title), _as_naive_kst(c.start))
-        if key in manual_keys:
-            continue  # 제목+시작 완전 일치 → 중복
-        if c.title is None and _as_naive_kst(c.start) in manual_starts:
-            continue  # time-only + 같은 시작 manual 존재 → time-only drop(manual 우선)
-        result.append(c)
-    return sorted(result, key=lambda e: _as_naive_kst(e.start))
+    if route is None:
+        return None
+    return next((lg for lg in route.legs if lg.kind in ("subway", "bus")), None)
+
+
+def _is_realtime_imminent(when: datetime, now: datetime) -> bool:
+    """출발(when)이 지금부터 임박 창(_REALTIME_IMMINENT_MIN) 안이면 True — 실시간이 의미 있는 구간.
+
+    미래(내일 2시 등) 질의엔 지금의 다음 열차가 무의미하므로 False → 배차평균 유지(ADR-035).
+    """
+    delta_min = (when - now).total_seconds() / 60
+    return -2 <= delta_min <= _REALTIME_IMMINENT_MIN
 
 
 def _subtract_busy(
@@ -292,11 +282,20 @@ def _route_to_chain_leg(route) -> ChainLeg | None:
 
 
 def _route_rationale(best, ranked) -> str | None:
-    """왜 이 순서인지 — 검토 후보 수 대비 총 이동(차선과의 차이). 미상 leg 있으면 None(단정 금지)."""
+    """왜 이 순서인지 — 검토 후보 수 대비 총 이동. 미상 leg 있으면 None(단정 금지).
+
+    차선과 총 이동이 같으면(동률) 근거 없는 우열을 만들지 않고, 입력 순서를 기준으로 제시했음을
+    밝힌다(ADR-034). best < 차선일 때만 '가장 짧아요'로 우열을 말한다.
+    """
     if best.total_travel_min is None:
         return None
     runner = next((r for r in ranked[1:] if r.total_travel_min is not None), None)
     if runner is not None:
+        if best.total_travel_min == runner.total_travel_min:
+            return (
+                f"검토한 순서 {len(ranked)}개의 예상 이동시간이 모두 {best.total_travel_min}분으로 "
+                "동일해요. 현재 순서는 입력 순서를 기준으로 제시했어요."
+            )
         return (
             f"검토한 순서 {len(ranked)}개 중 총 이동 {best.total_travel_min}분으로 "
             f"가장 짧아요 (차선 {runner.total_travel_min}분)."
@@ -316,19 +315,18 @@ class TripService:
         clock: Callable[[], datetime] = _now_kst,
         weather_budget_s: float = _HOTPATH_WEATHER_BUDGET_S,
         route_max_matrix_calls: int = _ROUTE_MAX_MATRIX_CALLS,
-        calendar_source: CalendarSource | None = None,
-        calendar_writer: CalendarWriter | None = None,
+        realtime: SeoulSubwaySource | None = None,
+        bus: SeoulBusSource | None = None,
     ) -> None:
         self._geocoder = geocoder
         self._router = router
         self._weather = weather
         self._clock = clock
         self._weather_budget_s = weather_budget_s
-        # 일정 이벤트 소스(ADR-025 ⓑ). None이면 events 인자만 쓰는 익명 모드(기존 계약). 주입되면
-        # events 미제공 시 이 소스가 채운다 — Phase C에서 KakaoTalkCalendarSource로 실연동.
-        self._calendar_source = calendar_source
-        # 일정 쓰기 포트(ADR-028). auth build에서만 주입 — 익명 모드엔 없음(쓰기 도구 미노출).
-        self._calendar_writer = calendar_writer
+        # 서울 지하철 실시간 도착(첫-leg enrichment, ADR-035). 미주입이면 실시간 미사용(배차평균 유지).
+        self._realtime = realtime
+        # 서울 버스 막차/실시간(ADR-035). 미주입이면 버스 막차=unsupported·버스 첫-leg 실시간 미사용.
+        self._bus = bus
         # 이동 계산/route option 조립은 공통 레이어에 위임(ADR-025 ⓗ) — router·시계를 공유한다.
         # 날씨 병렬·격리(return_exceptions)는 이동 계산이 아니라 여기(TripService) 몫으로 남긴다.
         self._planner = DeparturePlanner(router=router, clock=clock)
@@ -337,6 +335,106 @@ class TripService:
         # 지오코딩 메모이즈(ADR-003): query→MatchResult 프로세스 캐시. 다이벤트 중복 좌표 0콜.
         # 세션·사용자 상태 아님(좌표는 안정) → 무상태 위배 아님.
         self._geocode_cache: dict[str, MatchResult] = {}
+
+    async def _first_leg_realtime(self, leg: RouteLeg) -> FirstLegRealtime | None:
+        """첫 지하철 leg의 실시간 다음 열차 → FirstLegRealtime. 실패·무매칭이면 None(best-effort).
+
+        API 오류·timeout·예상 못한 예외는 모두 삼켜 None을 돌려준다 — 실시간은 부가 오버레이라
+        실패가 경로 계산을 무너뜨리면 안 된다(ADR-035 성공기준 #4). 우리 방향(방면역 ∈ 경유역)
+        열차가 없으면 None → 서비스가 배차평균으로 degrade.
+        """
+        assert self._realtime is not None and leg.start_name is not None
+        try:
+            arrivals = await self._realtime.realtime_arrivals(leg.start_name)
+        except SeoulSubwayApiError:
+            return None
+        except Exception:  # noqa: BLE001 — 실시간 부가 조회 실패가 도구 전체를 깨지 않게 격리
+            return None
+        trains = match_next_trains(leg.next_stations, arrivals)
+        if not trains:
+            return None
+        line = leg.label or "지하철"
+        following = _ceil_minutes(trains[1].wait_seconds) if len(trains) > 1 else None
+        return FirstLegRealtime(
+            boarding=leg.start_name,
+            line=line,
+            toward=trains[0].toward,
+            next_wait_minutes=_ceil_minutes(trains[0].wait_seconds),
+            next_message=trains[0].msg,
+            following_wait_minutes=following,
+            data_time=trains[0].data_time,
+            guidance=departure_guidance(trains, line_label=line, boarding=leg.start_name),
+        )
+
+    async def _first_bus_leg_realtime(self, leg: RouteLeg) -> FirstLegRealtime | None:
+        """첫 서울 버스 leg의 실시간 다음 버스 → FirstLegRealtime. 실패·미상이면 None(best-effort).
+
+        getStationByUid(승차 정류소 arsID)에서 우리 노선(busLocalBlID)만 골라 다음/그다음 버스를
+        출발 타이밍 문구로 만든다(원시 나열 금지, ADR-035). 운행종료 등 숫자 없는 메시지는 None →
+        배차평균 degrade. API 오류·예외는 삼켜 도구 전체를 깨지 않는다(성공기준 #4).
+        """
+        assert self._bus is not None and leg.start_ars_id is not None and leg.start_name is not None
+        try:
+            arrivals = await self._bus.stop_arrivals(leg.start_ars_id)
+        except SeoulBusApiError:
+            return None
+        except Exception:  # noqa: BLE001 — 실시간 부가 조회 실패가 도구 전체를 깨지 않게 격리
+            return None
+        arrival = next((a for a in arrivals if a.bus_route_id == leg.bus_local_bl_id), None)
+        if arrival is None:
+            return None
+        next_sec = parse_bus_arrival_seconds(arrival.arrival_message)
+        if next_sec is None:  # 운행종료·대기 등 숫자 없는 메시지 → 실시간 신호 없음 → degrade
+            return None
+        line = leg.label or (f"버스 {arrival.route_name}" if arrival.route_name else "버스")
+        return FirstLegRealtime(
+            boarding=leg.start_name,
+            line=line,
+            toward=leg.end_name,
+            next_wait_minutes=_ceil_minutes(next_sec),
+            next_message=arrival.arrival_message,
+            following_wait_minutes=_ceil_minutes(parse_bus_arrival_seconds(arrival.following_message)),
+            guidance=bus_departure_guidance(arrival, boarding=leg.start_name),
+        )
+
+    async def _first_leg_realtime_any(self, route: RouteInput | None) -> FirstLegRealtime | None:
+        """첫 승차 leg(서울 지하철·서울 버스)의 실시간 → FirstLegRealtime. 대상 아니면 None.
+
+        첫 탑승 leg만 본다(환승 이후는 도착 전 값이 바뀜). 지하철=realtime 소스, 버스=bus 소스.
+        소스 미주입·비서울·미매핑이면 None(배차평균 degrade).
+        """
+        leg = _first_transit_leg(route)
+        if leg is None:
+            return None
+        if leg.kind == "subway":
+            if self._realtime is None or not leg.start_name or not leg.next_stations:
+                return None
+            return await self._first_leg_realtime(leg)
+        # 버스: 서울·매핑된 첫 leg만(unsupported 원칙과 동일한 게이트).
+        if self._bus is None or not leg.start_name or not _seoul_bus_mappable(leg):
+            return None
+        return await self._first_bus_leg_realtime(leg)
+
+    async def _with_first_leg_realtime(
+        self,
+        option: RouteOption | None,
+        chosen_route: RouteInput | None,
+        briefing: str | None,
+        when: datetime,
+        now: datetime,
+    ) -> tuple[RouteOption | None, str | None]:
+        """조건 충족 시 첫 승차 leg(지하철·서울버스) 실시간을 option·briefing에 반영(원시 도착 나열이
+        아니라 출발 타이밍 문구, ADR-035). 비임박·미주입·비대상·미매핑·실패면 원본 그대로.
+        """
+        if option is None or not _is_realtime_imminent(when, now):
+            return option, briefing
+        rt = await self._first_leg_realtime_any(chosen_route)
+        if rt is None:
+            return option, briefing
+        option = option.model_copy(update={"first_leg_realtime": rt})
+        if rt.guidance:
+            briefing = f"{briefing} {rt.guidance}" if briefing else rt.guidance
+        return option, briefing
 
     async def search_place(self, query: str) -> PlaceResult:
         """장소명으로 좌표 후보를 조회·순위화하고 단일특정 여부를 돌려준다."""
@@ -385,6 +483,15 @@ class TripService:
             ),
             return_exceptions=True,
         )
+        # 경로 서버 과호출(429)은 부분 결과를 날조하지 않고 명확한 rate_limited로 돌려준다(ADR-034).
+        if isinstance(route_result, OdsayRateLimitError):
+            return DeparturePlan(
+                arrive_by=arrive,
+                origin=origin_ref,
+                destination=dest_ref,
+                status="rate_limited",
+                briefing="경로 서버 호출이 잠시 제한됐어요 — 잠시 후 다시 시도해 주세요.",
+            )
         if isinstance(route_result, Exception):
             raise route_result
         routes = route_result
@@ -396,9 +503,8 @@ class TripService:
 
         policy = BufferPolicy(base_min=buffer_minutes) if buffer_minutes is not None else None
         recommended, alternatives = self._planner.plan_routes(routes, arrive, policy)
-        # 비서 문장·캘린더 재료는 추천 경로가 있을 때만(없으면 구조화 필드가 사유를 설명, ADR-017).
+        # 비서 문장은 추천 경로가 있을 때만(없으면 구조화 필드가 사유를 설명, ADR-017).
         briefing: str | None = None
-        calendar: CalendarSuggestion | None = None
         if recommended is not None:
             briefing = departure_briefing(
                 destination_name=dest_ref.name,
@@ -406,14 +512,18 @@ class TripService:
                 recommended=recommended,
                 weather=weather,
             )
-            calendar = CalendarSuggestion(
-                title=f"이동: {origin_ref.name} → {dest_ref.name}",
-                start=recommended.recommended_departure,
-                end=arrive,
-                location=dest_ref.name,
-                memo=" / ".join(
-                    p for p in (recommended.path_summary, recommended.timing_summary) if p
-                ),
+        # 추천 출발이 임박(지금 나가야 함)이면 첫 지하철 leg 실시간으로 출발 타이밍 보강(ADR-035).
+        dep_at = recommended.recommended_departure if recommended is not None else None
+        chosen = (
+            self._planner.recommended_route(routes, arrive, policy)
+            if self._realtime is not None
+            and dep_at is not None
+            and _is_realtime_imminent(dep_at, self._clock())
+            else None
+        )
+        if chosen is not None:
+            recommended, briefing = await self._with_first_leg_realtime(
+                recommended, chosen, briefing, dep_at, self._clock()
             )
         return DeparturePlan(
             arrive_by=arrive,
@@ -424,7 +534,365 @@ class TripService:
             weather=weather,
             weather_status=weather_status,
             briefing=briefing,
-            calendar_suggestion=calendar,
+        )
+
+    async def estimate_arrival(
+        self,
+        origin: str,
+        destination: str,
+        depart_at: datetime | None = None,
+        buffer_minutes: int | None = None,
+    ) -> ArrivalPlan:
+        """정방향 도착 예측 — '지금(또는 depart_at) 출발하면 몇 시 도착?' 역산의 반대 방향.
+
+        depart_at 미지정이면 now 기준. 좌표 특정 못 한 장소는 unresolved(임의 선택 금지).
+        추천 = 가장 이르게 도착하는 경로. 날씨는 추천 경로 도착시각 기준 순차 조회(실패 시 None).
+        """
+        now = self._clock()
+        depart = _as_naive_kst(depart_at) if depart_at is not None else now
+        o_match, d_match = await asyncio.gather(
+            self._match_place(origin), self._match_place(destination)
+        )
+        unresolved = [
+            q for q, m in ((origin, o_match), (destination, d_match)) if m.confident is None
+        ]
+        if unresolved:
+            return ArrivalPlan(
+                depart_at=depart,
+                origin=o_match.confident,
+                destination=d_match.confident,
+                unresolved=unresolved,
+            )
+        origin_ref, dest_ref = o_match.confident, d_match.confident
+        try:
+            routes = await self._router.search_routes(
+                origin_ref.x, origin_ref.y, dest_ref.x, dest_ref.y
+            )
+        except OdsayRateLimitError:
+            return ArrivalPlan(
+                depart_at=depart,
+                origin=origin_ref,
+                destination=dest_ref,
+                status="rate_limited",
+                briefing="경로 서버 호출이 잠시 제한됐어요 — 잠시 후 다시 시도해 주세요.",
+            )
+        policy = BufferPolicy(base_min=buffer_minutes) if buffer_minutes is not None else None
+        recommended, alternatives = self._planner.plan_routes_forward(routes, depart, policy)
+        # 날씨는 자동 조회하지 않는다 — 정방향 핵심이 아니고 도착시각 확정 후 순차 조회라 p99에
+        # 가산되므로 get_weather에 위임한다(ADR-034). ArrivalPlan.weather는 항상 None.
+        briefing = (
+            arrival_briefing(
+                destination_name=dest_ref.name, depart_at=depart, recommended=recommended
+            )
+            if recommended is not None
+            else None
+        )
+        # 임박 출발이면 첫 지하철 leg 실시간 다음 열차로 출발 타이밍을 보강(서울, best-effort, ADR-035).
+        chosen = (
+            self._planner.recommended_forward_route(routes, depart, policy)
+            if self._realtime is not None
+            and recommended is not None
+            and _is_realtime_imminent(depart, now)
+            else None
+        )
+        recommended, briefing = await self._with_first_leg_realtime(
+            recommended, chosen, briefing, depart, now
+        )
+        return ArrivalPlan(
+            depart_at=depart,
+            origin=origin_ref,
+            destination=dest_ref,
+            recommended=recommended,
+            alternatives=alternatives,
+            briefing=briefing,
+        )
+
+    async def plan_last_departure(
+        self,
+        origin: str,
+        destination: str,
+        buffer_minutes: int | None = None,
+    ) -> LastDeparturePlan:
+        """막차 역산 — 막차 안 끊기고 가려면 언제까지 출발? min_i(막차_i − 누적_i) − 버퍼.
+
+        지하철 전용은 subwayPathSchedule 단일 콜로 해소. 서울 버스 포함(혼합/버스-only)은 leg별
+        막차(버스=getStaionByRoute 정류소 lastTm·지하철=subwayPathSchedule)를 조립해 resolved
+        (ADR-035). 서울 밖·미매핑 버스, 버스 키 미설정이면 정류장별 막차 데이터가 없어 unsupported
+        (단정 금지, ADR-034). 시간표 미해소면 unresolved. 출발 가능 여부는 departure_status/
+        can_depart_now로 분리한다. 노출 시각은 분 내림. 공휴일은 요일로만 매핑(미반영).
+        """
+        o_match, d_match = await asyncio.gather(
+            self._match_place(origin), self._match_place(destination)
+        )
+        pairs = ((origin, o_match), (destination, d_match))
+        unresolved = [q for q, m in pairs if m.confident is None]
+        if unresolved:
+            resolvable = [q for q in unresolved if q]
+            return LastDeparturePlan(
+                resolution_status="unresolved_places",
+                origin=o_match.confident,
+                destination=d_match.confident,
+                unresolved=unresolved,
+                candidates={q: m.candidates[:3] for q, m in pairs if m.confident is None and q},
+                message=(
+                    "다음 장소의 위치를 특정하지 못했어요: "
+                    f"{', '.join(resolvable)}. 정확한 역명이나 주소를 알려주시면 막차를 계산해드릴게요."
+                ),
+            )
+        origin_ref, dest_ref = o_match.confident, d_match.confident
+        now = self._clock()
+        svc_date = service_date(now)
+        day = day_code(svc_date)
+        day_type = _DAY_TYPE.get(day)
+        try:
+            routes = await self._router.search_routes(
+                origin_ref.x, origin_ref.y, dest_ref.x, dest_ref.y
+            )
+            curated = curate_routes(now, routes)
+            if not curated:
+                return LastDeparturePlan(
+                    resolution_status="no_route",
+                    origin=origin_ref,
+                    destination=dest_ref,
+                    day_type=day_type,
+                    message="집으로 가는 대중교통 경로를 찾지 못했어요. 출발지·도착지를 확인해 주세요.",
+                )
+            ref_route = curated[0][0]  # fastest 대표 1개(v1 — 콜 절제)
+            bus_legs = [lg for lg in ref_route.legs if lg.kind == "bus"]
+            # 서울 버스만 정류소별 막차(getStaionByRoute)로 resolved 확장(ADR-035). 버스 소스 미주입·
+            # 비서울(city≠1000)·미매핑이면 정류장별 막차 데이터가 없어 unsupported(단정 안 함, ADR-034).
+            if bus_legs and (self._bus is None or not all(_seoul_bus_mappable(lg) for lg in bus_legs)):
+                return LastDeparturePlan(
+                    resolution_status="unsupported",
+                    origin=origin_ref,
+                    destination=dest_ref,
+                    route=self._last_route_option(ref_route, None),
+                    day_type=day_type,
+                    message=(
+                        "이 경로의 버스 구간은 정류장별 막차 시각을 제공하지 못했어요(서울 버스·지하철만 "
+                        "지원). 막차 시한을 계산하지 않았어요. 서울 버스·지하철 경로라면 계산해 드릴게요."
+                    ),
+                )
+            if bus_legs:  # 서울 버스 포함(혼합/버스-only) — leg별 막차 조립(ADR-035)
+                constraints, segments = await self._resolve_leg_constraints_mixed(ref_route, svc_date, day)
+            else:  # 지하철 전용 — 단일 subwayPathSchedule(환승 실시간표 반영, 콜 절제)
+                constraints, segments = await self._resolve_leg_constraints(ref_route, svc_date, day)
+        except OdsayRateLimitError:
+            return LastDeparturePlan(
+                resolution_status="rate_limited",
+                origin=origin_ref,
+                destination=dest_ref,
+                day_type=day_type,
+                message="경로 서버 호출이 잠시 제한됐어요 — 잠시 후 다시 시도해 주세요.",
+            )
+
+        policy = BufferPolicy(base_min=buffer_minutes) if buffer_minutes is not None else BufferPolicy()
+        buffer_total = policy.base_min  # 막차는 '그 차를 타야' 하므로 배차대기 버퍼 미적용(base만)
+        result = compute_last_departure(constraints, buffer_total)
+
+        deadline = _floor_minute(result.deadline)  # 사용자 노출 시한은 분 내림(늦게 보내지 않음)
+        # 구간별 막차·병목은 segments(같은 응답, 추가 콜 0)로 표면화한다. 병목 = 환승 여유 최소 구간
+        # (약한 고리) — segments 없으면(구파싱 실패) 단일 제약으로 폴백(ADR-035).
+        infos, bottleneck = self._last_leg_infos(segments, result, constraints, svc_date)
+        if deadline is None:
+            resolution_status = "unresolved"
+            departure_status: str | None = None
+            can_depart_now: bool | None = None
+            message = (
+                "일부 구간의 막차 시각을 확인하지 못해 최종 출발 시한을 확정하지 못했어요. "
+                "구간별 내역(constraints)을 참고해 주세요."
+            )
+        else:
+            resolution_status = "resolved"
+            can_depart_now = deadline >= now
+            departure_status = "available" if can_depart_now else "already_missed"
+            message = None
+        return LastDeparturePlan(
+            resolution_status=resolution_status,
+            departure_status=departure_status,
+            can_depart_now=can_depart_now,
+            origin=origin_ref,
+            destination=dest_ref,
+            depart_deadline=deadline,
+            route=self._last_route_option(ref_route, deadline),
+            constraints=infos,
+            bottleneck=bottleneck,
+            buffer_min=buffer_total,
+            buffer_breakdown={"base": buffer_total},
+            day_type=day_type,
+            briefing=last_departure_briefing(
+                deadline=deadline,
+                bottleneck_label=bottleneck,
+                can_depart_now=bool(can_depart_now),
+            ),
+            message=message,
+        )
+
+    async def _resolve_leg_constraints(
+        self, ref_route: RouteInput, svc_date: date, day: int
+    ) -> tuple[list[LegConstraint], tuple[SubwaySegment, ...]]:
+        """지하철 전용 경로의 막차 제약 — subwayPathSchedule 단일 콜로만 해소한다(ADR-034).
+
+        단일 콜은 환승 실시간표까지 ODsay가 반영해 전 구간의 실현 가능한 막차를 한 번에 준다.
+        실패하면 미해소(last_time=None)로 두어 시한을 단정하지 않는다 — 역·방면 시간표 폴백은
+        행선지(중간 종착) 미검증 근사라 쓰지 않는다(단정 금지). 호출부가 버스 포함 경로를 먼저
+        걸러내므로 여기 도달하는 건 지하철 leg뿐이다.
+
+        (시한 계산용 단일 제약, 구간별 segments)를 함께 돌려준다 — segments는 환승역별 막차·병목
+        표면화용(같은 응답 재사용, 추가 콜 0, ADR-035). 딜라인은 여전히 첫 승차 막차 하나로 계산.
+        """
+        legs = ref_route.legs
+        transit_idx = [i for i, lg in enumerate(legs) if lg.kind == "subway"]
+        if not transit_idx:
+            return [], ()
+        first, last = legs[transit_idx[0]], legs[transit_idx[-1]]
+        cum0 = sum(legs[j].section_time_min for j in range(transit_idx[0]))  # 승차 지점까지 누적
+        label = first.label or "지하철"
+        if first.start_id is not None and last.end_id is not None:
+            run = await self._router.subway_path_schedule(
+                first.start_id, last.end_id, day=day, mode=4
+            )
+            if run is not None:
+                return [
+                    LegConstraint(
+                        label=label,
+                        boarding_point=first.start_name,
+                        last_time=parse_timetable_time(svc_date, run.board_time),
+                        cumulative_min=cum0,
+                        source="subwayPathSchedule",
+                    )
+                ], run.segments
+        # 단일 콜 실패 → 미해소(폴백 근사 없음). deadline=None으로 강등해 단정하지 않는다.
+        return [
+            LegConstraint(
+                label=label,
+                boarding_point=first.start_name,
+                last_time=None,
+                cumulative_min=cum0,
+                source=None,
+            )
+        ], ()
+
+    async def _resolve_leg_constraints_mixed(
+        self, ref_route: RouteInput, svc_date: date, day: int
+    ) -> tuple[list[LegConstraint], tuple[SubwaySegment, ...]]:
+        """혼합(서울버스+지하철) 경로 — transit leg별 막차 제약을 조립한다(ADR-035).
+
+        각 지하철 leg=subwayPathSchedule(leg 승하차 ID), 각 버스 leg=getStaionByRoute의 승차 정류소
+        lastTm. min-역산은 leg-agnostic 엔진(compute_last_departure)이 한다. 조회는 병렬(gather).
+        segments=()라 표면화는 per-leg fallback(_last_leg_infos)이 맡는다. 한 leg라도 조회 실패·미상이면
+        그 last_time=None → deadline None(단정 금지, ADR-034). 호출부가 비서울·미매핑 버스를 미리
+        unsupported로 걸러내므로 여기 버스는 서울·매핑된 것뿐이다.
+        """
+        legs = ref_route.legs
+        transit: list[RouteLeg] = []
+        cums: list[int] = []
+        running = 0
+        for lg in legs:
+            if lg.kind in ("subway", "bus"):
+                transit.append(lg)
+                cums.append(running)  # 이 leg 승차까지 누적(도보·앞 leg 포함)
+            running += lg.section_time_min
+        last_times = await asyncio.gather(
+            *(self._leg_last_time(lg, day, svc_date) for lg in transit)
+        )
+        constraints = [
+            LegConstraint(
+                label=lg.label or ("버스" if lg.kind == "bus" else "지하철"),
+                boarding_point=lg.start_name,
+                last_time=lt,
+                cumulative_min=cum,
+                source=("getStaionByRoute" if lg.kind == "bus" else "subwayPathSchedule"),
+            )
+            for lg, cum, lt in zip(transit, cums, last_times)
+        ]
+        return constraints, ()
+
+    async def _leg_last_time(
+        self, leg: RouteLeg, day: int, svc_date: date
+    ) -> datetime | None:
+        """한 transit leg 승차 지점의 막차 시각(KST naive). 미상이면 None(단정 금지)."""
+        if leg.kind == "bus":
+            return await self._bus_leg_last_time(leg, svc_date)
+        if leg.start_id is None or leg.end_id is None:
+            return None
+        run = await self._router.subway_path_schedule(leg.start_id, leg.end_id, day=day, mode=4)
+        return parse_timetable_time(svc_date, run.board_time) if run is not None else None
+
+    async def _bus_leg_last_time(self, leg: RouteLeg, svc_date: date) -> datetime | None:
+        """서울 버스 leg 승차 정류소(startArsID)의 막차 시각. API 실패·미상이면 None(best-effort)."""
+        assert self._bus is not None and leg.bus_local_bl_id is not None
+        try:
+            stops = await self._bus.route_stops(leg.bus_local_bl_id)
+        except SeoulBusApiError:
+            return None
+        stop = next((s for s in stops if s.ars_id == leg.start_ars_id), None)
+        if stop is None or stop.last_time is None:
+            return None
+        return parse_timetable_time(svc_date, stop.last_time)
+
+    def _last_leg_infos(
+        self,
+        segments: tuple[SubwaySegment, ...],
+        result: LastDeparture,
+        constraints: list[LegConstraint],
+        svc_date: date,
+    ) -> tuple[list[LegConstraintInfo], str | None]:
+        """구간별 LegConstraintInfo + 병목 라벨. segments가 있으면 환승 여유 최소 구간이 병목
+        (약한 고리, ADR-035) — 각 환승역 막차를 표면화한다. 없으면(구파싱 실패·미해소) result 폴백.
+        """
+        if segments and result.deadline is not None:
+            slacks = [(i, s.slack_min) for i, s in enumerate(segments) if s.slack_min is not None]
+            bn_idx = min(slacks, key=lambda x: x[1])[0] if slacks else len(segments) - 1
+            infos = [
+                LegConstraintInfo(
+                    leg_label=s.line or "지하철",
+                    boarding_point=s.start_name,
+                    last_time=_floor_minute(parse_timetable_time(svc_date, s.board_time)),
+                    slack_min=s.slack_min,
+                    source="subwayPathSchedule",
+                    is_bottleneck=(i == bn_idx),
+                )
+                for i, s in enumerate(segments)
+            ]
+            bn = segments[bn_idx]
+            bottleneck = f"{bn.start_name} {bn.line}".strip() if bn.start_name else bn.line
+            return infos, bottleneck
+        # 폴백(segments 없음·미해소): 단일 제약 기반(기존 동작).
+        infos = [
+            LegConstraintInfo(
+                leg_label=o.constraint.label,
+                boarding_point=o.constraint.boarding_point,
+                last_time=_floor_minute(o.constraint.last_time),
+                cumulative_min=o.constraint.cumulative_min,
+                latest_departure=_floor_minute(o.latest_departure),
+                source=o.constraint.source,
+                is_bottleneck=(idx == result.bottleneck_index),
+            )
+            for idx, o in enumerate(result.outcomes)
+        ]
+        bottleneck = (
+            constraints[result.bottleneck_index].label
+            if result.bottleneck_index is not None
+            else None
+        )
+        return infos, bottleneck
+
+    def _last_route_option(
+        self, ref_route: RouteInput, deadline: datetime | None
+    ) -> RouteOption:
+        """참조 경로 → 응답 RouteOption(막차용). recommended_departure=최종 출발 시한(분 내림)."""
+        return RouteOption(
+            mode=RouteMode(ref_route.mode),
+            total_time_min=ref_route.total_time_min,
+            walk_min=ref_route.walk_min,
+            transfer_count=ref_route.transfer_count,
+            recommended_departure=deadline,
+            payment=ref_route.payment,
+            first_station=ref_route.first_station,
+            last_station=ref_route.last_station,
+            path_summary=ref_route.path_summary,
+            transit_intervals=ref_route.transit_intervals,
         )
 
     async def get_weather(self, place: str, at_time: datetime) -> WeatherResult:
@@ -448,17 +916,13 @@ class TripService:
         events: list[ScheduleEvent] | None = None,
         start_from: str | None = None,
         buffer_minutes: int | None = None,
-        date: date | None = None,
     ) -> Itinerary:
         """하루 일정 → 이동 구간 끼운 타임라인(구간별 추천 출발시각·실현가능성).
 
         events는 옵션(듀얼모드): 없으면 need_events로 호스트가 채워 재호출하도록 안내.
-        ⓐ익명: 사용자가 말한 일정 ⓑ호스트 캘린더MCP ⓒ(본선)서버 OAuth — 소스 무관, 동일 처리.
-        (확장점: 인증 세션이면 CalendarSource가 events를 채워 동일 엔진에 주입 — ADR-012.)
-        date는 CalendarSource 조회 날짜(없으면 오늘, KST). events를 명시하면 무시된다(호스트가
-        고른 일정이 우선). 함수 스코프 내 `date`는 이 파라미터(모듈 date 타입은 미사용).
+        일정의 출처는 사용자의 말(대화 입력) 또는 호스트 자신의 캘린더 도구 — 서버는 계산 엔진일
+        뿐 캘린더를 읽지 않는다(ADR-012 소스/엔진 분리).
         """
-        events = await self._events_or_fetch(events, day=date, merge=True)  # 병합(ADR-027 ⓓ)
         if not events:
             return Itinerary(
                 status="need_events",
@@ -543,10 +1007,10 @@ class TripService:
             )
         if start_from is None:
             parts.append("출발지(start_from)를 알려주시면 첫 일정까지의 이동도 계산해 드려요.")
-        # 제목·장소 없는 time-only 일정(캘린더가 내용을 숨긴 사용자 일정) → 등록 넛지(결정 ③).
+        # 제목·장소 없는 time-only 일정 → 장소를 채워 그 구간 이동까지 계산하도록 유도(결정 ③).
         if any(e.title is None and e.place is None for e in ordered):
             parts.append(
-                "제목·장소 없는 일정이 있어요 — 언제나가로 등록하면 이동·알림까지 함께 챙겨드려요."
+                "제목·장소 없는 일정이 있어요 — 장소를 알려주시면 그 구간 이동까지 계산해드려요."
             )
         message = " ".join(parts) or None
         return Itinerary(
@@ -570,16 +1034,12 @@ class TripService:
         duration_minutes: int,
         events: list[ScheduleEvent] | None = None,
         buffer_minutes: int | None = None,
-        date: date | None = None,
     ) -> SlotResult:
         """기존 일정 사이에서 새 약속(place·duration)을 끼울 수 있는 빈 시간대를 찾는다.
 
         각 인접 일정 빈틈마다 직전 장소→place·place→다음 장소 이동을 역산해 가능한 창을 구한다.
-        events 없으면 need_events. place 특정 실패면 unresolved.
-        date는 review_schedule과 **동일 규칙** — CalendarSource 조회 날짜(없으면 오늘, KST),
-        events 명시 시 무시. 함수 스코프 내 `date`는 이 파라미터(모듈 date 타입은 미사용).
+        events 없으면 need_events(호스트가 사용자에게 일정을 물어 채워 재호출). place 특정 실패면 unresolved.
         """
-        events = await self._events_or_fetch(events, day=date, merge=True)  # 병합(ADR-027 ⓓ)
         if not events:
             return SlotResult(
                 status="need_events",
@@ -668,8 +1128,8 @@ class TripService:
 
         2단계 하이브리드: 하버사인 top-K 순서 후보 → 유향 간선 합집합만 ODsay 실측 → 재평가.
         방문 2~6곳. 하나라도 좌표 특정 실패면 부분 계획 없이 unresolved로 되묻는다(순서 최적화는
-        전체 집합의 함수라 한 곳 빠진 '최적'은 오답 — D3 name-only와 다른 결정). 캘린더에 등록하지
-        않는다 — 승인 시 호스트가 create_calendar_event로 등록할 calendar_suggestions만 싣는다.
+        전체 집합의 함수라 한 곳 빠진 '최적'은 오답). 익명 읽기전용 — 캘린더를 읽지도 쓰지도
+        않는다(ADR-034).
         """
         # ① 개수 검증(외부 콜 0) — 오류가 아니라 정중한 status로 호스트가 나눠 묻게(ADR-030 ⓕ).
         if len(visits) < _ROUTE_MIN_VISITS:
@@ -736,7 +1196,14 @@ class TripService:
         node_ref: dict[int, PlaceRef | None] = {START: start_ref, END: end_ref}
         node_ref.update({i: visit_refs[i] for i in range(len(visit_refs))})
         pairs = {edge: (node_ref[edge[0]], node_ref[edge[1]]) for edge in edges}
-        legs_by_edge = await self._planner.matrix_legs(pairs, depart_eff)
+        try:
+            legs_by_edge = await self._planner.matrix_legs(pairs, depart_eff)
+        except OdsayRateLimitError:
+            # 과호출(429) — 일부 간선만으로 순서를 날조하지 않고 명확한 rate_limited로 돌려준다(ADR-034).
+            return RoutePlan(
+                status="rate_limited",
+                message="경로 서버 호출이 잠시 제한됐어요 — 잠시 후 다시 시도해 주세요.",
+            )
         travel_min = {e: (leg.total_time_min if leg else None) for e, leg in legs_by_edge.items()}
 
         ranked = rank_orders(accepted, travel_min, has_start=has_start, has_end=has_end)
@@ -795,9 +1262,15 @@ class TripService:
             )
 
         visit_order = [visits[idx].place for idx in order]
+        # 추천과 총 이동이 같은 동률 후보는 equivalent=True로 표시(근거 없는 우열 금지, ADR-034).
         alternatives = [
             RouteAlternative(
-                visit_order=[visits[i].place for i in r.order], total_travel_min=r.total_travel_min
+                visit_order=[visits[i].place for i in r.order],
+                total_travel_min=r.total_travel_min,
+                equivalent=(
+                    best.total_travel_min is not None
+                    and r.total_travel_min == best.total_travel_min
+                ),
             )
             for r in ranked[1:]
         ]
@@ -833,16 +1306,6 @@ class TripService:
                 disclaimer=DISCLAIMER,
                 attribution=ODSAY_ATTRIBUTION,
             ),
-            calendar_suggestions=[
-                CalendarSuggestion(
-                    title=visits[idx].place,
-                    start=chain.stops[pos].arrive_at,
-                    end=chain.stops[pos].stay_end,
-                    location=visit_refs[idx].name,
-                    memo=f"체류 {visits[idx].stay_minutes}분 · 동선 추천 방문",
-                )
-                for pos, idx in enumerate(order)
-            ],
         )
 
     def _route_travel_item(
@@ -875,173 +1338,6 @@ class TripService:
             feasible=feasible,
             note=note,
         )
-
-    async def create_calendar_event(
-        self,
-        title: str | None,
-        start: datetime,
-        end: datetime | None = None,
-        place: str | None = None,
-        reminders: list[int] | None = None,
-        memo: str | None = None,
-        kind: str = "appointment",
-    ) -> CreateEventResult:
-        """일반 user event를 기본 캘린더에 등록한다(등록 창구 진입점, ADR-028 ②).
-
-        title 미제공 시 **되묻지 않고 기본 제목**을 쓴다(장소 기반 "{place} 약속", 없으면 "약속") —
-        UX 마찰 감소(ADR-028 ② 갱신). end 미제공 시 +1h. place는 지오코딩해 좌표를 붙이되(단일특정),
-        모호하면 이름만으로 등록하고 후보를 돌려준다(등록 자체는 성공). 무장소도 수용. 지오코딩은
-        여기(서비스)서 끝내 writer엔 해소된 EventLocation만 넘긴다(경계: writer는 순수 쓰기).
-        kind="travel"이면 이동 일정 표식을 writer에 넘겨 review가 제외하게 한다("이동의 이동"
-        방지, ADR-028 ①). 미연결이면 not_linked.
-        """
-        if not (title and title.strip()):
-            title = f"{place.strip()} 약속" if place and place.strip() else "약속"
-        start = _as_naive_kst(start)
-        end = _as_naive_kst(end) if end is not None else start + timedelta(hours=1)
-        location: EventLocation | None = None
-        place_ref: PlaceRef | None = None
-        name_only = False
-        candidates: list[PlaceRef] = []
-        if place and place.strip():
-            match = await self._match_place(place)
-            if match.confident is not None:  # 단일특정 → 좌표까지 등록
-                place_ref = match.confident
-                location = EventLocation(
-                    name=place_ref.name,
-                    address=place_ref.address,
-                    latitude=place_ref.y,  # PlaceRef y=위도, x=경도(ADR-006)
-                    longitude=place_ref.x,
-                )
-            else:  # 모호 → 이름만으로 등록 + 후보 안내(등록은 성공, ②)
-                name_only = True
-                candidates = match.candidates
-                location = EventLocation(name=place)
-        if self._calendar_writer is None:  # 익명/미배선 — 도구는 auth build에만 노출되나 방어
-            return CreateEventResult(
-                status="not_linked", title=title, start=start, end=end,
-                briefing="캘린더 연결이 필요해요. 먼저 캘린더를 연결해 주세요.",
-            )
-        try:
-            event_id = await self._calendar_writer.create_event(
-                title=title, start=start, end=end, location=location, reminders=reminders,
-                description=memo, is_travel=(kind == "travel"),
-            )
-        except CalendarNotLinkedError:
-            return CreateEventResult(
-                status="not_linked", title=title, start=start, end=end,
-                briefing="캘린더 연결이 필요해요. 먼저 캘린더를 연결해 주세요.",
-            )
-        return CreateEventResult(
-            status="created",
-            event_id=event_id,
-            title=title,
-            start=start,
-            end=end,
-            place=place_ref,
-            name_only=name_only,
-            candidates=candidates,
-            briefing=_create_event_briefing(title, start, name_only),
-        )
-
-    async def sync_travel_blocks(
-        self,
-        events: list[ScheduleEvent] | None = None,
-        start_from: str | None = None,
-        buffer_minutes: int | None = None,
-        date: date | None = None,
-    ) -> TravelSyncResult:
-        """계산된 이동(travel block)만 전용 서브캘린더에 멱등 upsert한다(ADR-028, 명시 요청 후에만).
-
-        review_schedule과 **동일한 이동 계산**(planner)으로 leg를 구하고, 이동 구간만 travel block
-        으로 동기화한다 — 읽기 전용 review와 달리 실제 쓰기가 일어난다. 멱등·잔존 정리(범위 한정)는
-        writer(source)가 수행. 지오코딩은 여기서 끝내 draft의 place(PlaceRef)로 넘긴다(경계).
-        """
-        if self._calendar_writer is None:  # 익명/미배선 방어(도구는 auth build에만 노출)
-            return TravelSyncResult(
-                status="not_linked", message="캘린더 연결이 필요해요. 먼저 캘린더를 연결해 주세요."
-            )
-        events = await self._events_or_fetch(events, day=date)
-        if not events:
-            return TravelSyncResult(
-                status="need_events",
-                message="동기화할 일정(장소·시각)을 알려주시면 이동 일정을 만들어 캘린더에 넣어드릴게요.",
-            )
-        ordered = sorted(events, key=lambda e: _as_naive_kst(e.start))
-        queries = [e.place for e in ordered if e.place] + ([start_from] if start_from else [])
-        resolved = await self._resolve_places(queries)
-        refs = [resolved.get(e.place) if e.place else None for e in ordered]
-        froms = [resolved.get(start_from) if start_from else None, *refs[:-1]]
-        policy = BufferPolicy(base_min=buffer_minutes) if buffer_minutes is not None else None
-        chosen = await asyncio.gather(
-            *(
-                self._planner.leg_route(froms[i], refs[i], _as_naive_kst(ordered[i].start))
-                for i in range(len(ordered))
-            )
-        )
-        legs = [
-            LegInput(
-                arrive_by=_as_naive_kst(e.start),
-                end=_as_naive_kst(e.end) if e.end else None,
-                travel_min=ch.total_time_min if ch else None,
-                transfer_count=ch.transfer_count if ch else 0,
-            )
-            for e, ch in zip(ordered, chosen)
-        ]
-        timings = build_itinerary(legs, self._clock(), policy)
-        blocks: list[TravelBlockDraft] = []
-        for e, ref, frm, ch, t in zip(ordered, refs, froms, chosen, timings):
-            if ch is None or ref is None or frm is None or t.depart_at is None:
-                continue  # 이동 구간 없음(첫 일정·좌표 미해소·무경로) → travel block 없음
-            blocks.append(
-                TravelBlockDraft(
-                    title=f"이동: {frm.name} → {ref.name}",
-                    depart=t.depart_at,
-                    arrive=_as_naive_kst(e.start),
-                    route_summary=ch.path_summary or f"{frm.name} → {ref.name}",
-                    target_title=e.title,
-                    target_start=_as_naive_kst(e.start),
-                    place=ref,
-                    mode=ch.mode,
-                    reminders=[0],  # 출발 시각 알림
-                )
-            )
-        try:
-            result = await self._calendar_writer.upsert_travel_blocks(date, blocks)
-        except CalendarNotLinkedError:
-            return TravelSyncResult(
-                status="not_linked", message="캘린더 연결이 필요해요. 먼저 캘린더를 연결해 주세요."
-            )
-        result.status = "synced"
-        result.briefing = _sync_briefing(result)
-        return result
-
-    async def _events_or_fetch(
-        self,
-        events: list[ScheduleEvent] | None,
-        day: date | None = None,
-        *,
-        merge: bool = False,
-    ) -> list[ScheduleEvent] | None:
-        """events와 CalendarSource를 결합한다. day는 소스 조회 날짜(없으면 오늘, KST).
-
-        merge=True(review/find_slot, ADR-027 ⓓ): 소스를 조회해 manual events와 **병합**(제목+시작
-        완전중복 제거·time-only 같은 시작 drop·manual 우선·place 보강, `_merge_events`).
-        merge=False(sync 등, **D4 계약 불변**): events 있으면 그대로(소스 미조회), 없으면 소스가 채운다.
-        **익명(소스 없음)은 두 경우 모두 events-only 그대로** — 회귀 0.
-        """
-        if events and not merge:  # sync 등 — events 우선, 소스 미조회(D4 pre-D5 계약 그대로)
-            return events
-        fetched = (
-            await self._calendar_source.fetch_events(day)
-            if self._calendar_source is not None
-            else []
-        )
-        if events and fetched:
-            return _merge_events(events, fetched)
-        if events:
-            return events  # 소스 없음/빈 결과 — events-only 보존
-        return fetched  # 소스만(비었으면 [] → 호출부가 need_events)
 
     async def _match_place(self, query: str) -> MatchResult:
         """geocoder 검색 + 매칭 — 단일특정/후보 판정을 한 곳에서. query 단위 메모이즈.

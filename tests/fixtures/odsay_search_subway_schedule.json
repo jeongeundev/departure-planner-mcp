@@ -1,0 +1,3750 @@
+{
+    "result": {
+        "type": 5,
+        "laneName": "\uc218\ub3c4\uad8c 5\ud638\uc120",
+        "laneCity": "\uc218\ub3c4\uad8c",
+        "weekdaySchedule": {
+            "up": [
+                {
+                    "subwayClass": 0,
+                    "departureTime": "05:42",
+                    "startStationName": "\uc5ec\uc758\ub3c4",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 1
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "05:42",
+                    "startStationName": "\uc5ec\uc758\ub3c4",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "05:57",
+                    "startStationName": "\uc560\uc624\uac1c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "05:57",
+                    "startStationName": "\uc560\uc624\uac1c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:08",
+                    "startStationName": "\uc655\uc2ed\ub9ac",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:08",
+                    "startStationName": "\uc655\uc2ed\ub9ac",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:18",
+                    "startStationName": "\uad70\uc790",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:18",
+                    "startStationName": "\uad70\uc790",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:27",
+                    "startStationName": "\uac15\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:27",
+                    "startStationName": "\uac15\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:34",
+                    "startStationName": "\uc0c1\uc77c\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:39",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:47",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:53",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:58",
+                    "startStationName": "\uc0c1\uc77c\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:04",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:10",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:16",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:22",
+                    "startStationName": "\uc0c1\uc77c\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:27",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:33",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:38",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:43",
+                    "startStationName": "\uc0c1\uc77c\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:48",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:53",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:58",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:03",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:07",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:12",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:16",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:21",
+                    "startStationName": "\uc0c1\uc77c\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:25",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:29",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:33",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:37",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:41",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:44",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:47",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:51",
+                    "startStationName": "\uc0c1\uc77c\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:54",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:58",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:00",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:03",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:05",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:08",
+                    "startStationName": "\uc0c1\uc77c\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:10",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:13",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:15",
+                    "startStationName": "\uc0c1\uc77c\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:18",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:21",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:23",
+                    "startStationName": "\uc0c1\uc77c\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:26",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:30",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:33",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:36",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:40",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:44",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:48",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:52",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:56",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:00",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:05",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:09",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:15",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:19",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:25",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:30",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:35",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:40",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:46",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:52",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:57",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:03",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:09",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:15",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:21",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:27",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:34",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:40",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:47",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:53",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:00",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:06",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:13",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:19",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:26",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:32",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:39",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:45",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:52",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:58",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:05",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:11",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:18",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:24",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:31",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:37",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:44",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:50",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:57",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:03",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:10",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:16",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:23",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:29",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:36",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:42",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:49",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:55",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:02",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:08",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:15",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:21",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:28",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:34",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:41",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:47",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:54",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:00",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:07",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:13",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:20",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:26",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:33",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:39",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:46",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:52",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:59",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:05",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:12",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:18",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:25",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:31",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:38",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:44",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:51",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:57",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:04",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:10",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:16",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:21",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:25",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:29",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:33",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:37",
+                    "startStationName": "\uc0c1\uc77c\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:41",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:45",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:49",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:52",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:55",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:58",
+                    "startStationName": "\uc0c1\uc77c\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:01",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:04",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:08",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:11",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:15",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:19",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:23",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:27",
+                    "startStationName": "\uc0c1\uc77c\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:31",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:35",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:39",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:44",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:50",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:56",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:02",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:09",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:15",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:22",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:28",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:35",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:41",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:48",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:54",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:01",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:07",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:14",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:20",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:27",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:33",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:40",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:46",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:53",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:59",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:06",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:12",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:19",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:25",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:32",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:39",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:46",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:53",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "23:00",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "23:07",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "23:15",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "23:23",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "23:31",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "23:39",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "23:49",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "24:01",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "24:13",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "24:26",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "24:40",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 2
+                }
+            ]
+        },
+        "saturdaySchedule": {
+            "up": [
+                {
+                    "subwayClass": 0,
+                    "departureTime": "05:42",
+                    "startStationName": "\uc5ec\uc758\ub3c4",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 1
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "05:57",
+                    "startStationName": "\uc560\uc624\uac1c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:08",
+                    "startStationName": "\uc655\uc2ed\ub9ac",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:18",
+                    "startStationName": "\uad70\uc790",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:27",
+                    "startStationName": "\uac15\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:34",
+                    "startStationName": "\uc0c1\uc77c\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:42",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:50",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:57",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:04",
+                    "startStationName": "\uc0c1\uc77c\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:11",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:18",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:25",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:32",
+                    "startStationName": "\uc0c1\uc77c\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:39",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:46",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:53",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:00",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:07",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:13",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:20",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:26",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:33",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:39",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:46",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:52",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:59",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:05",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:12",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:18",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:25",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:31",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:38",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:44",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:51",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:57",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:04",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:10",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:17",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:23",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:30",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:36",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:43",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:49",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:56",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:02",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:09",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:15",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:22",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:28",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:35",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:41",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:48",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:54",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:01",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:07",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:14",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:20",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:27",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:33",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:40",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:46",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:53",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:59",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:06",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:12",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:19",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:25",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:32",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:38",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:45",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:51",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:58",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:04",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:11",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:17",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:24",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:30",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:37",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:43",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:50",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:56",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:03",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:09",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:16",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:22",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:29",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:35",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:42",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:48",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:55",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:01",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:08",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:14",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:21",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:27",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:34",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:40",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:47",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:53",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:00",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:06",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:13",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:19",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:26",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:32",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:39",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:45",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:52",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:58",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:05",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:11",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:18",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:24",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:31",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:37",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:44",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:50",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:57",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:03",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:10",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:16",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:23",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:29",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:36",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:42",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:49",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:55",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:02",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:08",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:15",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:21",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:28",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:34",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:41",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:47",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:54",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:00",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:07",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:13",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:20",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:26",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:33",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:39",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:46",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:52",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:59",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:05",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:12",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:18",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:25",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:31",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:38",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:44",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:51",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:58",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "23:05",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "23:13",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "23:22",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "23:31",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "23:41",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "23:51",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 2
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "24:03",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ud654\uace1",
+                    "firstLastFlag": 2
+                }
+            ]
+        },
+        "holidaySchedule": {
+            "up": [
+                {
+                    "subwayClass": 0,
+                    "departureTime": "05:42",
+                    "startStationName": "\uc5ec\uc758\ub3c4",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 1
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "05:57",
+                    "startStationName": "\uc560\uc624\uac1c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:08",
+                    "startStationName": "\uc655\uc2ed\ub9ac",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:18",
+                    "startStationName": "\uad70\uc790",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:27",
+                    "startStationName": "\uac15\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:34",
+                    "startStationName": "\uc0c1\uc77c\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:42",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:50",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "06:57",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:04",
+                    "startStationName": "\uc0c1\uc77c\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:11",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:18",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:25",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:32",
+                    "startStationName": "\uc0c1\uc77c\ub3d9",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:39",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:46",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "07:53",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:00",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:07",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:13",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:20",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:26",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:33",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:39",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:46",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:52",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "08:59",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:05",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:12",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:18",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:25",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:31",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:38",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:44",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:51",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "09:57",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:04",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:10",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:17",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:23",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:30",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:36",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:43",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:49",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "10:56",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:02",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:09",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:15",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:22",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:28",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:35",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:41",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:48",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "11:54",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:01",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:07",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:14",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:20",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:27",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:33",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:40",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:46",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:53",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "12:59",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:06",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:12",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:19",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:25",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:32",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:38",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:45",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:51",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "13:58",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:04",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:11",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:17",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:24",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:30",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:37",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:43",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:50",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "14:56",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:03",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:09",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:16",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:22",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:29",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:35",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:42",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:48",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "15:55",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:01",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:08",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:14",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:21",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:27",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:34",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:40",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:47",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "16:53",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:00",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:06",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:13",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:19",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:26",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:32",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:39",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:45",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:52",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "17:58",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:05",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:11",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:18",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:24",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:31",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:37",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:44",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:50",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "18:57",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:03",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:10",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:16",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:23",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:29",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:36",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:42",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:49",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "19:55",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:02",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:08",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:15",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:21",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:28",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:34",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:41",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:47",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "20:54",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:00",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:07",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:13",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:20",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:26",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:33",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:39",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:46",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:52",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "21:59",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:05",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:12",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:18",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:25",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:31",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:38",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:44",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:51",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "22:58",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "23:05",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "23:13",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "23:22",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "23:31",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "23:41",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 0
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "23:51",
+                    "startStationName": "\ud558\ub0a8\uac80\ub2e8\uc0b0",
+                    "endStationName": "\ubc29\ud654",
+                    "firstLastFlag": 2
+                },
+                {
+                    "subwayClass": 0,
+                    "departureTime": "24:03",
+                    "startStationName": "\ub9c8\ucc9c",
+                    "endStationName": "\ud654\uace1",
+                    "firstLastFlag": 2
+                }
+            ]
+        },
+        "prevOBJ": {
+            "station": [
+                {
+                    "stationName": "\uae4c\uce58\uc0b0",
+                    "stationID": 518,
+                    "type": 5,
+                    "laneName": "\uc218\ub3c4\uad8c 5\ud638\uc120",
+                    "laneCity": "\uc218\ub3c4\uad8c",
+                    "x": 126.846533,
+                    "y": 37.532101
+                }
+            ]
+        },
+        "nextOBJ": {
+            "station": [
+                {
+                    "stationName": "\ubaa9\ub3d9",
+                    "stationID": 520,
+                    "type": 5,
+                    "laneName": "\uc218\ub3c4\uad8c 5\ud638\uc120",
+                    "laneCity": "\uc218\ub3c4\uad8c",
+                    "x": 126.864538,
+                    "y": 37.526097
+                }
+            ]
+        },
+        "stationID": 519,
+        "stationName": "\uc2e0\uc815"
+    }
+}

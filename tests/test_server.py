@@ -9,8 +9,10 @@ from datetime import datetime, timedelta
 import pytest
 
 from app.models import (
+    ArrivalPlan,
     DeparturePlan,
     Itinerary,
+    LastDeparturePlan,
     PlaceRef,
     PlaceResult,
     RouteMode,
@@ -50,7 +52,7 @@ def _server():
 async def test_registers_expected_tools():
     tools = await _server().list_tools()
     assert {t.name for t in tools} == EXPECTED_TOOL_NAMES
-    assert len(tools) == 6  # 읽기 5 + plan_route_schedule(E1, read-only)
+    assert len(tools) == 8  # 읽기 6 + estimate_arrival + plan_last_departure(ADR-033)
 
 
 async def test_no_kakao_in_identifiers_or_descriptions():
@@ -75,8 +77,17 @@ async def test_annotations_all_five_set():
 async def test_descriptions_bounded_and_branded():
     for t in await _server().list_tools():
         assert t.description and len(t.description) <= 1024
-        # PlayMCP 심사 요구(2026-07): 모든 도구 description에 서비스명+서술어 정확 병기.
-        assert "언제나가 - AI 일정 비서" in t.description
+        # PlayMCP 심사 요구(2026-07): 모든 도구 description에 서비스명 병기.
+        assert "언제나가" in t.description
+
+
+def test_no_removed_write_tool_references():
+    # 익명 회귀(ADR-032): 삭제된 쓰기 도구를 instructions·description이 참조하지 않는다.
+    from app.server import _PLAN_DESC, _REVIEW_DESC, _ROUTE_DESC, _SLOT_DESC
+
+    for text in (SERVER_INSTRUCTIONS, _PLAN_DESC, _REVIEW_DESC, _SLOT_DESC, _ROUTE_DESC):
+        assert "create_calendar_event" not in text
+        assert "sync_travel_blocks" not in text
 
 
 def test_server_is_stateless():
@@ -85,18 +96,21 @@ def test_server_is_stateless():
 
 
 def test_server_instructions_frame_assistant_without_kakao():
-    # 서버 수준 안내(ADR-017): 비서 프레이밍 + briefing 우선. "kakao"·특정 캘린더 제품명 금지.
+    # 서버 수준 안내(ADR-017): 비서 프레이밍 + briefing 우선. "kakao" 금지.
+    # 익명 읽기전용이라 캘린더 등록 재료(calendar_suggestion) 유도 문구는 없어야 한다(ADR-034).
     server = _server()
     assert server.instructions == SERVER_INSTRUCTIONS
     assert "kakao" not in SERVER_INSTRUCTIONS.lower()
-    assert "briefing" in SERVER_INSTRUCTIONS and "calendar_suggestion" in SERVER_INSTRUCTIONS
+    assert "briefing" in SERVER_INSTRUCTIONS
+    assert "calendar_suggestion" not in SERVER_INSTRUCTIONS
 
 
-def test_plan_description_leads_with_briefing_and_offers_calendar():
-    # plan_departure 설명이 briefing 우선 인용 + calendar_suggestion 제안을 유도해야 한다.
+def test_plan_description_leads_with_briefing_no_calendar():
+    # plan_departure 설명은 briefing 우선 인용을 유도하되, 캘린더 등록 재료는 언급하지 않는다.
     from app.server import _PLAN_DESC
 
-    assert "briefing" in _PLAN_DESC and "calendar_suggestion" in _PLAN_DESC
+    assert "briefing" in _PLAN_DESC
+    assert "calendar_suggestion" not in _PLAN_DESC
 
 
 def test_plan_description_asks_for_origin_and_forbids_placeholder():
@@ -179,40 +193,6 @@ def test_server_instructions_review_no_ask_plan_departure_asks():
     assert "ask for the origin first" in SERVER_INSTRUCTIONS
 
 
-async def test_review_date_param_optional_with_description():
-    # C2: review_schedule에 옵셔널 date 파라미터(CalendarSource 조회 날짜) — additive, 기본 today.
-    tools = await _server().list_tools()
-    review = next(t for t in tools if t.name == "review_schedule")
-    props = review.inputSchema["properties"]
-    assert "date" in props
-    assert "date" not in review.inputSchema.get("required", [])  # 옵셔널 — 기존 계약 불변
-    assert "today" in props["date"].get("description", "").lower()
-    assert any(s.get("format") == "date" for s in props["date"].get("anyOf", []))  # date 포맷
-
-
-async def test_find_slot_date_param_optional_with_description():
-    # C2 ④: find_available_slot도 review_schedule과 동일 규칙 — 옵셔널 date(additive).
-    tools = await _server().list_tools()
-    slot = next(t for t in tools if t.name == "find_available_slot")
-    props = slot.inputSchema["properties"]
-    assert "date" in props
-    assert "date" not in slot.inputSchema.get("required", [])  # 옵셔널
-    assert any(s.get("format") == "date" for s in props["date"].get("anyOf", []))
-
-
-async def test_bad_date_raises_explicit_error_no_silent_today():
-    # 잘못된 날짜 형식은 명시적 에러(ToolError) — 조용한 today 폴백 금지(두 도구 동일 규칙).
-    from mcp.server.fastmcp.exceptions import ToolError
-
-    server = build_server(_EchoService())
-    with pytest.raises(ToolError):
-        await server.call_tool("review_schedule", {"date": "garbage"})
-    with pytest.raises(ToolError):
-        await server.call_tool(
-            "find_available_slot", {"place": "강남역", "duration_minutes": 60, "date": "13월"}
-        )
-
-
 class _EchoService:
     """도구 글루가 서비스로 인자를 제대로 넘기는지 검증용(쿼리 echo)."""
 
@@ -222,17 +202,23 @@ class _EchoService:
     async def plan_departure(self, origin, destination, arrive_by, buffer_minutes=None):
         return DeparturePlan(arrive_by=arrive_by, unresolved=[origin, destination])
 
+    async def estimate_arrival(self, origin, destination, depart_at=None, buffer_minutes=None):
+        return ArrivalPlan(
+            depart_at=depart_at or datetime(2026, 7, 8, 10, 0), unresolved=[origin, destination]
+        )
+
+    async def plan_last_departure(self, origin, destination, buffer_minutes=None):
+        return LastDeparturePlan(status="no_route", message=f"{origin}->{destination}")
+
     async def get_weather(self, place, at_time):
         return WeatherResult(place=PlaceRef(name=place, x=1.0, y=2.0))
 
-    async def review_schedule(self, events=None, start_from=None, buffer_minutes=None, date=None):
-        # date는 C2에서 추가된 옵셔널 파라미터(인터페이스 미러링) — 계약·응답 불변.
+    async def review_schedule(self, events=None, start_from=None, buffer_minutes=None):
         return Itinerary(status="need_events", message=start_from or "no-start")
 
     async def find_available_slot(
-        self, place, duration_minutes, events=None, buffer_minutes=None, date=None
+        self, place, duration_minutes, events=None, buffer_minutes=None
     ):
-        # date는 C2에서 추가된 옵셔널 파라미터(review_schedule과 동일 규칙, 인터페이스 미러링).
         return SlotResult(message=f"{place}:{duration_minutes}")
 
     async def plan_route_schedule(
@@ -257,6 +243,14 @@ async def test_tools_invoke_service_and_pass_args():
         {"origin": "신정역", "destination": "신도림역", "arrive_by": "2026-06-30T01:00:00"},
     )
     assert "신정역" in str(plan) and "신도림역" in str(plan)
+    arr = await server.call_tool(
+        "estimate_arrival", {"origin": "신정역", "destination": "신도림역"}
+    )
+    assert "신정역" in str(arr) and "신도림역" in str(arr)
+    last = await server.call_tool(
+        "plan_last_departure", {"origin": "강남역", "destination": "집"}
+    )
+    assert "강남역" in str(last) and "집" in str(last)
     assert "여의도역" in str(await server.call_tool("get_weather", {"place": "여의도역", "at_time": "2026-06-30T01:00:00"}))
     assert "집" in str(await server.call_tool("review_schedule", {"start_from": "집"}))
     slot = await server.call_tool("find_available_slot", {"place": "신림역", "duration_minutes": 90})
@@ -329,12 +323,3 @@ def test_create_service_with_keys(monkeypatch):
     for k in ("KAKAO_REST_KEY", "ODSAY_API_KEY", "KMA_SERVICE_KEY"):
         monkeypatch.setenv(k, "dummy")
     assert isinstance(create_service(), TripService)
-
-
-def test_create_service_injects_calendar_source(monkeypatch):
-    # C2 배선: calendar_source가 TripService로 전달된다. 인자 없으면 None(익명 모드 100% 보존).
-    for k in ("KAKAO_REST_KEY", "ODSAY_API_KEY", "KMA_SERVICE_KEY"):
-        monkeypatch.setenv(k, "dummy")
-    sentinel = object()
-    assert create_service(calendar_source=sentinel)._calendar_source is sentinel
-    assert create_service()._calendar_source is None  # 기본 = 익명(소스 없음)

@@ -85,6 +85,59 @@ def departure_briefing(
     return text
 
 
+def arrival_briefing(
+    *,
+    destination_name: str,
+    depart_at: datetime,
+    recommended: RouteOption,
+) -> str:
+    """정방향 도착 예측 안내(가산식) — '출발 기준 → 예상 도착 → 이동 + 예상 대기·접근'.
+
+    depart_at은 출발지에서 이동을 시작한 시각. buffer는 안전 여유가 아니라 예상 대기·접근 시간이다
+    (ADR-034). 날씨는 조회하지 않으므로 안내하지 않는다(get_weather에 위임). 심야면 막차 경고.
+    """
+    arr = recommended.estimated_arrival
+    arr_str = arr.strftime("%H:%M")
+    if arr.date() != depart_at.date():  # 자정 넘김(다음날 도착)
+        arr_str = f"다음날 {arr_str}"
+    text = (
+        f"{depart_at.strftime('%H:%M')} 출발 기준, {destination_name} {arr_str} 도착 예상이에요. "
+        f"이동 {recommended.total_time_min}분에 예상 대기·접근 {recommended.buffer_min}분을 "
+        "더한 시각이에요."
+    )
+    headway = recommended.buffer_breakdown.get("headway")
+    if headway:
+        text += f" 배차 대기(약 {headway}분)를 포함한 값이에요."
+    if _is_night(arr):
+        text += " 심야 시간대라 막차 운행 여부를 꼭 확인하세요."
+    return text
+
+
+def last_departure_briefing(
+    *,
+    deadline: datetime | None,
+    bottleneck_label: str | None,
+    can_depart_now: bool,
+) -> str | None:
+    """막차 역산 안내(지하철 전용). 시한 미해소면 None(message가 사유 담당).
+
+    시한이 지났으면(can_depart_now=False) 막차가 끊겼을 수 있음을 알리고, 아니면 최종 출발 시한과
+    가장 빡빡한 구간을 안내한다. 시각은 이미 분 내림된 값을 그대로 표기한다(ADR-034).
+    """
+    if deadline is None:
+        return None
+    hhmm = deadline.strftime("%H:%M")
+    if not can_depart_now:
+        return (
+            f"막차 기준 출발 시한({hhmm})이 이미 지났어요 — 막차가 끊겼을 수 있으니 "
+            "심야버스나 다른 교통편을 확인하세요."
+        )
+    text = f"막차를 놓치지 않으려면 늦어도 {hhmm}에는 나서야 해요."
+    if bottleneck_label:
+        text += f" 가장 빡빡한 구간은 {bottleneck_label}이에요."
+    return text
+
+
 def _item_name(item: ItineraryItem) -> str:
     """구간 표시용 이름 — 해소된 장소명 우선, 없으면 일정 제목."""
     if item.place is not None and item.place.name:
